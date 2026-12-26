@@ -1,0 +1,35 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'features/updates/update_controller.dart';
+import 'features/vpn/vpn_controller.dart';
+import 'ui/app_shell.dart';
+import 'ui/theme.dart';
+
+class OmniCinemaApp extends StatelessWidget {
+  const OmniCinemaApp({
+    super.key,
+    required this.updateController,
+    required this.vpnController,
+    this.isTvOverride,
+  });
+
+  final UpdateController updateController;
+  final VpnController vpnController;
+  final bool? isTvOverride;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'OmniCinema',
+      debugShowCheckedModeBanner: false,
+      theme: OmniTheme.light(),
+      darkTheme: OmniTheme.dark(),
+      themeMode: ThemeMode.dark,
+      home: AppShell(
+        updateController: updateController,
+        vpnController: vpnController,
+        isTvOverride: isTvOverride,
+      ),
+    );
+  }
+}

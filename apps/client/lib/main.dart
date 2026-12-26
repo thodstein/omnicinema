@@ -1,0 +1,41 @@
+import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'app.dart';
+import 'core/app_version.dart';
+import 'features/updates/update_controller.dart';
+import 'features/updates/update_service.dart';
+import 'features/vpn/vpn_controller.dart';
+import 'features/vpn/vpn_platform.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  final packageInfo = await PackageInfo.fromPlatform();
+  final preferences = await SharedPreferences.getInstance();
+  final currentVersion = AppVersion.parse(
+    packageInfo.version,
+    build: int.tryParse(packageInfo.buildNumber) ?? 0,
+  );
+
+  final updateService = UpdateService(
+    client: http.Client(),
+    currentVersion: currentVersion,
+  );
+  final updateController = UpdateController(service: updateService);
+
+  final vpnController = VpnController(
+    platform: MethodChannelVpnPlatform(),
+    preferences: preferences,
+  );
+  await vpnController.init();
+
+  runApp(
+    OmniCinemaApp(
+      updateController: updateController,
+      vpnController: vpnController,
+    ),
+  );
+}

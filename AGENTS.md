@@ -47,16 +47,30 @@
 
 ```text
 AGENTS.md | PROGRESS.md | README.md | docker-compose.yml | .env.example
-docs/            01_PRD.md, 02_ARCHITECTURE.md, 03_SOURCES_AND_PARSERS.md,
-                 04_UI_UX_AND_PROFILES.md, 05_ROADMAP_TASKS.md, 06_START_PROMPT.md,
-                 07_AGENT_TOOLING.md, AGENTS-MEMORY.md
-backend/         Go Hub: api/openapi.yaml, config/sources.manifest.json, cmd/, internal/, Dockerfile
-apps/client/     Flutter-приложение (создаётся на M0, экраны — M4–M6)
+docs/            01_PRD.md … 06_START_PROMPT.md, 07_AGENT_TOOLING.md, 08_UPDATES_AND_VPN.md, AGENTS-MEMORY.md
+backend/         Go Hub: go.mod, cmd/hub/, internal/{config,manifest,transport,health,scoring,release,catalog,ai,api,providers/*},
+                 api/openapi.yaml, config/sources.manifest.json, Dockerfile
+apps/client/     Flutter-приложение (Android/Windows/Web/Linux): lib/{core,features/{updates,vpn,settings},ui}, test/,
+                 android/ (MainActivity.kt, vpn/OmniVpnService.kt, FileProvider, release signing), windows/, web/, linux/
+.github/workflows/build.yml  CI/CD: guards, hub, flutter, Android Mobile/TV APK, Windows x64, Web/PWA, Release + updates
 deploy/          вспомогательные deploy-артефакты
-scripts/         oc-guard.mjs (лаунчер guard CLI), keep-awake.ps1, ...
+scripts/         oc-guard.mjs (лаунчер guard CLI), generate_update_manifest.mjs, keep-awake.ps1, ...
 tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, src/, target/ — в .gitignore)
 .opencode/       opencode.jsonc, agents/, commands/, plugins/, skills/
 ```
+
+- Репозиторий: `https://github.com/thodstein/omnicinema` (public, `origin`, ветка `main`).
+- CI/CD: `.github/workflows/build.yml` — кнопка **Run workflow** (workflow_dispatch) собирает всё и публикует rolling
+  prerelease `auto-latest` + `omnicinema_update.json`; push тега `vX.Y.Z` — стабильный Release. Артефакты: Android
+  Mobile APK (`arm64-v8a`, `armeabi-v7a`, universal), Android TV APK (Leanback), Windows x64 zip, Web/PWA zip, Docker-образ
+  Hub. Подробности — `docs/08_UPDATES_AND_VPN.md`.
+- Подпись Android: секреты репозитория `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+  `ANDROID_KEY_PASSWORD` (локальный бэкап ключа — `C:\Users\thods\.config\omnicinema\`, вне репозитория; не терять —
+  без него обновления APK поверх установленного приложения не подпишутся).
+- Обновления в приложении: «Настройки → Обновления → Проверить обновления» (только по кнопке); манифест и файлы
+  доступны через зеркала (jsDelivr → raw → GitHub Releases, gh-proxy-зеркала), проверка SHA-256.
+- Встроенный VPN: фундамент в `apps/client/lib/features/vpn/` + `android/.../vpn/OmniVpnService.kt`, движок — этап M7
+  (`docs/05_ROADMAP_TASKS.md`, `docs/08_UPDATES_AND_VPN.md`).
 
 - Go Hub размещается в `backend/` (решение Q2: `docker-compose.yml` собирает `./backend` и монтирует `./backend/config`).
 - `sources.manifest.json` и `openapi.yaml` живут в `backend/config/` и `backend/api/` — не дублировать их в корне.
@@ -74,17 +88,19 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
 - Rust/cargo — `C:\Users\thods\.cargo\bin`; Node 24.16 + npm 11.13 + глобальный prettier; `gh` CLI (аккаунт `thodstein`).
 - **Docker CLI/Desktop не установлены** — `docker compose config/up` локально недоступны (отмечать как BLOCKED).
 
-| Задача                                   | Команда                                                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Go: форматирование / vet / тесты         | `cd backend; gofmt -l .; go vet ./...; go test ./...`                                                                          |
-| Flutter: форматирование / анализ / тесты | `cd apps/client; dart format lib test; flutter analyze --no-pub; flutter test --no-pub`                                        |
-| Guard-проверки репозитория               | `node scripts/oc-guard.mjs all` (или конкретно: `structure`, `manifest`, `openapi`, `no-python`, `stubs`, `secrets`, `skills`) |
-| Проверки по изменённым файлам (OpenCode) | инструмент `project.verify` (Code Mode: `tools.project.verify({})`) или команда `/verify`                                      |
-| Синтаксис плагинов `.opencode`           | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                                                |
-| Форматирование `.opencode`/docs          | `prettier --check ".opencode/**" "docs/**/*.md" AGENTS.md PROGRESS.md` (`--write` для форматирования)                          |
-| Проверка агентов/конфига OpenCode        | `opencode debug agents`, `opencode debug config`                                                                               |
-| Полный quality gate                      | команда `/check`                                                                                                               |
-| Очередной этап дорожной карты            | команда `/milestone`                                                                                                           |
+| Задача                                   | Команда                                                                                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Go: форматирование / vet / тесты         | `cd backend; gofmt -l .; go vet ./...; go test ./...`                                                                                                         |
+| Flutter: форматирование / анализ / тесты | `cd apps/client; dart format lib test; flutter analyze --no-pub; flutter test --no-pub`                                                                       |
+| Guard-проверки репозитория               | `node scripts/oc-guard.mjs all` (или конкретно: `structure`, `manifest`, `openapi`, `no-python`, `stubs`, `secrets`, `skills`)                                |
+| Проверки по изменённым файлам (OpenCode) | инструмент `project.verify` (Code Mode: `tools.project.verify({})`) или команда `/verify`                                                                     |
+| Синтаксис плагинов `.opencode`           | `node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts`                                                                                               |
+| Форматирование `.opencode`/docs          | `prettier --check ".opencode/**" "docs/**/*.md" AGENTS.md PROGRESS.md` (`--write` для форматирования)                                                         |
+| Проверка агентов/конфига OpenCode        | `opencode debug agents`, `opencode debug config`                                                                                                              |
+| Полный quality gate                      | команда `/check`                                                                                                                                              |
+| Очередной этап дорожной карты            | команда `/milestone`                                                                                                                                          |
+| Локальная проверка Android-сборки        | `cd apps/client; flutter build apk --debug --no-pub --build-number=1` (`kotlin.incremental=false` уже в `gradle.properties` — обход Windows-лока кэша Kotlin) |
+| CI: ручной запуск / статус / релизы      | `gh workflow run build.yml -R thodstein/omnicinema`, `gh run list -L 5`, `gh run watch <id> --exit-status`, `gh release list -L 10`                           |
 
 Если `flutter`/`go`/`cargo` не найдены в shell — добавь в начало команды:
 `$env:Path = "D:\tools\flutter\bin;D:\tools\flutter\bin\cache\dart-sdk\bin;C:\Program Files\Go\bin;C:\Users\thods\.cargo\bin;" + $env:Path`.
@@ -154,4 +170,5 @@ Hub (`backend/` vs `services/hub` — решено: `backend/`), tube-адапт
 - `docs/05_ROADMAP_TASKS.md` — этапы M0–M6 и критерии готовности.
 - `docs/06_START_PROMPT.md` — стартовый промпт сессии.
 - `docs/07_AGENT_TOOLING.md` — инвентаризация агентской обвязки и её происхождение.
+- `docs/08_UPDATES_AND_VPN.md` — автообновление по кнопке (манифест, зеркала, CI) и фундамент встроенного VPN.
 - `PROGRESS.md`, `docs/AGENTS-MEMORY.md` — статус и память проекта.

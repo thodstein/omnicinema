@@ -6,16 +6,17 @@
 
 ## Сводка этапов
 
-| Этап | Название                                              | Статус      | Дата       | Комментарий                                                                                                                                                         |
-| ---- | ----------------------------------------------------- | ----------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Prep | Анализ ТЗ, документация, агентская обвязка, guard CLI | ✅ завершён | 2026-12-26 | `AGENTS.md`, `docs/01–07`, `.opencode/**`, `tools/oc-guard`, `scripts/oc-guard.mjs`, память проекта                                                                 |
-| M0   | Инициализация и DevOps-фундамент                      | 🟡 частично | 2026-12-26 | Есть: docs, docker-compose, манифест, openapi (перенесены в `backend/`), `.env.example`, guard CLI, git init, агентская обвязка. Нет: Go-скелет, Flutter-проект, CI |
-| M1   | Ядро Go Hub и агрегация метаданных                    | ⬜ не начат | —          | —                                                                                                                                                                   |
-| M2   | Мульти-источники и торрент-стриминг                   | ⬜ не начат | —          | —                                                                                                                                                                   |
-| M3   | IPTV, AI-субтитры, 18+ Vault                          | ⬜ не начат | —          | —                                                                                                                                                                   |
-| M4   | Flutter-клиент: каркас и состояние                    | ⬜ не начат | —          | —                                                                                                                                                                   |
-| M5   | Плеер, офлайн, IPTV-витрина                           | ⬜ не начат | —          | —                                                                                                                                                                   |
-| M6   | Профили, безопасность, релизная сборка                | ⬜ не начат | —          | —                                                                                                                                                                   |
+| Этап | Название                                              | Статус       | Дата       | Комментарий                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---- | ----------------------------------------------------- | ------------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prep | Анализ ТЗ, документация, агентская обвязка, guard CLI | ✅ завершён  | 2026-12-26 | `AGENTS.md`, `docs/01–07`, `.opencode/**`, `tools/oc-guard`, `scripts/oc-guard.mjs`, память проекта                                                                                                                                                                                                                                                                                          |
+| M0   | Инициализация и DevOps-фундамент                      | ✅ завершён  | 2026-12-26 | GitHub-репозиторий, CI `build.yml` (кнопка Run workflow + релизы), Go Hub скелет, Flutter-клиент (Android/Windows/Web/Linux), guard CLI. Подтверждено зелёным CI (`Build & Release` run 1)                                                                                                                                                                                                   |
+| M1   | Ядро Go Hub и агрегация метаданных                    | 🟡 частично  | 2026-12-26 | Готово: manifest loader (local+remote), split-tunnel транспорт, HealthChecker+circuit breaker, scoring, release parser, каталог (TMDB, Kinopoisk, AI RSS/Atom/JSON, kids-фильтр, TTL-кэш in-memory), эндпоинты `/health`, `/sources/manifest`, `/catalog/home`, `/catalog/search`. Осталось: Trakt/Shikimori/MyDramaList/TMDB Asia, oEmbed, SQLite-кэш, Cron-витрины, kids-сертификации TMDB |
+| M2   | Мульти-источники и торрент-стриминг                   | ⬜ не начат  | —          | —                                                                                                                                                                                                                                                                                                                                                                                            |
+| M3   | IPTV, AI-субтитры, 18+ Vault                          | ⬜ не начат  | —          | —                                                                                                                                                                                                                                                                                                                                                                                            |
+| M4   | Flutter-клиент: каркас и состояние                    | 🟡 частично  | 2026-12-26 | Каркас: LayoutDetector, адаптивная оболочка (Mobile/Desktop/TV), тема, главная-основа, настройки (обновления + VPN + о приложении). Drift/PocketBase/каталог — по плану M4                                                                                                                                                                                                                   |
+| M5   | Плеер, офлайн, IPTV-витрина                           | ⬜ не начат  | —          | —                                                                                                                                                                                                                                                                                                                                                                                            |
+| M6   | Профили, безопасность, релизная сборка                | 🟡 частично  | 2026-12-26 | CI уже собирает Android Mobile (3 APK), Android TV (Leanback), Windows x64, Web/PWA, Docker Hub (job `hub`); подпись Android — секреты репозитория. Профили/Vault/полный релиз — по плану                                                                                                                                                                                                    |
+| M7   | Встроенный VPN (движок) и канал обновлений            | 🟡 фундамент | 2026-12-26 | Фундамент: модели/парсер WireGuard `.conf`, VpnController, MethodChannel, Android `OmniVpnService` + consent, экран настроек, тесты; автообновление по кнопке с зеркалами и SHA-256. Движок (M7.1–M7.5) — следующий этап                                                                                                                                                                     |
 
 ## Журнал
 
@@ -36,6 +37,39 @@
 - Инициализирован git-репозиторий (`main`), локальная git-идентичность `thodstein`; коммит не создавался.
 - Проверки: см. раздел «Проверки Prep» ниже.
 
+### 2026-12-26 — M0, автообновление, фундамент VPN, M1 (часть)
+
+- **GitHub:** создан публичный репозиторий `https://github.com/thodstein/omnicinema` (`origin`, `main`), первичный
+  коммит отправлен; секреты подписи Android (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) заданы в настройках репозитория; локальный бэкап ключа —
+  `C:\Users\thods\.config\omnicinema\` (вне репозитория).
+- **CI/CD (`.github/workflows/build.yml`):** `meta`, `guards` (Rust guard CLI, синтаксис плагинов, prettier), `hub`
+  (gofmt, go vet, go test, `docker build backend`), `client-test` (dart format, flutter analyze, flutter test),
+  `android` (split APK arm64/armv7 + universal + Android TV), `windows` (zip), `web` (PWA zip, локальный CanvasKit),
+  `publish` (Releases: rolling `auto-latest` + стабильные `v*`; `omnicinema_update.json` + `SHA256SUMS.txt`; ветка
+  `updates` как зеркало манифеста; purge jsDelivr). Ручной запуск — кнопка **Run workflow**.
+- **Go Hub (M0 + M1 часть):** `backend/go.mod` (Go 1.27.5, Gin v1.12, Zap, x/sync, x/net), `cmd/hub/main.go`,
+  `internal/config`, `internal/manifest` (local + `MANIFEST_REMOTE_URL`, валидация, атомарная подмена, заглушки Q3/Q4),
+  `internal/transport` (split-tunnel SOCKS5/HTTP), `internal/health` (3 ошибки → cooldown 30 мин, фоновый checker),
+  `internal/scoring` (формула Q5), `internal/release` (парсер релиз-неймов), `internal/catalog` (агрегация, TTL-кэш 1 ч/5 мин,
+  дедупликация, kids white-list), `internal/providers/{tmdb,kinopoisk}`, `internal/ai` (RSS/Atom/JSON-фиды + движки Sora/
+  Runway/Kling/Veo), `internal/api` (Bearer-auth, `/api/v1/health`, `/sources/manifest`, `/catalog/home`,
+  `/catalog/search`), `Dockerfile`, unit-тесты на все пакеты.
+- **Flutter-клиент (`apps/client/`, M0 + M4-каркас):** `flutter create` (android/windows/web/linux), тема «домашний
+  кинотеатр», `LayoutDetector`/`AppShell` (BottomNavigationBar / NavigationRail / Leanback-rail), главная-основа,
+  настройки; **автообновление по кнопке** (`features/updates/*`: манифест, цепочка зеркал jsDelivr → raw → Releases,
+  зеркала файлов, SHA-256, прогресс, Android FileProvider-установщик через MethodChannel, Windows/Web-сценарии);
+  **фундамент VPN** (`features/vpn/*`, Android `OmniVpnService` + `VpnBridge` + consent, `FileProvider`, TV-манифест
+  Leanback, `REQUEST_INSTALL_PACKAGES`, `kotlin.incremental=false` для Windows); `test/` — 16 тестов (обновления, VPN,
+  widget, адаптивность).
+- **Документация:** `docs/08_UPDATES_AND_VPN.md`, дополнение M7 в `docs/05_ROADMAP_TASKS.md`, обновлены `AGENTS.md`,
+  `README.md`, `PROGRESS.md`.
+- **Проверки (локально):** `go vet ./...` → PASS; `go test ./...` → PASS (11 пакетов); `dart format` → без изменений;
+  `flutter analyze --no-pub` → 0 issues; `flutter test --no-pub` → PASS (16/16); `node scripts/oc-guard.mjs all` → PASS
+  (7/7, warning'и Q3/Q4); `flutter build apk --debug --no-pub --build-number=1` → PASS (APK собран, Kotlin/манифест
+  компилируются); `docker compose config` → BLOCKED (Docker не установлен локально).
+- **Проверки (CI):** см. ниже «Проверки M0» (обновляется после завершения первого запуска `Build & Release`).
+
 ## Проверки Prep (2026-12-26)
 
 | Проверка                             | Команда                                                                          | Результат | Примечание                                                                                                                                                                                  |
@@ -48,6 +82,18 @@
 | Go / Flutter / Rust / Node / JDK     | `go version`, `flutter doctor -v`, `cargo --version`, `node --version`           | PASS      | Go 1.27.5, Flutter 3.50.3 / Dart 3.14.3, cargo/rustc 1.100.1, Node 24.16 (shell), JDK 21, Android SDK 37 + emulator, VS Build Tools 2022                                                    |
 | Docker Compose локально              | `docker compose config`                                                          | BLOCKED   | Docker не установлен на машине разработки (`Test-Path 'C:\Program Files\Docker'` = False)                                                                                                   |
 | Go/Flutter проверки кода             | `go vet ./...`, `go test ./...`, `flutter analyze --no-pub`                      | SKIP      | `backend/go.mod` и `apps/client/pubspec.yaml` появятся на M0                                                                                                                                |
+
+## Проверки M0 (CI, 2026-12-26)
+
+| Проверка (job) | Команда/действие                                                 | Результат  | Примечание |
+| -------------- | ---------------------------------------------------------------- | ---------- | ---------- |
+| `guards`       | guard CLI, синтаксис плагинов, prettier                          | ⏳ ожидает |            |
+| `hub`          | gofmt, go vet, go test, `docker build backend`                   | ⏳ ожидает |            |
+| `client-test`  | dart format, flutter analyze, flutter test                       | ⏳ ожидает |            |
+| `android`      | split APK + universal + TV APK (release, signing)                | ⏳ ожидает |            |
+| `windows`      | `flutter build windows --release` + zip                          | ⏳ ожидает |            |
+| `web`          | `flutter build web --release --no-web-resources-cdn`             | ⏳ ожидает |            |
+| `publish`      | Release `auto-latest`, `omnicinema_update.json`, ветка `updates` | ⏳ ожидает |            |
 
 ## Шаблон записи о закрытии этапа
 

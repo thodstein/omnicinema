@@ -15,9 +15,16 @@ tools/oc-guard/target/
 # Go
 backend/bin/
 backend/dist/
+backend/data/
+backend/.cache/
+data/
 *.test
 *.out
 coverage.out
+
+# Release publishing staging (CI clones the `updates` branch here)
+updates-publish/
+dist/
 
 # Flutter / Dart (apps/client появится на M0)
 apps/client/.dart_tool/

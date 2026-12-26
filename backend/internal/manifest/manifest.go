@@ -1,0 +1,451 @@
+// Package manifest loads, validates and hot-swaps the declarative sources
+// manifest (backend/config/sources.manifest.json). All external endpoints of
+// OmniCinema are configured here, never hardcoded in clients.
+package manifest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// FailoverPolicy mirrors failover_policy in the manifest.
+type FailoverPolicy struct {
+	HealthcheckIntervalMinutes         int  `json:"healthcheck_interval_minutes"`
+	TimeoutMS                          int  `json:"timeout_ms"`
+	MaxConsecutiveFailuresBeforeDemote int  `json:"max_consecutive_failures_before_demote"`
+	UseProxyForParsersOnly             bool `json:"use_proxy_for_parsers_only"`
+	DirectStreamBypassProxy            bool `json:"direct_stream_bypass_proxy"`
+}
+
+// MetadataProvider describes a metadata provider entry.
+type MetadataProvider struct {
+	ID                  string   `json:"id"`
+	Priority            int      `json:"priority"`
+	BaseURL             string   `json:"base_url,omitempty"`
+	Language            string   `json:"language,omitempty"`
+	Enabled             bool     `json:"enabled"`
+	Mode                string   `json:"mode,omitempty"`
+	OriginCountries     []string `json:"origin_countries,omitempty"`
+	CertificationsAllow []string `json:"certifications_allowlist,omitempty"`
+	GenresInclude       []int    `json:"genres_include,omitempty"`
+}
+
+// MetadataProviders groups providers by content segment.
+type MetadataProviders struct {
+	MoviesAndSeries []MetadataProvider `json:"movies_and_series"`
+	Doramas         []MetadataProvider `json:"doramas"`
+	AISeries        []MetadataProvider `json:"ai_series"`
+	Kids            []MetadataProvider `json:"kids"`
+}
+
+// All returns every metadata provider grouped with its section name.
+func (m MetadataProviders) All() []struct {
+	Section  string
+	Provider MetadataProvider
+} {
+	var out []struct {
+		Section  string
+		Provider MetadataProvider
+	}
+	for _, section := range []struct {
+		name  string
+		items []MetadataProvider
+	}{
+		{"movies_and_series", m.MoviesAndSeries},
+		{"doramas", m.Doramas},
+		{"ai_series", m.AISeries},
+		{"kids", m.Kids},
+	} {
+		for _, p := range section.items {
+			out = append(out, struct {
+				Section  string
+				Provider MetadataProvider
+			}{section.name, p})
+		}
+	}
+	return out
+}
+
+// Aggregator is a torrent aggregator (jacred / prowlarr).
+type Aggregator struct {
+	ID         string   `json:"id"`
+	Type       string   `json:"type"`
+	Priority   int      `json:"priority"`
+	Enabled    bool     `json:"enabled"`
+	Categories []string `json:"categories"`
+}
+
+// Indexer is a preconfigured Prowlarr indexer entry.
+type Indexer struct {
+	ID             string   `json:"id"`
+	Categories     []string `json:"categories"`
+	Lang           string   `json:"lang"`
+	Priority       int      `json:"priority"`
+	NeedsAuth      bool     `json:"needs_auth"`
+	IsolatedVault  bool     `json:"isolated_vault,omitempty"`
+	MirrorStrategy string   `json:"mirror_strategy,omitempty"`
+}
+
+// TorrentProviders groups torrent aggregators and indexers.
+type TorrentProviders struct {
+	Aggregators           []Aggregator `json:"aggregators"`
+	PreconfiguredIndexers []Indexer    `json:"preconfigured_indexers"`
+}
+
+// HTTPBalancer describes a direct HTTP/HLS balancer adapter.
+type HTTPBalancer struct {
+	ID                   string   `json:"id"`
+	Priority             int      `json:"priority"`
+	Categories           []string `json:"categories"`
+	SupportsDubSelection bool     `json:"supports_dub_selection,omitempty"`
+	SupportsSubtitles    bool     `json:"supports_subtitles,omitempty"`
+	SupportsHLS          bool     `json:"supports_hls,omitempty"`
+	MirrorAutoResolve    bool     `json:"mirror_auto_resolve,omitempty"`
+	Enabled              bool     `json:"enabled"`
+}
+
+// AIFeed is a curated AI-series feed entry.
+type AIFeed struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Type    string   `json:"type"`
+	Tags    []string `json:"tags"`
+	Enabled bool     `json:"enabled"`
+	URL     string   `json:"url"`
+}
+
+// AISubtitleTranslation configures the subtitle translation hook.
+type AISubtitleTranslation struct {
+	Enabled        bool   `json:"enabled"`
+	TargetLanguage string `json:"target_language"`
+	ProviderMode   string `json:"provider_mode"`
+}
+
+// AISeriesSources describes AI-series feeds and subtitle translation.
+type AISeriesSources struct {
+	Adapter               string                `json:"adapter"`
+	AISubtitleTranslation AISubtitleTranslation `json:"ai_subtitle_translation"`
+	Feeds                 []AIFeed              `json:"feeds"`
+}
+
+// IPTVPlaylist is an M3U/M3U Plus playlist entry.
+type IPTVPlaylist struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Priority int    `json:"priority"`
+	Type     string `json:"type"`
+	URL      string `json:"url"`
+	Enabled  bool   `json:"enabled"`
+}
+
+// AceStreamEngine configures the optional AceStream engine.
+type AceStreamEngine struct {
+	Enabled  bool   `json:"enabled"`
+	Endpoint string `json:"endpoint"`
+}
+
+// IPTVSources describes IPTV playlists, EPG and failover settings.
+type IPTVSources struct {
+	AutoRefreshHours      int             `json:"auto_refresh_hours"`
+	FailoverByChannelName bool            `json:"failover_by_channel_name"`
+	EPGXMLTVURLs          []string        `json:"epg_xmltv_urls"`
+	Playlists             []IPTVPlaylist  `json:"playlists"`
+	AceStreamEngine       AceStreamEngine `json:"acestream_engine,omitempty"`
+}
+
+// AdultVaultSources configures the isolated 18+ Vault.
+type AdultVaultSources struct {
+	Isolated                  bool     `json:"isolated"`
+	RequireVaultToken         bool     `json:"require_vault_token"`
+	DisableDiskThumbnailCache bool     `json:"disable_disk_thumbnail_cache"`
+	DisableGlobalHistory      bool     `json:"disable_global_history"`
+	TorrentIndexers           []string `json:"torrent_indexers"`
+	HTTPAdapters              []string `json:"http_adapters"`
+}
+
+// Manifest is the typed representation of sources.manifest.json.
+type Manifest struct {
+	ManifestVersion         string            `json:"manifest_version"`
+	AutoUpdateIntervalHours int               `json:"auto_update_interval_hours"`
+	FailoverPolicy          FailoverPolicy    `json:"failover_policy"`
+	MetadataProviders       MetadataProviders `json:"metadata_providers"`
+	TorrentProviders        TorrentProviders  `json:"torrent_providers"`
+	HTTPBalancers           []HTTPBalancer    `json:"http_balancers"`
+	AISeriesSources         AISeriesSources   `json:"ai_series_sources"`
+	IPTVSources             IPTVSources       `json:"iptv_sources"`
+	AdultVaultSources       AdultVaultSources `json:"adult_vault_sources"`
+}
+
+// IsPlaceholder reports whether a manifest value is an unresolved placeholder
+// such as REPLACE_WITH_CURATED_RSS_1. Such entries must never be fetched.
+func IsPlaceholder(value string) bool {
+	return strings.Contains(value, "REPLACE_WITH_") || strings.Contains(value, "replace_with_")
+}
+
+// MetadataProviderByID finds an enabled provider by id across all sections.
+func (m *Manifest) MetadataProviderByID(id string) (MetadataProvider, bool) {
+	for _, entry := range m.MetadataProviders.All() {
+		if entry.Provider.ID == id {
+			return entry.Provider, true
+		}
+	}
+	return MetadataProvider{}, false
+}
+
+// KidsAllowlist returns the rating allowlist configured for the kids profile.
+func (m *Manifest) KidsAllowlist() []string {
+	for _, p := range m.MetadataProviders.Kids {
+		if p.Enabled && len(p.CertificationsAllow) > 0 {
+			return p.CertificationsAllow
+		}
+	}
+	return []string{"0+", "6+", "G", "PG", "TV-Y", "TV-Y7", "TV-G"}
+}
+
+// KidsGenres returns the allowed genre ids for the kids profile.
+func (m *Manifest) KidsGenres() []int {
+	for _, p := range m.MetadataProviders.Kids {
+		if p.Enabled && len(p.GenresInclude) > 0 {
+			return p.GenresInclude
+		}
+	}
+	return []int{16, 10751}
+}
+
+var semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
+var validCategories = map[string]bool{
+	"movies": true, "series": true, "doramas": true, "kids": true, "anime": true, "adult": true,
+}
+
+// Parse decodes and validates a manifest document. Warnings describe known
+// unresolved entries (placeholders, undefined tube adapters) and do not fail
+// the load.
+func Parse(raw []byte) (*Manifest, []string, error) {
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, nil, fmt.Errorf("манифест не является валидным JSON: %w", err)
+	}
+	warnings, err := Validate(&m, string(raw))
+	if err != nil {
+		return nil, warnings, err
+	}
+	return &m, warnings, nil
+}
+
+// Validate checks the structural and security invariants of the manifest.
+func Validate(m *Manifest, raw string) ([]string, error) {
+	var errs []string
+	var warnings []string
+	addErr := func(format string, args ...any) { errs = append(errs, fmt.Sprintf(format, args...)) }
+
+	if !semverPattern.MatchString(m.ManifestVersion) {
+		addErr("manifest_version %q не в формате X.Y.Z", m.ManifestVersion)
+	}
+	if m.AutoUpdateIntervalHours <= 0 {
+		addErr("auto_update_interval_hours должен быть > 0")
+	}
+
+	p := m.FailoverPolicy
+	if p.HealthcheckIntervalMinutes <= 0 {
+		addErr("failover_policy.healthcheck_interval_minutes должен быть > 0")
+	}
+	if p.TimeoutMS <= 0 {
+		addErr("failover_policy.timeout_ms должен быть > 0")
+	} else if p.TimeoutMS != 4500 {
+		warnings = append(warnings, fmt.Sprintf("failover_policy.timeout_ms = %d, в ТЗ лимит 4500 мс", p.TimeoutMS))
+	}
+	if p.MaxConsecutiveFailuresBeforeDemote < 1 {
+		addErr("failover_policy.max_consecutive_failures_before_demote должен быть >= 1")
+	}
+	if !p.UseProxyForParsersOnly {
+		addErr("failover_policy.use_proxy_for_parsers_only должен быть true (split-tunnel)")
+	}
+	if !p.DirectStreamBypassProxy {
+		addErr("failover_policy.direct_stream_bypass_proxy должен быть true (split-tunnel)")
+	}
+
+	// Metadata providers.
+	for _, section := range []struct {
+		name  string
+		items []MetadataProvider
+	}{
+		{"movies_and_series", m.MetadataProviders.MoviesAndSeries},
+		{"doramas", m.MetadataProviders.Doramas},
+		{"ai_series", m.MetadataProviders.AISeries},
+		{"kids", m.MetadataProviders.Kids},
+	} {
+		if len(section.items) == 0 {
+			addErr("metadata_providers.%s: пустой список провайдеров", section.name)
+			continue
+		}
+		seen := map[string]bool{}
+		for _, provider := range section.items {
+			if strings.TrimSpace(provider.ID) == "" {
+				addErr("metadata_providers.%s: элемент без id", section.name)
+				continue
+			}
+			if seen[provider.ID] {
+				addErr("metadata_providers.%s: дублирующийся id %q", section.name, provider.ID)
+			}
+			seen[provider.ID] = true
+			for _, rawURL := range []string{provider.BaseURL} {
+				if provider.Enabled && IsPlaceholder(rawURL) {
+					warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: заглушка %q", section.name, provider.ID, rawURL))
+				}
+			}
+			if provider.Enabled && provider.BaseURL != "" && !IsPlaceholder(provider.BaseURL) && !strings.HasPrefix(provider.BaseURL, "http") {
+				addErr("metadata_providers.%s.%s: base_url должен начинаться с http(s)://", section.name, provider.ID)
+			}
+		}
+	}
+
+	// Torrent providers.
+	aggregators := m.TorrentProviders.Aggregators
+	if len(aggregators) == 0 {
+		addErr("torrent_providers.aggregators: пустой список")
+	}
+	seenAgg := map[string]bool{}
+	enabledTypes := map[string]bool{}
+	for _, agg := range aggregators {
+		if seenAgg[agg.ID] {
+			addErr("torrent_providers.aggregators: дублирующийся id %q", agg.ID)
+		}
+		seenAgg[agg.ID] = true
+		if agg.Enabled {
+			enabledTypes[agg.Type] = true
+		}
+		for _, category := range agg.Categories {
+			if !validCategories[category] {
+				addErr("torrent_providers.aggregators.%s: неизвестная категория %q", agg.ID, category)
+			}
+		}
+	}
+	for _, required := range []string{"jacred", "prowlarr"} {
+		if !enabledTypes[required] {
+			addErr("torrent_providers.aggregators: нет включённого агрегатора типа %q", required)
+		}
+	}
+	isolatedIndexers := map[string]bool{}
+	seenIdx := map[string]bool{}
+	for _, idx := range m.TorrentProviders.PreconfiguredIndexers {
+		if seenIdx[idx.ID] {
+			addErr("torrent_providers.preconfigured_indexers: дублирующийся id %q", idx.ID)
+		}
+		seenIdx[idx.ID] = true
+		hasAdult := false
+		for _, category := range idx.Categories {
+			if !validCategories[category] {
+				addErr("indexer.%s: неизвестная категория %q", idx.ID, category)
+			}
+			if category == "adult" {
+				hasAdult = true
+			}
+		}
+		if hasAdult && !idx.IsolatedVault {
+			addErr("indexer.%s: индексер с категорией adult обязан иметь isolated_vault: true", idx.ID)
+		}
+		isolatedIndexers[idx.ID] = idx.IsolatedVault
+	}
+
+	// HTTP balancers.
+	seenBal := map[string]bool{}
+	for _, bal := range m.HTTPBalancers {
+		if seenBal[bal.ID] {
+			addErr("http_balancers: дублирующийся id %q", bal.ID)
+		}
+		seenBal[bal.ID] = true
+		for _, category := range bal.Categories {
+			if !validCategories[category] {
+				addErr("http_balancers.%s: неизвестная категория %q", bal.ID, category)
+			}
+		}
+	}
+
+	// AI series feeds.
+	if strings.TrimSpace(m.AISeriesSources.Adapter) == "" {
+		addErr("ai_series_sources.adapter обязателен")
+	}
+	seenFeed := map[string]bool{}
+	for _, feed := range m.AISeriesSources.Feeds {
+		if seenFeed[feed.ID] {
+			addErr("ai_series_sources.feeds: дублирующийся id %q", feed.ID)
+		}
+		seenFeed[feed.ID] = true
+		if IsPlaceholder(feed.URL) {
+			if feed.Enabled {
+				warnings = append(warnings, fmt.Sprintf("ai_series_sources.feeds.%s: включён с заглушкой %q — не индексируется до замены", feed.ID, feed.URL))
+			}
+			continue
+		}
+		if feed.Enabled && !strings.HasPrefix(feed.URL, "http") {
+			addErr("ai_series_sources.feeds.%s: url должен начинаться с http(s)://", feed.ID)
+		}
+	}
+
+	// IPTV.
+	if m.IPTVSources.AutoRefreshHours <= 0 {
+		addErr("iptv_sources.auto_refresh_hours должен быть > 0")
+	}
+	if len(m.IPTVSources.EPGXMLTVURLs) == 0 {
+		addErr("iptv_sources.epg_xmltv_urls должен быть непустым")
+	}
+	seenPlaylist := map[string]bool{}
+	for _, pl := range m.IPTVSources.Playlists {
+		if seenPlaylist[pl.ID] {
+			addErr("iptv_sources.playlists: дублирующийся id %q", pl.ID)
+		}
+		seenPlaylist[pl.ID] = true
+		if IsPlaceholder(pl.URL) {
+			if pl.Enabled {
+				warnings = append(warnings, fmt.Sprintf("iptv_sources.playlists.%s: включён с заглушкой %q — не загружается по сети", pl.ID, pl.URL))
+			}
+			continue
+		}
+		if pl.Enabled && !strings.HasPrefix(pl.URL, "http") {
+			addErr("iptv_sources.playlists.%s: url должен начинаться с http(s)://", pl.ID)
+		}
+	}
+
+	// Adult vault isolation invariants.
+	v := m.AdultVaultSources
+	if !v.Isolated {
+		addErr("adult_vault_sources.isolated обязан быть true")
+	}
+	if !v.RequireVaultToken {
+		addErr("adult_vault_sources.require_vault_token обязан быть true")
+	}
+	if !v.DisableDiskThumbnailCache {
+		addErr("adult_vault_sources.disable_disk_thumbnail_cache обязан быть true")
+	}
+	if !v.DisableGlobalHistory {
+		addErr("adult_vault_sources.disable_global_history обязан быть true")
+	}
+	if len(v.TorrentIndexers) == 0 {
+		addErr("adult_vault_sources.torrent_indexers должен быть непустым")
+	}
+	for _, id := range v.TorrentIndexers {
+		isolated, ok := isolatedIndexers[id]
+		if !ok {
+			addErr("adult_vault_sources.torrent_indexers: %q не описан в preconfigured_indexers", id)
+		} else if !isolated {
+			addErr("adult_vault_sources.torrent_indexers: %q не имеет isolated_vault: true", id)
+		}
+	}
+	if len(v.HTTPAdapters) == 0 {
+		addErr("adult_vault_sources.http_adapters должен быть непустым")
+	}
+	for _, id := range v.HTTPAdapters {
+		if strings.Count(raw, `"`+id+`"`) <= 1 {
+			warnings = append(warnings, fmt.Sprintf("adult_vault_sources.http_adapters: %q упомянут, но не описан в манифесте (Q3)", id))
+		}
+	}
+
+	if len(errs) > 0 {
+		return warnings, errors.New("манифест не прошёл валидацию: " + strings.Join(errs, "; "))
+	}
+	return warnings, nil
+}

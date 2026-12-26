@@ -1,0 +1,209 @@
+// Package api exposes the HTTP contract of OmniCinema Hub (/api/v1/*).
+package api
+
+import (
+	"crypto/subtle"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+
+	"github.com/thodstein/omnicinema/backend/internal/catalog"
+	"github.com/thodstein/omnicinema/backend/internal/health"
+	"github.com/thodstein/omnicinema/backend/internal/manifest"
+)
+
+// Deps are the dependencies of the HTTP API.
+type Deps struct {
+	Token           string
+	Manifest        *manifest.Loader
+	Health          *health.Tracker
+	Catalog         *catalog.Service
+	Logger          *zap.Logger
+	HealthProviders []string
+}
+
+type handlers struct {
+	deps Deps
+}
+
+// NewRouter builds the Gin router with the implemented API endpoints:
+// GET /api/v1/health, GET /api/v1/sources/manifest, GET /api/v1/catalog/home,
+// GET /api/v1/catalog/search. All routes require Authorization: Bearer.
+func NewRouter(deps Deps) *gin.Engine {
+	if deps.Logger == nil {
+		deps.Logger = zap.NewNop()
+	}
+	if len(deps.HealthProviders) == 0 {
+		deps.HealthProviders = []string{"torrserver", "prowlarr", "jacred", "pocketbase"}
+	}
+	router := gin.New()
+	router.Use(gin.Recovery())
+	h := &handlers{deps: deps}
+
+	v1 := router.Group("/api/v1")
+	v1.Use(requireBearer(deps.Token))
+	v1.GET("/health", h.health)
+	v1.GET("/sources/manifest", h.sourcesManifest)
+	v1.GET("/catalog/home", h.catalogHome)
+	v1.GET("/catalog/search", h.catalogSearch)
+	return router
+}
+
+func requireBearer(token string) gin.HandlerFunc {
+	expected := strings.TrimSpace(token)
+	return func(c *gin.Context) {
+		if expected == "" {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"error": "Hub не настроен: задайте HUB_API_TOKEN",
+			})
+			return
+		}
+		header := strings.TrimSpace(c.GetHeader("Authorization"))
+		const prefix = "Bearer "
+		if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+			c.Header("WWW-Authenticate", "Bearer")
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "требуется авторизация"})
+			return
+		}
+		provided := strings.TrimSpace(header[len(prefix):])
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			c.Header("WWW-Authenticate", "Bearer")
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "неверный токен"})
+			return
+		}
+		c.Next()
+	}
+}
+
+func (h *handlers) health(c *gin.Context) {
+	snap := h.deps.Manifest.Active()
+	if snap == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable", "error": "манифест не загружен"})
+		return
+	}
+	providers := []health.ProviderState{}
+	if h.deps.Health != nil {
+		providers = h.deps.Health.Snapshot(h.deps.HealthProviders)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "ok",
+		"service": "omnicinema-hub",
+		"manifest": gin.H{
+			"version":   snap.Manifest.ManifestVersion,
+			"loaded_at": snap.LoadedAt,
+			"source":    snap.Source,
+			"warnings":  nonNil(snap.Warnings),
+		},
+		"providers": providers,
+	})
+}
+
+func (h *handlers) sourcesManifest(c *gin.Context) {
+	snap := h.deps.Manifest.Active()
+	if snap == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "манифест не загружен"})
+		return
+	}
+	providers := []health.ProviderState{}
+	if h.deps.Health != nil {
+		providers = h.deps.Health.Snapshot(h.deps.HealthProviders)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"manifest":      snap.Manifest,
+		"loaded_at":     snap.LoadedAt,
+		"source":        snap.Source,
+		"warnings":      nonNil(snap.Warnings),
+		"providers":     providers,
+		"refresh_error": h.deps.Manifest.RefreshError(),
+	})
+}
+
+func (h *handlers) catalogHome(c *gin.Context) {
+	profileType, ok := parseProfile(c.Query("profile_type"), true)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type обязателен: standard или kids"})
+		return
+	}
+	category, ok := parseCategory(c.Query("category"))
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "неизвестная категория"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 6*time.Second)
+	defer cancel()
+	shelves, err := h.deps.Catalog.Home(ctx, profileType, category)
+	if err != nil {
+		h.deps.Logger.Warn("catalog home failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "каталог временно недоступен"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"shelves": shelves})
+}
+
+func (h *handlers) catalogSearch(c *gin.Context) {
+	query := strings.TrimSpace(c.Query("q"))
+	if query == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "параметр q обязателен"})
+		return
+	}
+	if len([]rune(query)) > 200 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "слишком длинный запрос"})
+		return
+	}
+	profileType, ok := parseProfile(c.Query("profile_type"), false)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type должен быть standard или kids"})
+		return
+	}
+	category, ok := parseCategory(c.Query("category"))
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "неизвестная категория"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 6*time.Second)
+	defer cancel()
+	cards, err := h.deps.Catalog.Search(ctx, query, profileType, category)
+	if err != nil {
+		h.deps.Logger.Warn("catalog search failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "поиск временно недоступен"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": cards, "total": len(cards)})
+}
+
+func parseProfile(value string, required bool) (string, bool) {
+	value = strings.TrimSpace(strings.ToLower(value))
+	if value == "" {
+		if required {
+			return "", false
+		}
+		return catalog.ProfileStandard, true
+	}
+	if value != catalog.ProfileStandard && value != catalog.ProfileKids {
+		return "", false
+	}
+	return value, true
+}
+
+func parseCategory(value string) (string, bool) {
+	value = strings.TrimSpace(strings.ToLower(value))
+	if value == "" || value == "all" {
+		return "", true
+	}
+	for _, known := range catalog.KnownCategories {
+		if value == known {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+func nonNil(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}

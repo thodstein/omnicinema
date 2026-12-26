@@ -1,0 +1,176 @@
+﻿import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'vpn_models.dart';
+import 'vpn_platform.dart';
+
+/// State holder of the built-in VPN screen.
+///
+/// Foundation scope: stores and validates a WireGuard `.conf`, asks the OS for
+/// VPN consent and calls the platform channel. Until the native engine is
+/// wired (M7), `engineReady=false` produces an explicit Russian explanation
+/// instead of pretending to connect.
+class VpnController extends ChangeNotifier {
+  VpnController({required this.platform, required this.preferences});
+
+  static const String configKey = 'vpn.wireguard_config';
+
+  final VpnPlatform platform;
+  final SharedPreferences preferences;
+
+  VpnCapabilities capabilities = const VpnCapabilities.unsupported();
+  VpnState state = VpnState.notConfigured;
+  VpnConfig? config;
+  String? message;
+  bool initialized = false;
+  bool busy = false;
+
+  Future<void> init() async {
+    capabilities = await platform.capabilities();
+    final raw = preferences.getString(configKey);
+    if (raw != null && raw.trim().isNotEmpty) {
+      try {
+        config = WireGuardConfigParser.parse(raw);
+      } on FormatException catch (error) {
+        config = null;
+        message = 'Сохранённая конфигурация VPN повреждена: ${error.message}';
+      }
+    }
+    if (!capabilities.supported) {
+      state = VpnState.unsupported;
+    } else if (config == null) {
+      state = VpnState.notConfigured;
+    } else {
+      final platformState = await platform.status();
+      state = platformState == VpnState.unsupported
+          ? VpnState.disconnected
+          : platformState;
+    }
+    initialized = true;
+    notifyListeners();
+  }
+
+  /// Validates and persists a WireGuard configuration. Returns false with
+  /// [message] set when the text is invalid.
+  Future<bool> saveConfigText(String text, {String name = 'WireGuard'}) async {
+    try {
+      final parsed = WireGuardConfigParser.parse(text, name: name);
+      await preferences.setString(configKey, text.trim());
+      config = parsed;
+      message = null;
+      state = capabilities.supported
+          ? VpnState.disconnected
+          : VpnState.unsupported;
+      notifyListeners();
+      return true;
+    } on FormatException catch (error) {
+      message = 'Некорректная конфигурация: ${error.message}';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> removeConfig() async {
+    await preferences.remove(configKey);
+    config = null;
+    message = null;
+    state = capabilities.supported
+        ? VpnState.notConfigured
+        : VpnState.unsupported;
+    notifyListeners();
+  }
+
+  Future<void> connect() async {
+    if (busy) return;
+    final current = config;
+    if (current == null) {
+      state = VpnState.notConfigured;
+      message = 'Сначала импортируйте конфигурацию WireGuard (.conf).';
+      notifyListeners();
+      return;
+    }
+    if (!capabilities.supported) {
+      state = VpnState.unsupported;
+      message = capabilities.reason.isNotEmpty
+          ? capabilities.reason
+          : 'Встроенный VPN не поддерживается на этой платформе.';
+      notifyListeners();
+      return;
+    }
+    if (!capabilities.engineReady) {
+      state = VpnState.error;
+      message = capabilities.reason.isNotEmpty ? capabilities.reason : 'VPN-движок ещё не подключён в этой сборке (фундамент готов, движок — следующий этап).';
+      notifyListeners();
+      return;
+    }
+    busy = true;
+    message = null;
+    notifyListeners();
+    try {
+      final granted = await platform.prepare();
+      if (!granted) {
+        state = VpnState.disconnected;
+        message = 'Подтвердите системный запрос на создание VPN-подключения и нажмите «Подключить» ещё раз.';
+        return;
+      }
+      state = VpnState.connecting;
+      notifyListeners();
+      await platform.connect(current);
+      state = VpnState.connected;
+      message = 'VPN подключён.';
+    } on VpnPlatformException catch (error) {
+      state = VpnState.error;
+      message = error.message;
+    } catch (error) {
+      state = VpnState.error;
+      message = 'Не удалось подключить VPN: $error';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnect() async {
+    if (busy) return;
+    busy = true;
+    notifyListeners();
+    try {
+      await platform.disconnect();
+      state = VpnState.disconnected;
+      message = 'VPN отключён.';
+    } on VpnPlatformException catch (error) {
+      state = VpnState.error;
+      message = error.message;
+    } catch (error) {
+      state = VpnState.error;
+      message = 'Не удалось отключить VPN: $error';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Clears a transient message (e.g. when opening the import dialog).
+  void clearMessage() {
+    message = null;
+    notifyListeners();
+  }
+}
+
+/// Human-readable Russian labels for [VpnState].
+String vpnStateLabel(VpnState state) {
+  switch (state) {
+    case VpnState.unsupported:
+      return 'Недоступно на этой платформе';
+    case VpnState.notConfigured:
+      return 'Не настроено';
+    case VpnState.disconnected:
+      return 'Отключён';
+    case VpnState.connecting:
+      return 'Подключение…';
+    case VpnState.connected:
+      return 'Подключён';
+    case VpnState.error:
+      return 'Ошибка';
+  }
+}
