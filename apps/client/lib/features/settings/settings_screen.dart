@@ -300,8 +300,10 @@ class _VpnCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Основа: профиль WireGuard (.conf), системный запрос согласия и Android VpnService. '
-            'VPN-движок подключается отдельным этапом; приложение не показывает фиктивное подключение.',
+            'Движок: ${capabilities.engine.isNotEmpty ? capabilities.engine : 'sing-box libbox (NahemVPN build)'}'
+            '${capabilities.engineVersion.isNotEmpty ? ' · ${capabilities.engineVersion}' : ''}. '
+            'Профиль — конфигурация sing-box (JSON). Движок входит в APK и обновляется вместе с приложением '
+            'кнопкой «Проверить обновления».',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -319,13 +321,6 @@ class _VpnCard extends StatelessWidget {
           const SizedBox(height: 12),
           if (config != null) ...[
             Text(config.summary, style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 4),
-            Text(
-              'Адрес VPN-сервера: ${config.primaryEndpoint}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
             const SizedBox(height: 12),
           ],
           Wrap(
@@ -344,6 +339,13 @@ class _VpnCard extends StatelessWidget {
                       : 'Заменить конфигурацию',
                 ),
               ),
+              if (config != null && controller.state == VpnState.connecting)
+                OutlinedButton.icon(
+                  key: const Key('vpn-refresh-button'),
+                  onPressed: controller.busy ? null : controller.refreshStatus,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Обновить статус'),
+                ),
               if (config != null && controller.state != VpnState.connected)
                 FilledButton.icon(
                   key: const Key('vpn-connect-button'),
@@ -413,7 +415,7 @@ class _VpnImportDialogState extends State<_VpnImportDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Конфигурация WireGuard'),
+      title: const Text('Конфигурация sing-box (JSON)'),
       content: SizedBox(
         width: 520,
         child: TextField(
@@ -424,9 +426,7 @@ class _VpnImportDialogState extends State<_VpnImportDialog> {
           style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
           decoration: const InputDecoration(
             border: OutlineInputBorder(),
-            hintText:
-                '[Interface]\nPrivateKey = ...\nAddress = 10.0.0.2/32\nDNS = 1.1.1.1\n\n'
-                '[Peer]\nPublicKey = ...\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0',
+            hintText: '{\n  "outbounds": [\n    {"type": "vless", "tag": "proxy", "server": "…", "server_port": 443, "uuid": "…"}\n  ]\n}',
           ),
         ),
       ),

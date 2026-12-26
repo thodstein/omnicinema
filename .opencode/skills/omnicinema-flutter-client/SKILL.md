@@ -64,11 +64,14 @@ description: "Flutter-клиент OmniCinema (apps/client): LayoutDetector и �
   `update_installer*.dart` (Android: MethodChannel `com.thodstein.omnicinema/updater.installApk` + FileProvider;
   Windows/Linux: сохранение в «Загрузки» и открытие; Web: ссылка в новой вкладке). UI — «Настройки → Обновления →
   Проверить обновления»; никаких фоновых авто-загрузок. Контракт и CI — `docs/08_UPDATES_AND_VPN.md`.
-- **VPN-фундамент:** `lib/features/vpn/` — `WireGuardConfigParser` (валидация `.conf`, приватный ключ не попадает в
-  summary), `VpnController` (конфиг в `SharedPreferences` — временно, до `flutter_secure_storage` на M7; статусы
-  unsupported/notConfigured/disconnected/connecting/connected/error), `MethodChannelVpnPlatform` (канал
-  `com.thodstein.omnicinema/vpn`), Android `OmniVpnService` + `VpnBridge` (`engineReady=false` до подключения движка —
-  UI обязан честно показывать «движок не подключён», не имитировать подключение).
+- **Встроенный VPN (движок из NahemVPN):** `lib/features/vpn/` — `SingBoxConfigParser` (валидация sing-box JSON:
+  непустой `outbounds`, `inbounds` массив при наличии), `VpnController` (профиль в `SharedPreferences` — временно, до
+  `flutter_secure_storage`; статусы unsupported/notConfigured/disconnected/connecting/connected/error + `refreshStatus`),
+  `MethodChannelVpnPlatform` (канал `com.thodstein.omnicinema/vpn`: capabilities/status/lastError/prepare/connect/disconnect).
+  Android: `libbox.aar` (sing-box v1.15 + AmneziaWG, arm64-v8a, minSdk 29) в `android/app/libs/`, `OmniVpnService`
+  (`VpnService` + `libbox.PlatformInterface`, `openTun` из `TunOptions`, `protect(fd)`, foreground-уведомление),
+  `VpnBridge`. Движок входит в APK → обновляется вместе с приложением кнопкой «Проверить обновления». Windows/Linux/Web —
+  `unsupported`.
 - **Проверки:** `flutter analyze --no-pub` (0 issues), `flutter test --no-pub` (16+ тестов: updates, vpn, widget,
   адаптивность), локальная Android-сборка `flutter build apk --debug --no-pub --build-number=1`
   (`kotlin.incremental=false` в `android/gradle.properties` — обход Windows-лока кэша Kotlin).

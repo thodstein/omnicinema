@@ -33,44 +33,51 @@ class _FakeInstaller implements UpdateInstaller {
 }
 
 class _FakeVpnPlatform implements VpnPlatform {
+  VpnState _state = VpnState.disconnected;
+
   @override
   Future<VpnCapabilities> capabilities() async => const VpnCapabilities(
     supported: true,
-    engineReady: false,
+    engineReady: true,
     platform: 'android',
-    reason: 'Движок VPN ещё не подключён (фундамент готов)',
+    engine: 'sing-box libbox (NahemVPN / RoadShield build)',
+    engineVersion: 'sing-box 1.15.0-alpha.13 + AmneziaWG',
   );
 
   @override
-  Future<VpnState> status() async => VpnState.disconnected;
+  Future<VpnState> status() async => _state;
+
+  @override
+  Future<String?> lastError() async => null;
 
   @override
   Future<bool> prepare() async => true;
 
   @override
-  Future<void> connect(VpnConfig config) async {}
+  Future<void> connect(VpnConfig config) async {
+    _state = VpnState.connected;
+  }
 
   @override
-  Future<void> disconnect() async {}
+  Future<void> disconnect() async {
+    _state = VpnState.disconnected;
+  }
 }
 
-String _key(int seed) => base64Encode(List<int>.filled(32, seed));
-
-String _validConfig() =>
-    '''
-[Interface]
-PrivateKey = ${_key(7)}
-Address = 10.8.0.2/32
-DNS = 1.1.1.1
-
-[Peer]
-PublicKey = ${_key(11)}
-Endpoint = vpn.example.com:51820
-AllowedIPs = 0.0.0.0/0
-''';
-
-Uint8List _apkBytes() =>
-    Uint8List.fromList(List<int>.generate(32, (index) => index));
+String _validConfig() => jsonEncode({
+  'inbounds': [
+    {'type': 'tun', 'tag': 'tun-in', 'auto_route': true},
+  ],
+  'outbounds': [
+    {'type': 'direct', 'tag': 'direct'},
+    {
+      'type': 'vless',
+      'tag': 'proxy',
+      'server': 'vpn.example.com',
+      'server_port': 443,
+    },
+  ],
+});
 
 String _manifest(Uint8List bytes) => jsonEncode({
   'format': 1,
@@ -98,7 +105,7 @@ _controllers() async {
   final prefs = await SharedPreferences.getInstance();
   final vpn = VpnController(platform: _FakeVpnPlatform(), preferences: prefs);
   await vpn.init();
-  final bytes = _apkBytes();
+  final bytes = Uint8List.fromList(List<int>.generate(32, (index) => index));
   final installer = _FakeInstaller();
   final service = UpdateService(
     client: MockClient((request) async {
@@ -184,48 +191,66 @@ void main() {
     expect(find.text('Обновление установлено (тест)'), findsOneWidget);
   });
 
-  testWidgets('VPN import validates config and never fakes a connection', (
-    tester,
-  ) async {
-    await _pumpSettings(tester);
+  testWidgets(
+    'VPN screen imports sing-box JSON and connects the bundled engine',
+    (tester) async {
+      final controllers = await _pumpSettings(tester);
 
-    expect(find.textContaining('Статус: Не настроено'), findsOneWidget);
-    expect(find.textContaining('Движок VPN ещё не подключён'), findsOneWidget);
+      expect(find.textContaining('Статус: Не настроено'), findsOneWidget);
+      expect(
+        find.textContaining('sing-box libbox (NahemVPN / RoadShield build)'),
+        findsOneWidget,
+      );
 
-    await tester.tap(find.byKey(const Key('vpn-import-button')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const Key('vpn-config-field')),
-      'не конфиг',
-    );
-    await tester.tap(find.byKey(const Key('vpn-config-save-button')));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Некорректная конфигурация'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('vpn-import-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('vpn-import-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('vpn-config-field')),
+        'не конфиг',
+      );
+      await tester.tap(find.byKey(const Key('vpn-config-save-button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Некорректная конфигурация'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('vpn-import-button')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const Key('vpn-config-field')),
-      _validConfig(),
-    );
-    await tester.tap(find.byKey(const Key('vpn-config-save-button')));
-    await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('vpn-import-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('vpn-import-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('vpn-config-field')),
+        _validConfig(),
+      );
+      await tester.tap(find.byKey(const Key('vpn-config-save-button')));
+      await tester.pumpAndSettle();
 
-    expect(find.textContaining('Профиль «WireGuard»'), findsOneWidget);
-    expect(find.textContaining('vpn.example.com:51820'), findsWidgets);
-    expect(find.byKey(const Key('vpn-connect-button')), findsOneWidget);
+      expect(find.textContaining('Профиль «sing-box»'), findsOneWidget);
+      expect(find.textContaining('outbounds: direct, proxy'), findsOneWidget);
+      expect(find.byKey(const Key('vpn-connect-button')), findsOneWidget);
 
-    await tester.ensureVisible(find.byKey(const Key('vpn-connect-button')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('vpn-connect-button')));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Статус: Ошибка'), findsOneWidget);
-    // The reason is shown both as platform capability info and as the result message.
-    expect(
-      find.text('Движок VPN ещё не подключён (фундамент готов)'),
-      findsWidgets,
-    );
-  });
+      await tester.ensureVisible(find.byKey(const Key('vpn-connect-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('vpn-connect-button')));
+      await tester.pump();
+      // VpnController polls the native service state every 300 ms.
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      expect(controllers.vpn.state, VpnState.connected);
+      expect(find.textContaining('Статус: Подключён'), findsOneWidget);
+      expect(find.text('VPN подключён.'), findsOneWidget);
+      expect(find.byKey(const Key('vpn-disconnect-button')), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('vpn-disconnect-button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('vpn-disconnect-button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Статус: Отключён'), findsOneWidget);
+    },
+  );
 
   testWidgets('AppShell switches between mobile, desktop and TV layouts', (
     tester,

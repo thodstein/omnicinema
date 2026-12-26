@@ -69,8 +69,12 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
   без него обновления APK поверх установленного приложения не подпишутся).
 - Обновления в приложении: «Настройки → Обновления → Проверить обновления» (только по кнопке); манифест и файлы
   доступны через зеркала (jsDelivr → raw → GitHub Releases, gh-proxy-зеркала), проверка SHA-256.
-- Встроенный VPN: фундамент в `apps/client/lib/features/vpn/` + `android/.../vpn/OmniVpnService.kt`, движок — этап M7
-  (`docs/05_ROADMAP_TASKS.md`, `docs/08_UPDATES_AND_VPN.md`).
+- Встроенный VPN: движок **sing-box libbox** (v1.15 + AmneziaWG/MASQUE/XHTTP, `libbox.aar` + `libgojni.so` arm64-v8a)
+  портирован из `D:\NahemVPN` (RoadShield) → `apps/client/android/app/libs/libbox.aar`, `android/.../vpn/OmniVpnService.kt`
+  (`VpnService` + `libbox.PlatformInterface`), `VpnBridge.kt` (канал `com.thodstein.omnicinema/vpn`), Flutter-модуль
+  `apps/client/lib/features/vpn/`. Движок входит в APK и обновляется вместе с приложением кнопкой «Проверить обновления»;
+  `minSdk = 29`, нативный libbox только arm64-v8a; Windows/Linux/Web — `unsupported`. Детали и остаток M7 —
+  `docs/08_UPDATES_AND_VPN.md`.
 
 - Go Hub размещается в `backend/` (решение Q2: `docker-compose.yml` собирает `./backend` и монтирует `./backend/config`).
 - `sources.manifest.json` и `openapi.yaml` живут в `backend/config/` и `backend/api/` — не дублировать их в корне.

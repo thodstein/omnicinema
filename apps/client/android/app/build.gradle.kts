@@ -29,7 +29,8 @@ android {
 
     defaultConfig {
         applicationId = "com.thodstein.omnicinema"
-        minSdk = flutter.minSdkVersion
+        // Android 10+ is required by the bundled sing-box libbox VPN engine (NahemVPN/RoadShield build).
+        minSdk = 29
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -56,6 +57,13 @@ android {
                 }
         }
     }
+
+    packaging {
+        jniLibs {
+            // libbox.aar carries libgojni.so (sing-box + AmneziaWG, arm64-v8a only).
+            useLegacyPackaging = true
+        }
+    }
 }
 
 kotlin {
@@ -66,6 +74,8 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    // Built-in VPN engine: sing-box libbox (v1.15 + AmneziaWG), ported from the NahemVPN project.
+    implementation(files("libs/libbox.aar"))
 }
 
 flutter {

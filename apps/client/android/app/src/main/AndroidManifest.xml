@@ -4,6 +4,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- In-app APK updates: install downloaded update packages. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- Built-in VPN engine (sing-box libbox, ported from NahemVPN): foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <!-- Android TV / Leanback: installable on TV boxes, D-Pad navigation. -->
     <uses-feature
@@ -39,14 +43,18 @@
             </intent-filter>
         </activity>
 
-        <!-- Built-in VPN foundation: Android VpnService (engine is wired in M7). -->
+        <!-- Built-in VPN engine: sing-box libbox (ported from NahemVPN), Android VpnService. -->
         <service
             android:name=".vpn.OmniVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.net.VpnService"/>
             </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="OmniCinema personal VPN tunnel (sing-box)"/>
         </service>
 
         <!-- FileProvider for handing the downloaded update APK to the package installer. -->

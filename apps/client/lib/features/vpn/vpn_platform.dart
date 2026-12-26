@@ -15,12 +15,13 @@ class VpnPlatformException implements Exception {
 
 /// Platform boundary of the built-in VPN.
 ///
-/// Android implements it in `OmniVpnService` + `MainActivity` method channel
-/// `com.thodstein.omnicinema/vpn`; desktop/web return unsupported until a
-/// platform engine is added.
+/// Android implements it in `OmniVpnService` (sing-box libbox engine ported
+/// from NahemVPN) + `VpnBridge` on channel `com.thodstein.omnicinema/vpn`.
+/// Desktop/web return unsupported until a platform engine is added.
 abstract class VpnPlatform {
   Future<VpnCapabilities> capabilities();
   Future<VpnState> status();
+  Future<String?> lastError();
 
   /// Asks the OS for VPN consent. Returns true when already granted.
   Future<bool> prepare();
@@ -65,11 +66,22 @@ class MethodChannelVpnPlatform implements VpnPlatform {
   Future<VpnState> status() async {
     try {
       final raw = await _channel.invokeMethod<String>('status');
-      return _parseState(raw);
+      return parseVpnState(raw);
     } on MissingPluginException {
       return VpnState.unsupported;
     } on PlatformException {
       return VpnState.unsupported;
+    }
+  }
+
+  @override
+  Future<String?> lastError() async {
+    try {
+      return await _channel.invokeMethod<String>('lastError');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 
@@ -93,7 +105,7 @@ class MethodChannelVpnPlatform implements VpnPlatform {
     try {
       await _channel.invokeMethod<void>('connect', <String, Object>{
         'name': config.name,
-        'endpoint': config.primaryEndpoint,
+        'config': config.rawJson,
       });
     } on MissingPluginException {
       throw VpnPlatformException(
@@ -122,7 +134,7 @@ class MethodChannelVpnPlatform implements VpnPlatform {
     return defaultTargetPlatform.name;
   }
 
-  static VpnState _parseState(String? raw) {
+  static VpnState parseVpnState(String? raw) {
     switch (raw) {
       case 'connected':
         return VpnState.connected;

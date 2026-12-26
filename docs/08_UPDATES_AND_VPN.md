@@ -106,38 +106,41 @@ error`; прогресс в процентах; русские сообщени�
 2. **Маршрутизация трафика устройства** через собственный VPN-сервер (WireGuard/AmneziaWG) для обхода блокировок и
    приватности. Это не заменяет split-tunnel парсеров на Hub (`PARSER_PROXY_URL`) — они дополняют друг друга.
 
-### 2.2 Что уже заложено (фундамент)
+### 2.2 Движок VPN (портирован из NahemVPN / RoadShield)
 
-| Слой                   | Артефакт                                                                      | Что делает                                                                                                                                                                                                                                                                                                          |
-| ---------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Модели                 | `apps/client/lib/features/vpn/vpn_models.dart`                                | `VpnState`, `VpnCapabilities`, `VpnConfig`, `WireGuardPeer`, парсер/валидатор WireGuard `.conf` (`[Interface]`: PrivateKey, Address, DNS, MTU; `[Peer]`: PublicKey, PresharedKey, Endpoint, AllowedIPs, PersistentKeepalive) с русскими ошибками; приватный ключ не попадает в `summary`                            |
-| Платформенный контракт | `vpn_platform.dart`                                                           | `VpnPlatform` (`capabilities`, `status`, `prepare`, `connect`, `disconnect`) + `MethodChannelVpnPlatform` (канал `com.thodstein.omnicinema/vpn`); на платформах без плагина — `unsupported`                                                                                                                         |
-| Контроллер             | `vpn_controller.dart`                                                         | загрузка/сохранение конфигурации (`SharedPreferences`, ключ `vpn.wireguard_config`), статус, запрос согласия ОС, честная обработка `engineReady=false` (ошибка с объяснением, без фиктивного «Подключён»)                                                                                                           |
-| Android                | `android/.../vpn/OmniVpnService.kt`, `MainActivity.kt`, `AndroidManifest.xml` | настоящий `VpnService` (permission `BIND_VPN_SERVICE`, intent-filter `android.net.VpnService`), `establishInterface(...)` с `VpnService.Builder` для будущего движка; `VpnBridge` — методы канала `capabilities/status/prepare/connect/disconnect`, запрос согласия `VpnService.prepare()` через `onActivityResult` |
-| UI                     | `features/settings/settings_screen.dart` («Встроенный VPN»)                   | статус, импорт/замена/удаление `.conf`, «Подключить»/«Отключить», сообщения об ошибках                                                                                                                                                                                                                              |
-| Тесты                  | `test/vpn_test.dart`, `test/widget_test.dart`                                 | парсер (валидные/невалидные конфиги, приватный ключ не утекает), контроллер (unsupported, notConfigured, engine not ready, consent dialog, connect/disconnect, ошибки платформы), widget-тест импорта и честного статуса                                                                                            |
+Движок — **sing-box libbox** (v1.15.0-alpha.13 + AmneziaWG + MASQUE + XHTTP, сборка `wireguard,utls,clash_api,awg`),
+взятый из проекта `D:\NahemVPN` (`app/libs/libbox.aar`, `app/vpn/RoadShieldVpnService.kt`) вместе с нативным
+`libgojni.so`. AAR лежит в `apps/client/android/app/libs/libbox.aar` (arm64-v8a) и входит в APK, поэтому **движок
+обновляется вместе с приложением** той же кнопкой «Проверить обновления» (Настройки → Обновления): новый APK = новая
+версия движка; в карточке VPN отображаются имя и версия движка.
 
-### 2.3 Границы готовности и следующий этап (M7 — VPN-движок)
+| Слой           | Артефакт                                                        | Что делает                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Движок (AAR)   | `apps/client/android/app/libs/libbox.aar`                       | Нативный sing-box libbox: AmneziaWG, WireGuard, VLESS/Reality, MASQUE, XHTTP, Clash API, TUN; `libgojni.so` только arm64-v8a (как в NahemVPN); `implementation(files("libs/libbox.aar"))`, `minSdk = 29` (Android 10+)                                                                                                                                                                                                                                                                  |
+| Android-сервис | `android/.../vpn/OmniVpnService.kt`                             | Реальный `VpnService` + `libbox.PlatformInterface`: `Libbox.setup(SetupOptions)`, `Libbox.newCommandServer(...)`, `startOrReloadService(configJson, OverrideOptions)`, `openTun(TunOptions)` (адреса/маршруты/DNS/MTU через `VpnService.Builder`, `addDisallowedApplication(packageName)`), `autoDetectInterfaceControl` → `protect(fd)`, мониторинг default-интерфейса, foreground-уведомление с кнопкой «Отключить», состояния `disconnected/connecting/connected/error`, `lastError` |
+| Мост           | `vpn/VpnBridge.kt`, `vpn/MainActivity.kt`                       | Канал `com.thodstein.omnicinema/vpn`: `capabilities` (`supported=true`, `engineReady=true`, `engine`, `engineVersion`), `status`, `lastError`, `prepare` (`VpnService.prepare` + consent через `onActivityResult`), `connect` (sing-box JSON → foreground `OmniVpnService`), `disconnect`                                                                                                                                                                                               |
+| Flutter-модели | `lib/features/vpn/vpn_models.dart`                              | `VpnState`, `VpnCapabilities` (включая `engine`/`engineVersion`), `VpnConfig`, `SingBoxConfigParser` — валидация sing-box JSON (`outbounds` непустой массив, `inbounds` — массив при наличии), русские ошибки; в `summary` попадают только теги outbounds, без ключей/UUID                                                                                                                                                                                                              |
+| Контроллер     | `lib/features/vpn/vpn_controller.dart`                          | Хранение профиля (`SharedPreferences`, ключ `vpn.singbox_config`), статус, consent, подключение с опросом состояния сервиса (до 10×300 мс), `refreshStatus` («Обновить статус»), отключение, честные ошибки движка (`lastError`)                                                                                                                                                                                                                                                        |
+| UI             | `lib/features/settings/settings_screen.dart` («Встроенный VPN») | Движок и версия, статус, импорт/замена/удаление sing-box JSON, «Подключить» / «Подключиться» / «Обновить статус» / «Отключить», сообщения об ошибках; на платформах без движка — честный `unsupported`                                                                                                                                                                                                                                                                                  |
+| Тесты          | `test/vpn_test.dart`, `test/widget_test.dart`                   | Парсер sing-box JSON (валидные/невалидные профили, отсутствие утечки UUID в summary), контроллер (unsupported, notConfigured, engine not ready, consent dialog, connect/disconnect, ошибки платформы/движка, connecting → refreshStatus), widget-тест импорта и подключения                                                                                                                                                                                                             |
 
-Сейчас `VpnBridge` на Android возвращает `capabilities {supported: true, engineReady: false}` и ошибку
-`VPN_ENGINE_NOT_READY` на `connect`; UI объясняет, что движок ещё не подключён. Это осознанная граница: фундамент
-(модель, валидация, consent, VpnService, канал, UI, тесты) готов, движок WireGuard/AmneziaWG подключается следующим
-этапом:
+### 2.3 Границы готовности и что осталось по VPN
 
-- **Android:** WireGuard-протокол (Noise_IKpsk2, Curve25519, ChaCha20-Poly1305, BLAKE2s) в `OmniVpnService` или
-  встраивание проверенной библиотеки (например, `wireguard-android`/`tunnel` AAR) с пробросом пакетов из TUN в
-  UDP-сокет, защищённый `VpnService.protect()`; маршруты `AllowedIPs`, DNS, kill-switch, `onRevoke`; после реализации
-  `engineReady=true`.
-- **Windows/Linux:** WireGuard tunnel service (wireguard.exe / wireguard-go / wireguard-tools) через MethodChannel или
-  sidecar; альтернатива — системный SOCKS5/HTTP-прокси.
-- **Web/PWA:** WireGuard в браузере невозможен — честный `unsupported` (при необходимости — прокси-режим через Hub).
-- **Интеграция с Hub:** хранение адреса Hub в локальной сети для сценария «VPN до дома»; при подключённом VPN клиент
-  обращается к Hub по туннельному адресу; на Hub split-tunnel парсеров остаётся обязательным.
-- **Безопасность:** приватные ключи WireGuard — только в защищённом хранилище ОС (не в `SharedPreferences`; текущее
-  хранение в `SharedPreferences` — временное для фундамента и подлежит замене на `flutter_secure_storage` при
-  подключении движка), не логировать ключи, не отправлять их в сеть; DNS-утечки исключать (DNS через туннель).
-- Тесты движка: тестовые векторы WireGuard handshake/transport, интеграционный тест на эмуляторе Android с локальным
-  WireGuard-сервером, проверка отсутствия трафика вне туннеля.
+- **Android arm64-v8a:** движок подключён и собирается в APK (проверено `flutter build apk --debug`: `lib/arm64-v8a/
+libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиотеки libbox нет — VPN на этих ABI недоступен (как и в
+  NahemVPN); Android Mobile/TV устройства актуальны с arm64.
+- **Платформы:** Windows/Linux/Web пока возвращают `unsupported` (движок libbox в этих сборках не поставляется;
+  возможно подключение `sing-box.exe`/WireGuard-сервиса на этапе M7).
+- **Безопасность:** профиль sing-box содержит ключи/UUID и сейчас хранится в `SharedPreferences` — заменить на
+  `flutter_secure_storage` (M7.2); не логировать конфигурацию; при необходимости — kill-switch/только-туннель через
+  `disallow`/`includePackage`.
+- **Генератор конфигураций NahemVPN** (WARP-регистрация, `SingboxConfigGenerator`, Cloudflare Worker, PAC,
+  failover-движок) в OmniCinema не переносился: пользователь импортирует готовый sing-box JSON (например, собранный
+  RoadShield/вручную). Это отдельный возможный этап M7.6.
+- **Интеграция с Hub:** при подключённом VPN клиент может обращаться к домашнему Hub по туннельному адресу; split-tunnel
+  парсеров на Hub (`PARSER_PROXY_URL`) остаётся обязательным.
+- **Проверка на устройстве:** после установки APK (arm64) импортировать тестовый sing-box JSON, подключить VPN,
+  убедиться в наличии TUN/уведомления и отсутствии утечек DNS; покрыть инструментальным тестом на эмуляторе.
 
 ## 3. Связанные документы
 

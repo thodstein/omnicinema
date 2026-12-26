@@ -1,4 +1,6 @@
-﻿import 'package:flutter/foundation.dart';
+﻿import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'vpn_models.dart';
@@ -6,14 +8,14 @@ import 'vpn_platform.dart';
 
 /// State holder of the built-in VPN screen.
 ///
-/// Foundation scope: stores and validates a WireGuard `.conf`, asks the OS for
-/// VPN consent and calls the platform channel. Until the native engine is
-/// wired (M7), `engineReady=false` produces an explicit Russian explanation
-/// instead of pretending to connect.
+/// Engine: sing-box libbox (AmneziaWG + MASQUE + XHTTP build) ported from the
+/// NahemVPN (RoadShield) project and bundled into the APK, so it is updated
+/// together with the application through the explicit "Проверить обновления"
+/// button. Profiles are sing-box JSON configurations.
 class VpnController extends ChangeNotifier {
   VpnController({required this.platform, required this.preferences});
 
-  static const String configKey = 'vpn.wireguard_config';
+  static const String configKey = 'vpn.singbox_config';
 
   final VpnPlatform platform;
   final SharedPreferences preferences;
@@ -30,32 +32,23 @@ class VpnController extends ChangeNotifier {
     final raw = preferences.getString(configKey);
     if (raw != null && raw.trim().isNotEmpty) {
       try {
-        config = WireGuardConfigParser.parse(raw);
+        config = SingBoxConfigParser.parse(raw);
       } on FormatException catch (error) {
         config = null;
         message = 'Сохранённая конфигурация VPN повреждена: ${error.message}';
       }
     }
-    if (!capabilities.supported) {
-      state = VpnState.unsupported;
-    } else if (config == null) {
-      state = VpnState.notConfigured;
-    } else {
-      final platformState = await platform.status();
-      state = platformState == VpnState.unsupported
-          ? VpnState.disconnected
-          : platformState;
-    }
+    await _syncFromPlatform();
     initialized = true;
     notifyListeners();
   }
 
-  /// Validates and persists a WireGuard configuration. Returns false with
+  /// Validates and persists a sing-box JSON configuration. Returns false with
   /// [message] set when the text is invalid.
-  Future<bool> saveConfigText(String text, {String name = 'WireGuard'}) async {
+  Future<bool> saveConfigText(String text, {String name = 'sing-box'}) async {
     try {
-      final parsed = WireGuardConfigParser.parse(text, name: name);
-      await preferences.setString(configKey, text.trim());
+      final parsed = SingBoxConfigParser.parse(text, name: name);
+      await preferences.setString(configKey, parsed.rawJson);
       config = parsed;
       message = null;
       state = capabilities.supported
@@ -80,12 +73,44 @@ class VpnController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Re-reads the native service state (useful while the tunnel is starting).
+  Future<void> refreshStatus() async {
+    await _syncFromPlatform();
+    notifyListeners();
+  }
+
+  Future<void> _syncFromPlatform() async {
+    if (!capabilities.supported) {
+      state = VpnState.unsupported;
+      return;
+    }
+    if (config == null) {
+      state = VpnState.notConfigured;
+      return;
+    }
+    final platformState = await platform.status();
+    switch (platformState) {
+      case VpnState.unsupported:
+        state = VpnState.disconnected;
+      case VpnState.error:
+        state = VpnState.error;
+        message = await platform.lastError() ?? message ?? 'Ошибка VPN-движка';
+      case VpnState.connected:
+        state = VpnState.connected;
+      case VpnState.connecting:
+        state = VpnState.connecting;
+      case VpnState.disconnected:
+      case VpnState.notConfigured:
+        state = VpnState.disconnected;
+    }
+  }
+
   Future<void> connect() async {
     if (busy) return;
     final current = config;
     if (current == null) {
       state = VpnState.notConfigured;
-      message = 'Сначала импортируйте конфигурацию WireGuard (.conf).';
+      message = 'Сначала импортируйте конфигурацию sing-box (JSON).';
       notifyListeners();
       return;
     }
@@ -99,7 +124,9 @@ class VpnController extends ChangeNotifier {
     }
     if (!capabilities.engineReady) {
       state = VpnState.error;
-      message = capabilities.reason.isNotEmpty ? capabilities.reason : 'VPN-движок ещё не подключён в этой сборке (фундамент готов, движок — следующий этап).';
+      message = capabilities.reason.isNotEmpty
+          ? capabilities.reason
+          : 'VPN-движок ещё не подключён в этой сборке.';
       notifyListeners();
       return;
     }
@@ -116,8 +143,24 @@ class VpnController extends ChangeNotifier {
       state = VpnState.connecting;
       notifyListeners();
       await platform.connect(current);
-      state = VpnState.connected;
-      message = 'VPN подключён.';
+      // The native service starts libbox asynchronously; poll its state briefly.
+      for (var attempt = 0; attempt < 10; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final platformState = await platform.status();
+        if (platformState == VpnState.connected) {
+          state = VpnState.connected;
+          message = 'VPN подключён.';
+          return;
+        }
+        if (platformState == VpnState.error) {
+          state = VpnState.error;
+          message = await platform.lastError() ?? 'Ошибка запуска sing-box';
+          return;
+        }
+      }
+      state = VpnState.connecting;
+      message =
+          'VPN запускается… Нажмите «Обновить статус» через несколько секунд.';
     } on VpnPlatformException catch (error) {
       state = VpnState.error;
       message = error.message;

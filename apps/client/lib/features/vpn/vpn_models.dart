@@ -16,21 +16,29 @@ class VpnCapabilities {
     required this.supported,
     required this.engineReady,
     required this.platform,
+    this.engine = '',
+    this.engineVersion = '',
     this.reason = '',
   });
 
   const VpnCapabilities.unsupported({
     this.platform = 'unknown',
+    this.engine = '',
+    this.engineVersion = '',
     this.reason = '',
   }) : supported = false,
        engineReady = false;
 
   final bool supported;
 
-  /// True when the WireGuard/AmneziaWG engine is wired into the platform
-  /// VpnService. Foundation builds report `false` and the UI explains it.
+  /// True when the native sing-box engine is bundled and wired into VpnService.
   final bool engineReady;
   final String platform;
+
+  /// Human-readable engine name and version, e.g. the sing-box libbox build
+  /// ported from the NahemVPN (RoadShield) project.
+  final String engine;
+  final String engineVersion;
   final String reason;
 
   factory VpnCapabilities.fromMap(Map<Object?, Object?> map) {
@@ -38,208 +46,69 @@ class VpnCapabilities {
       supported: map['supported'] == true,
       engineReady: map['engineReady'] == true,
       platform: (map['platform'] ?? 'unknown').toString(),
+      engine: (map['engine'] ?? '').toString(),
+      engineVersion: (map['engineVersion'] ?? '').toString(),
       reason: (map['reason'] ?? '').toString(),
     );
   }
 }
 
-/// One WireGuard peer parsed from a `.conf` file.
-class WireGuardPeer {
-  const WireGuardPeer({
-    required this.publicKey,
-    required this.endpoint,
-    this.presharedKey = '',
-    this.allowedIps = const ['0.0.0.0/0', '::/0'],
-    this.persistentKeepalive = 25,
-  });
-
-  final String publicKey;
-  final String endpoint;
-  final String presharedKey;
-  final List<String> allowedIps;
-  final int persistentKeepalive;
-}
-
-/// Parsed WireGuard configuration (the foundation profile for the built-in VPN).
+/// Parsed sing-box JSON profile (the native engine is sing-box libbox).
 class VpnConfig {
   const VpnConfig({
     required this.name,
-    required this.privateKey,
-    required this.addresses,
-    required this.dns,
-    required this.mtu,
-    required this.peers,
+    required this.rawJson,
+    required this.outboundTags,
   });
 
   final String name;
-  final String privateKey;
-  final List<String> addresses;
-  final List<String> dns;
-  final int mtu;
-  final List<WireGuardPeer> peers;
+  final String rawJson;
+  final List<String> outboundTags;
 
-  String get primaryEndpoint => peers.isEmpty ? '' : peers.first.endpoint;
-
-  /// Safe summary for the UI: never exposes the private key.
+  /// Safe summary for the UI: never exposes keys, UUIDs or passwords.
   String get summary {
-    final peerList = peers
-        .map((peer) => peer.endpoint)
-        .where((value) => value.isNotEmpty)
-        .join(', ');
-    return 'Профиль «$name» · peer: $peerList · адреса: ${addresses.join(', ')}';
+    final tags = outboundTags.isEmpty ? '—' : outboundTags.join(', ');
+    return 'Профиль «$name» · outbounds: $tags';
   }
 }
 
-/// Parser and validator for WireGuard `.conf` text.
-class WireGuardConfigParser {
-  WireGuardConfigParser._();
+/// Validates a sing-box JSON configuration before it is handed to libbox.
+class SingBoxConfigParser {
+  SingBoxConfigParser._();
 
-  static VpnConfig parse(String text, {String name = 'WireGuard'}) {
-    final sections = <String, Map<String, List<String>>>{};
-    String? currentSection;
-    String? currentPeerKey;
-    var lineNumber = 0;
-    for (final rawLine in const LineSplitter().convert(text)) {
-      lineNumber++;
-      final line = rawLine.trim();
-      if (line.isEmpty || line.startsWith('#') || line.startsWith(';')) {
-        continue;
-      }
-      if (line.startsWith('[') && line.endsWith(']')) {
-        final section = line.substring(1, line.length - 1).trim().toLowerCase();
-        if (section == 'interface') {
-          currentSection = 'interface';
-          sections.putIfAbsent('interface', () => <String, List<String>>{});
-          currentPeerKey = null;
-        } else if (section == 'peer') {
-          currentSection = 'peer';
-          currentPeerKey =
-              'peer_${sections.keys.where((key) => key.startsWith('peer_')).length}';
-          sections[currentPeerKey] = <String, List<String>>{};
-        } else {
-          currentSection = null;
-          currentPeerKey = null;
-        }
-        continue;
-      }
-      final separator = line.indexOf('=');
-      if (separator <= 0 || currentSection == null) {
-        throw FormatException(
-          'Строка $lineNumber: ожидается «ключ = значение» внутри секции',
-        );
-      }
-      final key = line.substring(0, separator).trim().toLowerCase();
-      final value = line.substring(separator + 1).trim();
-      final target = currentSection == 'interface'
-          ? sections['interface']!
-          : sections[currentPeerKey]!;
-      target.putIfAbsent(key, () => <String>[]).add(value);
+  static VpnConfig parse(String text, {String name = 'sing-box'}) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      throw const FormatException('Пустая конфигурация');
     }
-
-    final iface = sections['interface'];
-    if (iface == null) {
-      throw const FormatException('В конфигурации нет секции [Interface]');
-    }
-    final privateKey = _first(iface, 'privatekey');
-    if (privateKey == null || privateKey.isEmpty) {
-      throw const FormatException('В [Interface] не указан PrivateKey');
-    }
-    if (!_isWireGuardKey(privateKey)) {
-      throw const FormatException(
-        'PrivateKey не является корректным ключом WireGuard (base64, 32 байта)',
-      );
-    }
-    final addresses = _splitCsv(iface['address']);
-    if (addresses.isEmpty) {
-      throw const FormatException('В [Interface] не указан Address');
-    }
-    final dns = _splitCsv(iface['dns']);
-    final mtu = int.tryParse(_first(iface, 'mtu') ?? '') ?? 1280;
-    if (mtu < 576 || mtu > 65535) {
-      throw const FormatException('MTU вне допустимого диапазона 576–65535');
-    }
-
-    final peers = <WireGuardPeer>[];
-    for (final entry in sections.entries.where(
-      (entry) => entry.key.startsWith('peer_'),
-    )) {
-      final peer = entry.value;
-      final publicKey = _first(peer, 'publickey');
-      if (publicKey == null || !_isWireGuardKey(publicKey)) {
-        throw FormatException(
-          '${entry.key}: отсутствует или некорректен PublicKey',
-        );
-      }
-      final endpoint = _first(peer, 'endpoint');
-      if (endpoint == null || !_isValidEndpoint(endpoint)) {
-        throw FormatException(
-          '${entry.key}: Endpoint должен быть в формате host:port',
-        );
-      }
-      final presharedKey = _first(peer, 'presharedkey') ?? '';
-      if (presharedKey.isNotEmpty && !_isWireGuardKey(presharedKey)) {
-        throw FormatException('${entry.key}: некорректный PresharedKey');
-      }
-      final allowedIps = _splitCsv(peer['allowedips']);
-      final keepalive =
-          int.tryParse(_first(peer, 'persistentkeepalive') ?? '') ?? 25;
-      peers.add(
-        WireGuardPeer(
-          publicKey: publicKey,
-          endpoint: endpoint,
-          presharedKey: presharedKey,
-          allowedIps: allowedIps.isEmpty
-              ? const ['0.0.0.0/0', '::/0']
-              : allowedIps,
-          persistentKeepalive: keepalive.clamp(0, 65535),
-        ),
-      );
-    }
-    if (peers.isEmpty) {
-      throw const FormatException('В конфигурации нет ни одной секции [Peer]');
-    }
-    return VpnConfig(
-      name: name,
-      privateKey: privateKey,
-      addresses: addresses,
-      dns: dns.isEmpty ? const ['1.1.1.1'] : dns,
-      mtu: mtu,
-      peers: peers,
-    );
-  }
-
-  static String? _first(Map<String, List<String>> map, String key) {
-    final values = map[key];
-    if (values == null || values.isEmpty) return null;
-    return values.first;
-  }
-
-  static List<String> _splitCsv(List<String>? values) {
-    if (values == null) return const [];
-    return values
-        .expand((value) => value.split(','))
-        .map((value) => value.trim())
-        .where((value) => value.isNotEmpty)
-        .toList(growable: false);
-  }
-
-  static bool _isWireGuardKey(String value) {
-    if (value.length != 44) return false;
+    final Object? decoded;
     try {
-      return base64.decode(value).length == 32;
+      decoded = jsonDecode(trimmed);
     } on FormatException {
-      return false;
+      throw const FormatException('Конфигурация не является валидным JSON');
     }
-  }
-
-  static bool _isValidEndpoint(String endpoint) {
-    final separator = endpoint.lastIndexOf(':');
-    if (separator <= 0 || separator == endpoint.length - 1) return false;
-    final host = endpoint
-        .substring(0, separator)
-        .replaceAll('[', '')
-        .replaceAll(']', '');
-    final port = int.tryParse(endpoint.substring(separator + 1));
-    return host.isNotEmpty && port != null && port > 0 && port <= 65535;
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException(
+        'Корень конфигурации должен быть JSON-объектом',
+      );
+    }
+    final outbounds = decoded['outbounds'];
+    if (outbounds is! List || outbounds.isEmpty) {
+      throw const FormatException(
+        'В конфигурации нет непустого массива «outbounds»',
+      );
+    }
+    final inbounds = decoded['inbounds'];
+    if (inbounds != null && inbounds is! List) {
+      throw const FormatException('Поле «inbounds» должно быть массивом');
+    }
+    final tags = <String>[];
+    for (final item in outbounds) {
+      if (item is Map && item['tag'] is String) {
+        final tag = (item['tag'] as String).trim();
+        if (tag.isNotEmpty && !tags.contains(tag)) tags.add(tag);
+      }
+    }
+    return VpnConfig(name: name, rawJson: trimmed, outboundTags: tags);
   }
 }
