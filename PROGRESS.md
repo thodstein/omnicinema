@@ -112,6 +112,14 @@ tests, Docker image)` ✅ (включая `docker build backend`), `Android APK 
 **Run 5** (push `7ec3d36`): все 8 job'ов `success`, `auto-latest` и ветка `updates` — build 5; raw-манифест и
 манифест-ассет релиза отдают build 5; все 6 платформ + `omnicinema_update.json` + `SHA256SUMS.txt` в релизе.
 
+**Run 6** (push `e5411dd`, VPN-движок sing-box libbox из NahemVPN): все 8 job'ов `success`; `auto-latest` и ветка
+`updates` — build 6 (raw-манифест — build 6). APK: `arm64-v8a` 21.9 МБ (внутри `lib/arm64-v8a/libgojni.so`), universal
+36.2 МБ, `armeabi-v7a` 8.2 МБ, TV 36.2 МБ; движок обновляется вместе с приложением кнопкой «Проверить обновления».
+**Остаток ТЗ (честно):** MyDramaList/oEmbed/SQLite-кэш/kids-сертификации M1; M2 (JacRed/Prowlarr/TorrServer/балансеры/
+`/streams/resolve`, `/torrents/stream`); M3 (IPTV/EPG, перевод субтитров, Vault API); M4 (Drift, PocketBase, каталог в
+UI); M5 (плеер, офлайн, EPG-сетка); M6 (профили/Vault на клиенте, полный релизный цикл); M7.2–M7.6 (secure storage,
+Windows/Linux движок, генератор конфигов NahemVPN).
+
 ### 2026-12-27 — VPN-движок из NahemVPN (sing-box libbox) в приложении
 
 - **Взято из `D:\NahemVPN` (RoadShield):** `app/libs/libbox.aar` (sing-box v1.15.0-alpha.13 + AmneziaWG + MASQUE +

@@ -23,3 +23,8 @@
 ## streams
 
 - 2026-12-26 · **streams** — Формула скоринга из ТЗ: `Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS / 100)`; веса `Resolution_Weight` в ТЗ не заданы, предложение зафиксировано в `docs/03_SOURCES_AND_PARSERS.md` §2 (Q5)
+
+## client
+
+- 2026-12-27 · **client** — VPN-движок OmniCinema — sing-box libbox из NahemVPN (RoadShield): apps/client/android/app/libs/libbox.aar (sing-box 1.15 + AmneziaWG/MASQUE/XHTTP, libgojni.so только arm64-v8a) требует minSdk 29 и jniLibs.useLegacyPackaging=true; движок входит в APK и обновляется вместе с приложением кнопкой «Проверить обновления»; Windows/Linux/Web возвращают unsupported. (apps/client/android/app/build.gradle.kts, docs/08_UPDATES_AND_VPN.md)
+- 2026-12-27 · **client** — В OmniCinema профиль встроенного VPN — конфигурация sing-box JSON (не WireGuard .conf): SingBoxConfigParser проверяет JSON и непустой outbounds; Android-мост com.thodstein.omnicinema/vpn принимает connect {config: <json>} и запускает OmniVpnService (VpnService + libbox.PlatformInterface); состояние после connect опрашивается через status/lastError. (apps/client/lib/features/vpn/, apps/client/android/app/src/main/kotlin/com/thodstein/omnicinema/vpn/)
