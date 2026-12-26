@@ -1,0 +1,272 @@
+# OmniCinema — Источники, парсеры и матрица переключения
+
+> Источник: `02_ТЗ_Архитектура_Источники_и_План_OmniCinema.docx` (§1, §2.2–2.3, M1–M3),
+> `backend/config/sources.manifest.json`, `docker-compose.yml`, `backend/api/openapi.yaml`.
+
+## 1. Манифест источников — единственный источник правды
+
+- Файл: `backend/config/sources.manifest.json` (`manifest_version: "1.0.0"`).
+- В контейнере: `MANIFEST_PATH=/app/config/sources.manifest.json` (volume `./backend/config:/app/config:ro`).
+- Удалённое обновление: `MANIFEST_REMOTE_URL` (если задан) + `auto_update_interval_hours: 12`.
+- Клиент **не содержит** жёстко закодированных адресов и списков источников — всё приходит с Hub
+  (`GET /api/v1/sources/manifest`).
+- Загрузчик манифеста (M1) обязан:
+  1. читать локальный файл и (при наличии) обновлять его с `MANIFEST_REMOTE_URL` с проверкой схемы и версии;
+  2. атомарно подменять активную конфигурацию (без рестарта);
+  3. пропускать/помечать записи с заглушками `REPLACE_WITH_*` (не считать их рабочими источниками);
+  4. сохранять статус/латентность каждого провайдера для `/health` и `/sources/manifest`;
+  5. отклонять неизвестные категории и дубли ID (см. guard `manifest` в `tools/oc-guard`).
+
+### 1.1 `failover_policy`
+
+| Поле                                     | Значение | Смысл                                                        |
+| ---------------------------------------- | -------- | ------------------------------------------------------------ |
+| `healthcheck_interval_minutes`           | 15       | Периодичность фонового healthcheck (см. расхождение Q1 ниже) |
+| `timeout_ms`                             | 4500     | Жёсткий таймаут параллельного resolve-запроса                |
+| `max_consecutive_failures_before_demote` | 3        | Серия ошибок подряд → cooldown                               |
+| `use_proxy_for_parsers_only`             | true     | Прокси только для парсеров/метаданных                        |
+| `direct_stream_bypass_proxy`             | true     | Видеопотоки идут клиенту напрямую                            |
+
+### 1.2 `metadata_providers`
+
+| Секция              | Провайдер (приоритет)                                       | Параметры                                                                                                                        |
+| ------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `movies_and_series` | `tmdb` (1), `kinopoisk_unofficial` (2), `trakt` (3)         | `base_url`: `https://api.themoviedb.org/3`, `https://kinopoiskapiunofficial.tech/api`, `https://api.trakt.tv`; язык TMDB `ru-RU` |
+| `doramas`           | `tmdb_asia` (1), `mydramalist_adapter` (2), `shikimori` (3) | `origin_countries`: `KR`, `JP`, `CN`, `TW`, `TH`; Shikimori `base_url`: `https://shikimori.one/api`                              |
+| `ai_series`         | `curated_ai_catalog` (1)                                    | `mode: rss_and_json_feeds`                                                                                                       |
+| `kids`              | `tmdb_kids` (1)                                             | `certifications_allowlist`: `0+`, `6+`, `G`, `PG`, `TV-Y`, `TV-Y7`, `TV-G`; `genres_include`: `16`, `10751` (анимация, семейное) |
+
+Ключи API — только из env: `TMDB_API_KEY`, `KP_API_KEY`, `TRAKT_CLIENT_ID`. Если ключ не задан, адаптер работает в
+режиме «недоступен» (healthcheck фиксирует деградацию), без падения Hub.
+
+### 1.3 `torrent_providers`
+
+**Агрегаторы:**
+
+| ID               | Тип        | Приоритет | Категории                            | Env                                                     |
+| ---------------- | ---------- | --------- | ------------------------------------ | ------------------------------------------------------- |
+| `jacred_local`   | `jacred`   | 1         | movies, series, doramas, kids        | `JACRED_URL=http://jacred:9117`                         |
+| `prowlarr_local` | `prowlarr` | 2         | movies, series, doramas, kids, adult | `PROWLARR_URL=http://prowlarr:9696`, `PROWLARR_API_KEY` |
+
+**Предконфигурированные индексеры (Prowlarr):**
+
+| ID              | Категории                     | Язык  | Приоритет | Особенности                                         |
+| --------------- | ----------------------------- | ----- | --------- | --------------------------------------------------- |
+| `rutracker`     | movies, series, doramas, kids | ru    | 1         | `needs_auth: false`, `mirror_strategy: auto`        |
+| `rutor`         | movies, series, kids          | ru    | 1         | `needs_auth: false`, auto-зеркала                   |
+| `kinozal`       | movies, series, doramas, kids | ru    | 2         | `needs_auth: true`, auto-зеркала                    |
+| `nnmclub`       | movies, series, kids          | ru    | 2         | `needs_auth: false`, auto-зеркала                   |
+| `megapeer`      | movies, series                | ru    | 3         | `needs_auth: false`, auto-зеркала                   |
+| `nyaa`          | doramas, anime                | multi | 1         | `needs_auth: false`, `mirror_strategy: direct`      |
+| `1337x`         | movies, series                | en    | 3         | `needs_auth: false`, auto-зеркала                   |
+| `yts`           | movies                        | en    | 4         | `needs_auth: false`, auto-зеркала                   |
+| `torrentgalaxy` | movies, series                | en    | 4         | `needs_auth: false`, auto-зеркала                   |
+| `pornolab`      | adult                         | ru    | 1         | `isolated_vault: true`, `needs_auth: true`          |
+| `sukebei_nyaa`  | adult                         | multi | 2         | `isolated_vault: true`, `needs_auth: false`, direct |
+
+Правило: индексеры с `isolated_vault: true` используются **только** Vault-контуром и никогда — в общем поиске.
+
+### 1.4 `http_balancers`
+
+| ID                | Приоритет | Категории                     | Возможности                                     |
+| ----------------- | --------- | ----------------------------- | ----------------------------------------------- |
+| `kodik`           | 1         | doramas, series, movies, kids | `supports_dub_selection`, `supports_subtitles`  |
+| `rezka_adapter`   | 2         | movies, series, doramas, kids | `supports_dub_selection`, `mirror_auto_resolve` |
+| `collaps_adapter` | 3         | movies, series, kids          | `supports_hls`                                  |
+| `alloha_adapter`  | 4         | movies, series                | `supports_hls`                                  |
+
+### 1.5 `ai_series_sources`
+
+- `adapter: native_rss_and_oembed_extractor` — собственный Go-парсер RSS/JSON/oEmbed (без Python).
+- `ai_subtitle_translation`: `enabled: true`, `target_language: ru`,
+  `provider_mode: configurable_llm_or_local_endpoint`.
+- `feeds`: `ai_cinema_rss_1` (YouTube channel RSS, теги Sora/Runway/Kling/Sci-Fi), `ai_series_playlist_1` (YouTube playlist
+  RSS), `ai_independent_json` (JSON feed). URL сейчас — заглушки `REPLACE_WITH_*`; такие фиды не индексируются до
+  замены (см. Q4).
+
+### 1.6 `iptv_sources`
+
+- `auto_refresh_hours: 6`, `failover_by_channel_name: true`.
+- EPG: `https://iptvx.one/epg/epg.xml.gz`, `https://epg.it999.ru/edem.xml.gz` (gzip XMLTV).
+- Плейлисты: `iptv_primary_ru` (`https://iptv-org.github.io/iptv/countries/ru.m3u`, приоритет 1), `iptv_world_movies_sport`
+  (`https://iptv-org.github.io/iptv/categories/movies.m3u`, приоритет 2), `iptv_backup_custom` (заглушка, `enabled: false`).
+- `acestream_engine`: `enabled: false`, `endpoint: http://acestream:6878`.
+
+### 1.7 `adult_vault_sources`
+
+- `isolated: true`, `require_vault_token: true`, `disable_disk_thumbnail_cache: true`, `disable_global_history: true`.
+- `torrent_indexers`: `pornolab`, `sukebei_nyaa`.
+- `http_adapters`: `tube_adapter_1`, `tube_adapter_2` (описания адаптеров нужно добавить в манифест на M3, см. Q3).
+
+## 2. Матрица скоринга и ранжирования
+
+Формула из ТЗ:
+
+```text
+Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS / 100)
+```
+
+| Компонент           | Значение                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------ |
+| `Seeds`             | Число сидов раздачи (`seeders`); для HTTP-потоков — 0                                                  |
+| `Resolution_Weight` | Предложение (Q5): `4K_DV`/`4K_HDR` = 40, `4K` = 35, `1080p` = 25, `720p` = 15, `SD` = 5, `Auto` = 0    |
+| `Dub_Match`         | `1`, если `voice_studio` совпадает с `preferred_studio` запроса (или предпочтением профиля), иначе `0` |
+| `Latency_MS`        | Измеренная задержка ответа провайдера/зеркала (healthcheck), мс                                        |
+
+Правила:
+
+- Сортировка по `Score` по убыванию; при равенстве — по приоритету провайдера из манифеста, затем по `quality`.
+- `seeders < 5` → торрент-вариант не считается основным; в ответе остаётся, но ниже HTTP/HLS-вариантов
+  (fallback на CDN-балансеры).
+- Провайдеры в статусе `degraded`/`cooldown` исключаются из resolve до истечения cooldown.
+- `health_score` в `StreamOption` — нормализованная оценка (документировать формулу при реализации; не противоречить
+  матрице).
+
+## 3. Healthcheck и Circuit Breaker
+
+Состояния провайдера/зеркала: `ok` → `degraded` → `cooldown` → `ok`.
+
+- Фоновый воркер проверяет провайдеров/зеркала периодически (интервал из манифеста).
+- **3 последовательные ошибки** → `cooldown` на **30 минут** (`cooldown_until = now + 30m`).
+- Успешный ответ сбрасывает счётчик ошибок; по истечении cooldown — пробный запрос (half-open).
+- Замеры: `latency_ms`, `last_ok_at`, `last_error`, `consecutive_failures`, `status` — доступны в
+  `GET /api/v1/health` и `GET /api/v1/sources/manifest`.
+- Health-матрица не должна раскрывать секреты и Vault-источники в общем ответе.
+
+> **Q1 (расхождение):** ТЗ §2.2 говорит «каждые 120 секунд», манифест — `healthcheck_interval_minutes: 15`.
+> Реализация: интервал берётся из манифеста (конфигурируемый). Если потребуется 120 с — изменить манифест или
+> добавить отдельный «горячий» интервал после согласования.
+
+## 4. Split-Tunnel HTTP-транспорт
+
+- Два HTTP-клиента (или маршрутизация по политике):
+  - **proxied** — SOCKS5/WireGuard через `PARSER_PROXY_URL`: запросы к API/metadata/парсерам заблокированных
+    источников, поиск раздач, разбор страниц, запросы к балансерам за метаданными.
+  - **direct** — прямое соединение: healthcheck прямых источников, отдача прямых потоков, обращения к локальным
+    сервисам (`torrserver`, `prowlarr`, `jacred`, `pocketbase`).
+- Локальные адреса сервисов (`http://torrserver:8090` и т.д.) никогда не идут через прокси.
+- Видеопотоки не проксируются через Hub/прокси: клиент получает прямой URL (TorrServer или CDN/HLS балансера).
+- `PARSER_PROXY_URL` пуст → прокси не используется (прямой режим), healthcheck помечает прокси-зависимые источники как
+  недоступные.
+- Тесты: подменный прокси в unit-тестах фиксирует, что запросы парсеров идут через него, а локальные сервисы и
+  «direct» — минуя.
+
+## 5. Адаптеры метаданных (M1)
+
+| Адаптер                 | Возможности                                                                            | Кэш/ключи                                     |
+| ----------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------- |
+| TMDB                    | Поиск/детали фильмов и сериалов, тренды, релизы, сертификации, жанры; `language=ru-RU` | `TMDB_API_KEY`; TTL каталога 1 ч, серии 5 мин |
+| Kinopoisk Unofficial    | Поиск/детали, рейтинг KP, связка с IMDb/TMDB ID                                        | `KP_API_KEY`                                  |
+| Trakt.tv                | Тренды/рекомендации/история (при наличии `TRAKT_CLIENT_ID`)                            | `TRAKT_CLIENT_ID`                             |
+| TMDB Asia (`tmdb_asia`) | Дорамы по странам KR/JP/CN/TW/TH                                                       | TMDB                                          |
+| MyDramaList-адаптер     | Поиск/детали дорам                                                                     | через прокси, если нужно                      |
+| Shikimori               | Аниме/дорамы (API `https://shikimori.one/api`)                                         | —                                             |
+| `tmdb_kids`             | Фильтрация по сертификациям и жанрам из манифеста                                      | —                                             |
+| `curated_ai_catalog`    | RSS/JSON/oEmbed-витрины ИИ-сериалов, теги моделей                                      | фиды манифеста                                |
+
+Требования:
+
+- Кросс-референсная таблица `imdb_id ↔ tmdb_id ↔ kp_id` в SQLite-кэше хаба.
+- Дедупликация результатов поиска по кросс-идентификаторам (затем по `title + year`).
+- Ответы провайдеров нормализуются в `MediaCard` (см. `openapi.yaml`).
+- Внешние API-эндпоинты не выдумывать: конкретные пути сверять с официальной документацией (Context7 / websearch) в
+  момент реализации и фиксировать в коде/тестах.
+
+## 6. Парсер релиз-неймов (M2)
+
+Вход: название раздачи/файла (RU/EN), метаданные раздачи (размер, сиды, magnet). Выход: структурированные поля
+`StreamOption` + сезон/эпизод.
+
+| Поле           | Что извлекается                                        | Примеры маркеров                                                                                 |
+| -------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `quality`      | `4K_DV`, `4K_HDR`, `4K`, `1080p`, `720p`, `SD`, `Auto` | `2160p`, `4K`, `UHD`, `Dolby Vision`, `DV`, `HDR10`, `HDR`, `1080p`, `720p`, `WEB-DL`, `BDRemux` |
+| Кодек          | (внутреннее поле/тег)                                  | `HEVC`, `H.265`, `AVC`, `H.264`, `AV1`, `x265`, `x264`                                           |
+| `voice_studio` | Студия озвучки/дубляжа/фандаба                         | `Дубляж`, `LostFilm`, `HDrezka`, `AniLibria`, `AniDUB`, `TVShows`, `Кубик в Кубе`, `Sony Sci-Fi` |
+| `has_ru_subs`  | Наличие русских субтитров                              | `Rus Sub`, `Rus Eng Sub`, `RU Sub`, `Субтитры`                                                   |
+| Сезон/эпизод   | `S01E02`, `Сезон 1`, `Серии 1-12`, `Ep. 5`             | —                                                                                                |
+| `size_bytes`   | Размер раздачи/файла                                   | —                                                                                                |
+| `magnet_uri`   | Magnet-ссылка                                          | —                                                                                                |
+
+Требования: таблица регулярных выражений с unit-тестами на реальных примерах (RU/EN, сезоны/паки, 4K DV/HDR, ремуксы);
+не путать `DV` с частью слова; устойчивость к `[ ]`, `( )`, точкам и подчёркиваниям.
+
+## 7. Интеграция с TorrServer (M2)
+
+- `TORRSERVER_URL=http://torrserver:8090` (внутренняя сеть Docker; `TS_HTTPAUTH=0` — без авторизации в локальном
+  контуре, порт 8090 не публиковать наружу без необходимости).
+- Hub вызывает API TorrServer для: добавления magnet/торрента, получения списка файлов, выбора файла (`file_index`),
+  получения прямого HTTP-URL последовательного потока, статистики (скорость, сиды, буфер) и остановки/очистки
+  (`StopStream`).
+- Точные пути/формат запросов TorrServer API сверить с актуальной документацией/исходниками (websearch/Context7) перед
+  реализацией; зафиксировать в `backend/internal/torrserver` и тестах.
+- Профили RAM (`tv` 64–128 МБ, `mobile` 96–128 МБ, `desktop` 512 МБ) применяются Hub'ом при регистрации потока;
+  клиент передаёт `device_class`.
+
+## 8. HTTP-адаптеры балансеров (M2)
+
+| Адаптер           | Приоритет | Что делает                                                                            |
+| ----------------- | --------- | ------------------------------------------------------------------------------------- |
+| `kodik`           | 1         | Поиск по названию/ID, выбор озвучки и субтитров (приоритет для дорам), извлечение HLS |
+| `rezka_adapter`   | 2         | Поиск, выбор озвучки/дубляжа, авто-резолв зеркал, извлечение HLS/MP4                  |
+| `collaps_adapter` | 3         | Поиск, HLS                                                                            |
+| `alloha_adapter`  | 4         | Поиск, HLS                                                                            |
+
+Общие правила:
+
+- Все запросы парсинга/метаданных — через прокси-контур; клиент получает прямой URL потока.
+- Ответы нормализуются в `StreamOption` (`source_type: hls|mp4`, `voice_studio`, `has_ru_subs`, `quality`).
+- Каждый адаптер изолирован интерфейсом; ошибки/таймауты не должны ломать общий resolve (частичный результат — норма).
+- При недоступности/капче адаптер помечается деградировавшим; учитывается circuit breaker.
+- Конкретные эндпоинты/форматы — только после проверки актуальных источников; не хардкодить зеркала вне манифеста.
+
+## 9. Каскадный failover и матрица переключения
+
+| Ситуация                                  | Действие                                                                                            |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `seeders < 5`                             | Понизить приоритет торрента; предложить HTTP/HLS-балансеры                                          |
+| Торрент-поток угас / скорость ниже порога | Плеер предлагает/переключает на другой `StreamOption` (HLS/MP4/другой торрент) без выхода из плеера |
+| Провайдер: 3 ошибки подряд                | `cooldown` 30 минут; исключение из resolve                                                          |
+| `POST /streams/resolve` превысил 4.5 с    | Вернуть то, что успело ответить; отметить таймаут в health/логах                                    |
+| Все провайдеры категории недоступны       | Понятная ошибка на русском + `Retry`; без пустого экрана и зависания                                |
+| Падение сотовой сети на Mobile            | Предложить переключение на HLS 1080p/720p (профиль Mobile)                                          |
+
+## 10. IPTV-парсеры (M3)
+
+- **M3U/M3U Plus:** парсинг `#EXTM3U`, `#EXTINF` (атрибуты `tvg-id`, `tvg-logo`, `group-title`), `#EXTVLCOPT`,
+  `#KODIPROP` (для AceStream — не активировать по умолчанию), URL потоков HLS/UDP/TS.
+- **Дедупликация:** ключ `tvg-id` (нормализованный) → иначе нормализованное имя канала; пул зеркал по приоритету
+  плейлиста; failover по имени канала.
+- **EPG XMLTV (gzip):** потоковый парсер (`compress/gzip` + XML decoder), сопоставление по `channel id` (из `tvg-id`),
+  кэш программ в SQLite; обновление по расписанию; устойчивость к большим файлам и битым записям.
+- **Catch-up/Timeshift:** если плейлист/источник заявляет архив — хранить метаданные (окно архива, шаблон URL) и
+  показывать в EPG Grid.
+- **Иконки каналов:** внешние архивы/URL из `tvg-logo`; кэширование на клиенте (вне Vault).
+
+## 11. ИИ-сериалы и субтитры (M3)
+
+- **Фиды:** RSS (YouTube Channels/Playlists), JSON-фиды независимых хабов; oEmbed для метаданных; извлечение прямых
+  HLS/DASH/MP4/WebM-потоков; теги генеративных моделей (`Sora`, `Runway`, `Kling`, `Veo`) → `ai_engine_tags`.
+- **Заглушки:** `enabled: true` с `REPLACE_WITH_*` → фид пропускается с предупреждением в `/health`.
+- **Перевод субтитров:** хук при воспроизведении ИИ-контента: исходные субтитры → перевод на `ru` (LLM API или локальный
+  endpoint из конфигурации; ключи только через env) → кэш перевода. Без сети/ключа — понятная деградация (показать
+  оригинальные субтитры).
+
+## 12. Vault 18+: источники и защита (M3)
+
+- Только `adult_vault_sources.torrent_indexers` (`pornolab`, `sukebei_nyaa`) и `http_adapters` (tube-адаптеры; описания
+  добавить в манифест).
+- Все запросы Vault-каталога — через `/api/v1/vault/*` с валидным `X-Vault-Token`; токен выдаётся после разблокировки
+  на клиенте (PIN/биометрия) и не логируется.
+- Запрет записи постеров/превью на диск, запрет глобальной истории, отдельная БД клиента, очистка RAM-кэша при
+  паузе/сворачивании.
+- Vault-источники не участвуют в общих `/catalog/*`, `/streams/resolve`, `/health` (только факт статуса без деталей).
+
+## 13. Открытые вопросы по источникам
+
+1. **Q1** — период healthcheck (120 с vs 15 мин).
+2. **Q3** — контракт и метаданные tube-адаптеров.
+3. **Q4** — замена `REPLACE_WITH_*` в фидах и плейлистах.
+4. **Q5** — веса `Resolution_Weight`.
+5. Точные API-контракты TorrServer, Prowlarr, JacRed, Kodik/Rezka/Collaps/Alloha и ТЗ-независимых провайдеров (TMDB,
+   KP, Trakt, Shikimori) — проверить по документации при реализации, не выдумывать.
+6. Необходимость авторизации `GET /api/v1/health` (решить на M0; по умолчанию — Bearer, как в `openapi.yaml`).

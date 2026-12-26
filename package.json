@@ -1,0 +1,13 @@
+{
+  "name": "omnicinema",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OmniCinema — personal cross-platform cinema (Go Hub + Flutter client + Docker Compose). Root package.json only hosts tooling scripts; see docs/.",
+  "scripts": {
+    "guard": "node scripts/oc-guard.mjs",
+    "guard:all": "node scripts/oc-guard.mjs all",
+    "plugins:check": "node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts",
+    "format:check": "prettier --check \".opencode/**\" \"docs/**/*.md\" AGENTS.md PROGRESS.md README.md",
+    "format:write": "prettier --write \".opencode/**\" \"docs/**/*.md\" AGENTS.md PROGRESS.md README.md"
+  }
+}

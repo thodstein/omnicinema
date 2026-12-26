@@ -1,0 +1,390 @@
+{
+  "manifest_version": "1.0.0",
+  "auto_update_interval_hours": 12,
+  "failover_policy": {
+    "healthcheck_interval_minutes": 15,
+    "timeout_ms": 4500,
+    "max_consecutive_failures_before_demote": 3,
+    "use_proxy_for_parsers_only": true,
+    "direct_stream_bypass_proxy": true
+  },
+  "metadata_providers": {
+    "movies_and_series": [
+      {
+        "id": "tmdb",
+        "priority": 1,
+        "base_url": "https://api.themoviedb.org/3",
+        "language": "ru-RU",
+        "enabled": true
+      },
+      {
+        "id": "kinopoisk_unofficial",
+        "priority": 2,
+        "base_url": "https://kinopoiskapiunofficial.tech/api",
+        "enabled": true
+      },
+      {
+        "id": "trakt",
+        "priority": 3,
+        "base_url": "https://api.trakt.tv",
+        "enabled": true
+      }
+    ],
+    "doramas": [
+      {
+        "id": "tmdb_asia",
+        "priority": 1,
+        "origin_countries": [
+          "KR",
+          "JP",
+          "CN",
+          "TW",
+          "TH"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "mydramalist_adapter",
+        "priority": 2,
+        "enabled": true
+      },
+      {
+        "id": "shikimori",
+        "priority": 3,
+        "base_url": "https://shikimori.one/api",
+        "enabled": true
+      }
+    ],
+    "ai_series": [
+      {
+        "id": "curated_ai_catalog",
+        "priority": 1,
+        "mode": "rss_and_json_feeds",
+        "enabled": true
+      }
+    ],
+    "kids": [
+      {
+        "id": "tmdb_kids",
+        "priority": 1,
+        "certifications_allowlist": [
+          "0+",
+          "6+",
+          "G",
+          "PG",
+          "TV-Y",
+          "TV-Y7",
+          "TV-G"
+        ],
+        "genres_include": [
+          16,
+          10751
+        ],
+        "enabled": true
+      }
+    ]
+  },
+  "torrent_providers": {
+    "aggregators": [
+      {
+        "id": "jacred_local",
+        "type": "jacred",
+        "priority": 1,
+        "enabled": true,
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids"
+        ]
+      },
+      {
+        "id": "prowlarr_local",
+        "type": "prowlarr",
+        "priority": 2,
+        "enabled": true,
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids",
+          "adult"
+        ]
+      }
+    ],
+    "preconfigured_indexers": [
+      {
+        "id": "rutracker",
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids"
+        ],
+        "lang": "ru",
+        "priority": 1,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "rutor",
+        "categories": [
+          "movies",
+          "series",
+          "kids"
+        ],
+        "lang": "ru",
+        "priority": 1,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "kinozal",
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids"
+        ],
+        "lang": "ru",
+        "priority": 2,
+        "needs_auth": true,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "nnmclub",
+        "categories": [
+          "movies",
+          "series",
+          "kids"
+        ],
+        "lang": "ru",
+        "priority": 2,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "megapeer",
+        "categories": [
+          "movies",
+          "series"
+        ],
+        "lang": "ru",
+        "priority": 3,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "nyaa",
+        "categories": [
+          "doramas",
+          "anime"
+        ],
+        "lang": "multi",
+        "priority": 1,
+        "needs_auth": false,
+        "mirror_strategy": "direct"
+      },
+      {
+        "id": "1337x",
+        "categories": [
+          "movies",
+          "series"
+        ],
+        "lang": "en",
+        "priority": 3,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "yts",
+        "categories": [
+          "movies"
+        ],
+        "lang": "en",
+        "priority": 4,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "torrentgalaxy",
+        "categories": [
+          "movies",
+          "series"
+        ],
+        "lang": "en",
+        "priority": 4,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "pornolab",
+        "categories": [
+          "adult"
+        ],
+        "lang": "ru",
+        "priority": 1,
+        "isolated_vault": true,
+        "needs_auth": true,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "sukebei_nyaa",
+        "categories": [
+          "adult"
+        ],
+        "lang": "multi",
+        "priority": 2,
+        "isolated_vault": true,
+        "needs_auth": false,
+        "mirror_strategy": "direct"
+      }
+    ]
+  },
+  "http_balancers": [
+    {
+      "id": "kodik",
+      "priority": 1,
+      "categories": [
+        "doramas",
+        "series",
+        "movies",
+        "kids"
+      ],
+      "supports_dub_selection": true,
+      "supports_subtitles": true,
+      "enabled": true
+    },
+    {
+      "id": "rezka_adapter",
+      "priority": 2,
+      "categories": [
+        "movies",
+        "series",
+        "doramas",
+        "kids"
+      ],
+      "supports_dub_selection": true,
+      "mirror_auto_resolve": true,
+      "enabled": true
+    },
+    {
+      "id": "collaps_adapter",
+      "priority": 3,
+      "categories": [
+        "movies",
+        "series",
+        "kids"
+      ],
+      "supports_hls": true,
+      "enabled": true
+    },
+    {
+      "id": "alloha_adapter",
+      "priority": 4,
+      "categories": [
+        "movies",
+        "series"
+      ],
+      "supports_hls": true,
+      "enabled": true
+    }
+  ],
+  "ai_series_sources": {
+    "adapter": "native_rss_and_oembed_extractor",
+    "ai_subtitle_translation": {
+      "enabled": true,
+      "target_language": "ru",
+      "provider_mode": "configurable_llm_or_local_endpoint"
+    },
+    "feeds": [
+      {
+        "id": "ai_cinema_rss_1",
+        "name": "AI Cinema & Short Series Hub",
+        "type": "youtube_channel_rss",
+        "tags": [
+          "Sora",
+          "Runway",
+          "Kling",
+          "Sci-Fi"
+        ],
+        "enabled": true,
+        "url": "REPLACE_WITH_CURATED_RSS_1"
+      },
+      {
+        "id": "ai_series_playlist_1",
+        "name": "Episodic AI Web Series",
+        "type": "youtube_playlist_rss",
+        "tags": [
+          "AI-Series",
+          "Episodes"
+        ],
+        "enabled": true,
+        "url": "REPLACE_WITH_CURATED_RSS_2"
+      },
+      {
+        "id": "ai_independent_json",
+        "name": "Community AI Series JSON Feed",
+        "type": "json_feed",
+        "tags": [
+          "Independent",
+          "4K"
+        ],
+        "enabled": true,
+        "url": "REPLACE_WITH_CUSTOM_JSON_FEED"
+      }
+    ]
+  },
+  "iptv_sources": {
+    "auto_refresh_hours": 6,
+    "failover_by_channel_name": true,
+    "epg_xmltv_urls": [
+      "https://iptvx.one/epg/epg.xml.gz",
+      "https://epg.it999.ru/edem.xml.gz"
+    ],
+    "playlists": [
+      {
+        "id": "iptv_primary_ru",
+        "name": "Primary RU/CIS Free M3U8",
+        "priority": 1,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/countries/ru.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_world_movies_sport",
+        "name": "International Cinema & Sports",
+        "priority": 2,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/categories/movies.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_backup_custom",
+        "name": "Personal Backup Playlist",
+        "priority": 3,
+        "type": "m3u8",
+        "url": "REPLACE_WITH_PERSONAL_M3U8_URL",
+        "enabled": false
+      }
+    ],
+    "acestream_engine": {
+      "enabled": false,
+      "endpoint": "http://acestream:6878"
+    }
+  },
+  "adult_vault_sources": {
+    "isolated": true,
+    "require_vault_token": true,
+    "disable_disk_thumbnail_cache": true,
+    "disable_global_history": true,
+    "torrent_indexers": [
+      "pornolab",
+      "sukebei_nyaa"
+    ],
+    "http_adapters": [
+      "tube_adapter_1",
+      "tube_adapter_2"
+    ]
+  }
+}

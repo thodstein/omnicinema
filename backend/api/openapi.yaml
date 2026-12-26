@@ -1,0 +1,180 @@
+openapi: 3.1.0
+info:
+  title: OmniCinema Personal Hub API
+  version: 1.0.0
+  description: Unified REST API connecting the OmniCinema Go Aggregator Hub with Flutter Mobile, Desktop, and TV clients.
+
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local / LAN Hub Server
+
+security:
+  - BearerAuth: []
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+    VaultToken:
+      type: apiKey
+      in: header
+      name: X-Vault-Token
+
+  schemas:
+    MediaCard:
+      type: object
+      required: [id, media_type, category, title]
+      properties:
+        id: { type: string }
+        tmdb_id: { type: integer, nullable: true }
+        kp_id: { type: integer, nullable: true }
+        imdb_id: { type: string, nullable: true }
+        media_type: { type: string, enum: [movie, series, dorama, ai_series, kids, adult, tv_channel] }
+        category: { type: string }
+        title: { type: string }
+        original_title: { type: string }
+        year: { type: integer }
+        rating_tmdb: { type: number }
+        rating_kp: { type: number }
+        poster_url: { type: string }
+        backdrop_url: { type: string }
+        age_rating: { type: string }
+        ai_engine_tags:
+          type: array
+          items: { type: string }
+
+    StreamOption:
+      type: object
+      required: [source_id, source_type, title, quality, play_url]
+      properties:
+        source_id: { type: string }
+        provider_name: { type: string }
+        source_type: { type: string, enum: [torrent, hls, mp4, iptv, acestream] }
+        title: { type: string }
+        quality: { type: string, enum: [4K_DV, 4K_HDR, 4K, 1080p, 720p, SD, Auto] }
+        size_bytes: { type: integer }
+        seeders: { type: integer, nullable: true }
+        voice_studio: { type: string, nullable: true }
+        has_ru_subs: { type: boolean }
+        magnet_uri: { type: string, nullable: true }
+        play_url: { type: string }
+        health_score: { type: number }
+
+paths:
+  /health:
+    get:
+      summary: Hub health & live source status matrix
+      responses:
+        "200":
+          description: Health status of TorrServer, Prowlarr, JacRed, balancers, and IPTV playlists.
+
+  /catalog/home:
+    get:
+      summary: Adaptive home screen shelves for a given profile
+      parameters:
+        - name: profile_type
+          in: query
+          required: true
+          schema: { type: string, enum: [standard, kids] }
+        - name: category
+          in: query
+          schema: { type: string, enum: [all, movies, series, doramas, ai_series, kids] }
+      responses:
+        "200":
+          description: Ordered list of shelves containing MediaCard items.
+
+  /catalog/search:
+    get:
+      summary: Unified multi-provider search
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+        - name: category
+          in: query
+          schema: { type: string }
+        - name: profile_type
+          in: query
+          schema: { type: string, enum: [standard, kids] }
+      responses:
+        "200":
+          description: Search results merged and deduplicated across metadata providers.
+
+  /streams/resolve:
+    post:
+      summary: Parallel multi-source stream lookup (Torrents + Balancers + Direct)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [media_id, title]
+              properties:
+                media_id: { type: string }
+                imdb_id: { type: string }
+                title: { type: string }
+                original_title: { type: string }
+                year: { type: integer }
+                category: { type: string }
+                season: { type: integer }
+                episode: { type: integer }
+                preferred_studio: { type: string }
+      responses:
+        "200":
+          description: Ranked list of StreamOption objects with TorrServer-ready stream URLs and HTTP fallbacks.
+
+  /torrents/stream:
+    post:
+      summary: Register magnet/torrent in TorrServer with device-adaptive RAM cache profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [magnet_uri, device_class]
+              properties:
+                magnet_uri: { type: string }
+                file_index: { type: integer, default: 0 }
+                device_class: { type: string, enum: [mobile, desktop, tv] }
+      responses:
+        "200":
+          description: Direct sequential HTTP stream URL, file list, and active cache stats.
+
+  /iptv/channels:
+    get:
+      summary: Aggregated deduplicated IPTV channel list with failover streams and current EPG
+      parameters:
+        - name: group
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Channel list with backup URLs and EPG entries.
+
+  /vault/adult/catalog:
+    get:
+      summary: Isolated 18+ catalog (requires active unlocked X-Vault-Token)
+      security:
+        - BearerAuth: []
+        - VaultToken: []
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+      responses:
+        "200":
+          description: Adult catalog items (strictly excluded from standard history and disk thumbnail cache).
+
+  /sources/manifest:
+    get:
+      summary: Return current active sources manifest and per-provider latency/status
+      responses:
+        "200":
+          description: Active manifest JSON.

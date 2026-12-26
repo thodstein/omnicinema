@@ -1,0 +1,120 @@
+version: "3.9"
+
+# OmniCinema Self-Hosted Backend Hub
+# Stack: Go Hub + TorrServer + Prowlarr + FlareSolverr + JacRed + PocketBase
+# Zero Python services. Designed for home PC, mini-PC, NAS, or VPS.
+
+networks:
+  omnicinema_net:
+    driver: bridge
+
+volumes:
+  torrserver_config:
+  prowlarr_config:
+  jacred_data:
+  pocketbase_data:
+  hub_cache:
+
+services:
+  # 1. OmniCinema Go Aggregator & API Gateway (to be built in ./backend)
+  omnicinema-hub:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: omnicinema-hub
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - HUB_PORT=8080
+      - HUB_API_TOKEN=${HUB_API_TOKEN:-change_me_personal_secret}
+      - TORRSERVER_URL=http://torrserver:8090
+      - PROWLARR_URL=http://prowlarr:9696
+      - PROWLARR_API_KEY=${PROWLARR_API_KEY:-}
+      - JACRED_URL=http://jacred:9117
+      - POCKETBASE_URL=http://pocketbase:8090
+      - TMDB_API_KEY=${TMDB_API_KEY:-}
+      - KP_API_KEY=${KP_API_KEY:-}
+      - TRAKT_CLIENT_ID=${TRAKT_CLIENT_ID:-}
+      - PARSER_PROXY_URL=${PARSER_PROXY_URL:-}
+      - MANIFEST_PATH=/app/config/sources.manifest.json
+      - MANIFEST_REMOTE_URL=${MANIFEST_REMOTE_URL:-}
+      - CACHE_DB_PATH=/app/data/cache.db
+    volumes:
+      - ./backend/config:/app/config:ro
+      - hub_cache:/app/data
+    depends_on:
+      - torrserver
+      - prowlarr
+      - pocketbase
+    networks:
+      - omnicinema_net
+
+  # 2. TorrServer (MatriX) - Sequential Torrent-to-HTTP Streaming in RAM
+  torrserver:
+    image: ghcr.io/yourok/torrserver:latest
+    container_name: omnicinema-torrserver
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      - TS_PORT=8090
+      - TS_DONTKILL=1
+      - TS_HTTPAUTH=0
+      - TS_CONF_PATH=/opt/ts/config
+      - TS_TORR_DIR=/opt/ts/torrents
+    volumes:
+      - torrserver_config:/opt/ts/config
+    networks:
+      - omnicinema_net
+
+  # 3. Prowlarr - Multi-Tracker Indexer Manager (Torrents + 18+ Indexers)
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: omnicinema-prowlarr
+    restart: unless-stopped
+    ports:
+      - "9696:9696"
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+    volumes:
+      - prowlarr_config:/config
+    networks:
+      - omnicinema_net
+
+  # 4. FlareSolverr - Cloudflare Bypass Helper for Protected Trackers
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: omnicinema-flaresolverr
+    restart: unless-stopped
+    environment:
+      - LOG_LEVEL=info
+      - TZ=UTC
+    networks:
+      - omnicinema_net
+
+  # 5. JacRed - Fast Pre-Indexed RU/CIS Torrent Search Cache
+  jacred:
+    image: ghcr.io/immisterio/jacred:latest
+    container_name: omnicinema-jacred
+    restart: unless-stopped
+    ports:
+      - "9117:9117"
+    volumes:
+      - jacred_data:/app/Data
+    networks:
+      - omnicinema_net
+
+  # 6. PocketBase (Go + SQLite) - Profiles, Watch Progress, Favorites & Sync
+  pocketbase:
+    image: ghcr.io/muchobien/pocketbase:latest
+    container_name: omnicinema-pocketbase
+    restart: unless-stopped
+    ports:
+      - "8095:8090"
+    volumes:
+      - pocketbase_data:/pb_data
+    networks:
+      - omnicinema_net

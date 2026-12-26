@@ -1,0 +1,91 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Проектная конфигурация OmniCinema. Глобальный ~/.config/opencode/opencode.jsonc
+  // загружается раньше; агенты/команды/навыки/плагины из .opencode/ имеют приоритет.
+  "instructions": ["docs/AGENTS-MEMORY.md"],
+  "formatter": {
+    "dart": {
+      "command": [
+        "D:\\tools\\flutter\\bin\\cache\\dart-sdk\\bin\\dart.exe",
+        "format",
+        "$FILE"
+      ],
+      "extensions": [".dart"]
+    },
+    "gofmt": {
+      "command": ["gofmt", "-w", "$FILE"],
+      "extensions": [".go"]
+    },
+    "prettier": {
+      "command": [
+        "node",
+        "C:\\Users\\thods\\AppData\\Roaming\\npm\\node_modules\\prettier\\bin\\prettier.cjs",
+        "--write",
+        "$FILE"
+      ],
+      "extensions": [".json", ".md", ".yaml", ".yml"]
+    }
+  },
+  "permissions": [
+    { "action": "subagent", "resource": "*", "effect": "allow" },
+    { "action": "skill", "resource": "*", "effect": "allow" },
+    { "action": "websearch", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*.env", "effect": "deny" },
+    { "action": "edit", "resource": "*.env.*", "effect": "deny" },
+    { "action": "edit", "resource": "*.env.example", "effect": "allow" },
+    { "action": "edit", "resource": "node_modules/*", "effect": "deny" },
+    { "action": "edit", "resource": "tools/oc-guard/target/*", "effect": "deny" },
+    { "action": "edit", "resource": "apps/client/build/*", "effect": "deny" },
+    { "action": "edit", "resource": "apps/client/.dart_tool/*", "effect": "deny" },
+    { "action": "shell", "resource": "git commit *", "effect": "ask" },
+    { "action": "shell", "resource": "git push *", "effect": "ask" },
+    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
+    { "action": "shell", "resource": "git clean -fd *", "effect": "deny" },
+    { "action": "shell", "resource": "rm -rf *", "effect": "deny" }
+  ],
+  "references": {
+    "omnicinema-docs": {
+      "path": "../docs",
+      "description": "ТЗ OmniCinema: PRD, архитектура, источники, UI/UX, дорожная карта"
+    },
+    "omnicinema-contracts": {
+      "path": "../backend",
+      "description": "Контракты Go Hub: openapi.yaml и sources.manifest.json"
+    }
+  },
+  "mcp": {
+    "servers": {
+      "browse": {
+        "type": "local",
+        "command": ["C:\\Users\\thods\\.local\\bin\\browse.exe", "mcp"],
+        "cwd": "C:\\Users\\thods",
+        "pool": true,
+        "environment": {
+          "OPENCODE_BROWSER_RUNTIME": "auto-update"
+        }
+      },
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp"
+      }
+    }
+  },
+  "experimental": {
+    "todo": true,
+    "subagent_depth": 2
+  },
+  "watcher": {
+    "ignore": [
+      "node_modules/**",
+      "tools/oc-guard/target/**",
+      "apps/client/build/**",
+      "apps/client/.dart_tool/**",
+      "apps/client/android/.gradle/**",
+      "apps/client/windows/flutter/ephemeral/**",
+      "backend/bin/**",
+      "dist/**",
+      "coverage/**"
+    ]
+  }
+}

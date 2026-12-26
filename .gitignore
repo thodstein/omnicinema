@@ -1,0 +1,56 @@
+# Секреты и локальные настройки
+.env
+.env.*
+!.env.example
+*.local
+
+# Node / tooling
+node_modules/
+npm-debug.log*
+.npm/
+
+# Rust guard CLI
+tools/oc-guard/target/
+
+# Go
+backend/bin/
+backend/dist/
+*.test
+*.out
+coverage.out
+
+# Flutter / Dart (apps/client появится на M0)
+apps/client/.dart_tool/
+apps/client/.packages
+apps/client/.flutter-plugins
+apps/client/.flutter-plugins-dependencies
+apps/client/build/
+apps/client/coverage/
+apps/client/android/.gradle/
+apps/client/android/local.properties
+apps/client/android/key.properties
+apps/client/android/app/*.jks
+apps/client/android/app/*.keystore
+apps/client/ios/Pods/
+apps/client/ios/.symlinks/
+apps/client/macos/Pods/
+apps/client/linux/flutter/ephemeral/
+apps/client/macos/Flutter/ephemeral/
+apps/client/windows/flutter/ephemeral/
+apps/client/.idea/
+*.iml
+
+# OS / редакторы
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/settings.json
+*.swp
+*.tmp
+
+# Временные файлы агентов/сборок
+tmp/
+.tmp/
+*.log

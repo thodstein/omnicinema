@@ -1,0 +1,16 @@
+# JSONC-конфиг OpenCode (комментарии и висячие запятые) проверяется guard'ом `skills`.
+.opencode/opencode.jsonc
+
+# Сборки и зависимости
+node_modules/
+tools/oc-guard/target/
+apps/client/build/
+apps/client/.dart_tool/
+backend/bin/
+dist/
+coverage/
+
+# Генераторы/локи
+package-lock.json
+pubspec.lock
+Cargo.lock

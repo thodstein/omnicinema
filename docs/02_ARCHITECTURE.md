@@ -1,0 +1,223 @@
+# OmniCinema — Архитектура
+
+> Источник: `02_ТЗ_Архитектура_Источники_и_План_OmniCinema.docx` (§2, §3), `docker-compose.yml`,
+> `backend/api/openapi.yaml`, `backend/config/sources.manifest.json`, `01_AGENTS_Правила_и_Стартовый_Промпт.docx`.
+
+## 1. Обзор и топология
+
+OmniCinema — слабосвязанная (decoupled) система из четырёх слоёв: каталог/метаданные, мульти-источники (Go Hub),
+торрент-стриминг (TorrServer) и offline-first клиентская БД с синхронизацией. Сервисный слой разворачивается через
+Docker Compose (домашний ПК, мини-ПК, NAS или VPS). Python-сервисов нет.
+
+```text
+┌──────────────────────────── Клиенты (Flutter, единая кодовая база) ────────────────────────────┐
+│  Mobile (Android без GMS / iOS / PWA)   Desktop (Windows/macOS/Linux)   TV (Android TV / PWA)  │
+│  Drift (SQLite, offline-first)  ◄── WebSocket/SSE (LWW) ──►  PocketBase (профили, таймкоды)     │
+└───────────────┬───────────────────────────────────────────────────────────────▲────────────────┘
+                │ REST /api/v1 (Bearer HUB_API_TOKEN; Vault: X-Vault-Token)     │ прямой видеопоток
+                ▼                                                               │ (без прокси)
+┌──────────────────────────────── Go Hub (backend/, :8080) ─────────────────────┴────────────────┐
+│  Каталог и метаданные: TMDB, Kinopoisk Unofficial, Trakt, Shikimori, AI RSS/JSON (кэш SQLite)   │
+│  Мульти-источники: errgroup 4.5s, скоринг, HealthChecker + Circuit Breaker, Split-tunnel HTTP   │
+│  Vault-контур: /api/v1/vault/* только с X-Vault-Token, изолированные источники                  │
+└───┬───────────────────────┬──────────────────────────┬───────────────────────┬─────────────────┘
+    │ Prowlarr API          │ JacRed API               │ TorrServer API        │ HTTP/HLS-балансеры (через прокси)
+    ▼                       ▼                          ▼                       ▼
+┌────────────┐        ┌────────────┐            ┌──────────────┐        Kodik, Rezka, Collaps, Alloha
+│ Prowlarr   │        │  JacRed    │            │  TorrServer  │        (метаданные/парсинг через PARSER_PROXY_URL;
+│ :9696      │◄──────►│  :9117     │            │  :8090       │         поток — напрямую клиенту)
+│ (индексаторы)│      │ (RU/CIS)   │            │ RAM-стриминг │
+└─────┬──────┘        └────────────┘            └──────────────┘
+      │ FlareSolverr (обход Cloudflare для защищённых трекеров)
+      ▼
+┌────────────┐
+│FlareSolverr│  (внутренняя сеть omnicinema_net, порт наружу не публикуется)
+└────────────┘
+```
+
+### 1.1 Сервисы Docker Compose (`docker-compose.yml`)
+
+| Сервис           | Образ / сборка                             | Порты (host:container) | Назначение                                                        | Ключевые env / volumes                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------- | ------------------------------------------ | ---------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `omnicinema-hub` | build `./backend` (`Dockerfile`)           | 8080:8080              | Go Aggregator & API Gateway                                       | `HUB_PORT`, `HUB_API_TOKEN`, `TORRSERVER_URL=http://torrserver:8090`, `PROWLARR_URL`, `PROWLARR_API_KEY`, `JACRED_URL=http://jacred:9117`, `POCKETBASE_URL=http://pocketbase:8090`, `TMDB_API_KEY`, `KP_API_KEY`, `TRAKT_CLIENT_ID`, `PARSER_PROXY_URL`, `MANIFEST_PATH=/app/config/sources.manifest.json`, `MANIFEST_REMOTE_URL`, `CACHE_DB_PATH=/app/data/cache.db`; volumes `./backend/config:/app/config:ro`, `hub_cache:/app/data` |
+| `torrserver`     | `ghcr.io/yourok/torrserver:latest`         | 8090:8090              | TorrServer (MatriX): последовательный торрент→HTTP стриминг в RAM | `TS_PORT=8090`, `TS_DONTKILL=1`, `TS_HTTPAUTH=0`, `TS_CONF_PATH=/opt/ts/config`, `TS_TORR_DIR=/opt/ts/torrents`; volume `torrserver_config`                                                                                                                                                                                                                                                                                             |
+| `prowlarr`       | `lscr.io/linuxserver/prowlarr:latest`      | 9696:9696              | Менеджер индексаторов (торренты, в т.ч. 18+)                      | `PUID=1000`, `PGID=1000`, `TZ=UTC`; volume `prowlarr_config`                                                                                                                                                                                                                                                                                                                                                                            |
+| `flaresolverr`   | `ghcr.io/flaresolverr/flaresolverr:latest` | нет публикации         | Обход Cloudflare для защищённых трекеров                          | `LOG_LEVEL=info`, `TZ=UTC`                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `jacred`         | `ghcr.io/immisterio/jacred:latest`         | 9117:9117              | Быстрый RU/CIS поиск по предындексированному кэшу                 | volume `jacred_data:/app/Data`                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `pocketbase`     | `ghcr.io/muchobien/pocketbase:latest`      | 8095:8090              | Профили, прогресс просмотра, избранное, синхронизация             | volume `pocketbase_data:/pb_data`                                                                                                                                                                                                                                                                                                                                                                                                       |
+
+- Сеть: `omnicinema_net` (bridge). Тома: `torrserver_config`, `prowlarr_config`, `jacred_data`, `pocketbase_data`, `hub_cache`.
+- `omnicinema-hub` зависит от `torrserver`, `prowlarr`, `pocketbase`.
+- `FLARESOLVERR` не передаётся в Hub напрямую — обход Cloudflare настраивается на стороне Prowlarr (индексаторы).
+- Секреты задаются через `.env` (шаблон — `.env.example`, создать при M0); в репозиторий `.env` не коммитится.
+
+### 1.2 Раскладка монорепозитория
+
+Решение Q2 (см. `docs/01_PRD.md` §8): Go Hub живёт в `backend/`, потому что `docker-compose.yml` собирает `./backend` и
+монтирует `./backend/config`, а структура из docx 01 содержит `backend/config/` и `backend/api/`.
+
+```text
+D:\OmniCinema
+├─ AGENTS.md                     # операционные правила для AI-агентов
+├─ PROGRESS.md                   # статус этапов M0–M6 и журнал проверок
+├─ docker-compose.yml            # сервисный контур
+├─ docs/                         # 01_PRD … 06_START_PROMPT, AGENTS-MEMORY, 07_AGENT_TOOLING
+├─ backend/                      # Go Hub (модуль Go)
+│  ├─ api/openapi.yaml           # контракт REST API (источник истины)
+│  ├─ config/sources.manifest.json
+│  ├─ cmd/… internal/…           # появляются на M0–M1
+│  └─ Dockerfile
+├─ apps/
+│  └─ client/                    # Flutter-приложение (M0, M4–M6)
+├─ deploy/                       # вспомогательные deploy-артефакты (docker override, CI-манифесты)
+├─ scripts/                      # тонкие лаунчеры (oc-guard.mjs, keep-awake.ps1)
+├─ tools/oc-guard/               # нативный Rust CLI проверок репозитория
+└─ .opencode/                    # агенты, команды, плагины, навыки, конфиг OpenCode
+```
+
+## 2. Слой 1 — Каталог и метаданные
+
+- **Агрегация:** Hub опрашивает TMDB и Kinopoisk Unofficial, объединяя ID контента в кросс-референсную таблицу
+  (`IMDb ID`, `TMDB ID`, `KP ID`). Дополнительные провайдеры — Trakt.tv, Shikimori, MyDramaList-адаптер, TMDB Asia
+  (дорамы), `tmdb_kids` (детский white-list), курируемая ИИ-витрина. Порядок и включённость провайдеров задаются в
+  `metadata_providers` манифеста.
+- **Автоматические витрины:** динамические списки генерируются по расписанию (Cron): «Тренды недели», «Новые релизы в
+  4K HDR», «Онгоинги с новыми сериями» и др.
+- **Кэширование:** ответы витрин кэшируются in-memory/Redis с TTL **1 час** для каталога и **5 минут** для
+  динамических серий. Долговременный кэш/индексы/результаты healthcheck — в SQLite (`CACHE_DB_PATH=/app/data/cache.db`,
+  драйвер ModernC, без CGO).
+- **Контракт:** `/api/v1/catalog/home`, `/api/v1/catalog/search` (см. `backend/api/openapi.yaml`, схемы `MediaCard`).
+
+## 3. Слой 2 — Мульти-источники (Go Hub)
+
+- **Параллельный опрос:** `POST /api/v1/streams/resolve` запускает диспетчер с пулом горутин через
+  `golang.org/x/sync/errgroup` и жёстким лимитом таймаута **4.5 с** (`failover_policy.timeout_ms = 4500`).
+- **Матрица скоринга:**
+  `Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS / 100)`.
+  `Dub_Match ∈ {0,1}` (совпадение с `preferred_studio`), `Resolution_Weight` — см. `docs/03_SOURCES_AND_PARSERS.md`
+  (предложение: 4K_DV/4K_HDR 40, 4K 35, 1080p 25, 720p 15, SD 5, Auto 0).
+- **Healthcheck & Circuit Breaker:** фоновый воркер тестирует жизнеспособность парсеров и зеркал; при серии из
+  **3 ошибок подряд** домен уходит в статус деградации (cooldown **30 минут**). Результаты и латентность видны в
+  `GET /api/v1/health` и `GET /api/v1/sources/manifest`.
+- **Сетевой контур (Split-Tunnel):** HTTP-клиент с двумя транспортами: парсеры/метаданные/API заблокированных
+  источников — через `PARSER_PROXY_URL` (SOCKS5/WireGuard); прямые стримы — напрямую клиенту, без транзита через Hub
+  или прокси. Флаги манифеста: `use_proxy_for_parsers_only: true`, `direct_stream_bypass_proxy: true`.
+- **Резервный поток:** при деградации торрента или `seeders < 5` — fallback на HTTP/HLS-балансеры (Kodik, Rezka,
+  Collaps, Alloha).
+
+## 4. Слой 3 — Торрент-стриминг (TorrServer Engine)
+
+- **Принцип RAM-буферизации:** последовательный запрос смежных чанков (Piece Picker Policy) непосредственно в
+  кольцевой буфер оперативной памяти; исключить циклы перезаписи на SSD/eMMC.
+- **Профили адаптивного распределения памяти (`device_class` в `POST /api/v1/torrents/stream`):**
+
+| Профиль     | RAM-кэш   | Особенности                                                                                                                                                                                     |
+| ----------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **TV**      | 64–128 МБ | Агрессивный GC; сброс аллокаций сразу после `StopStream`; streaming в реальном времени, офлайн отключён.                                                                                        |
+| **Mobile**  | 96–128 МБ | Мониторинг скорости сети; при падении сотовой скорости — автоматическое предложение переключиться на HLS-балансер (1080p/720p); фоновый воркер скачивания в изолированное хранилище приложения. |
+| **Desktop** | 512 МБ    | Увеличенное окно упреждающего чтения (Read-ahead) для стабильного воспроизведения Remux-раздач с битрейтом до 120 Мбит/с.                                                                       |
+
+- **Жизненный цикл потока (проектный контракт, уточняется в M2):**
+  1. `POST /api/v1/streams/resolve` → ранжированный список `StreamOption` (торрент + HTTP/HLS).
+  2. `POST /api/v1/torrents/stream` (`magnet_uri`, `file_index`, `device_class`) → Hub регистрирует торрент в
+     TorrServer, выбирает файл, применяет RAM-профиль и возвращает прямой последовательный HTTP-URL, список файлов и
+     статистику кэша.
+  3. Клиент играет поток напрямую из TorrServer; Hub не проксирует видео.
+  4. `StopStream` / истечение сессии → сброс буфера и RAM-аллокаций.
+- **Автопереход и субтитры** относятся к клиентскому плееру (`docs/04_UI_UX_AND_PROFILES.md`).
+
+## 5. Слой 4 — Offline-First БД и синхронизация
+
+- **Клиент:** локальное реактивное хранилище SQLite (Drift ORM) — история, закладки, таймкоды, настройки — доступно
+  без сети.
+- **Синхронизация:** инкрементальный обмен дельтами с PocketBase через WebSocket/SSE-события; разрешение конфликтов —
+  **LWW (Last-Write-Wins)**.
+- **Изоляция:** данные Vault 18+ не попадают в общую БД и не синхронизируются; для Vault — отдельная БД и RAM-only
+  кэш. Детский профиль использует стандартную локальную БД, но с серверной и клиентской фильтрацией white-list.
+- **PocketBase** доступен из Hub как `http://pocketbase:8090`, с хоста — `http://localhost:8095`.
+
+## 6. API-контракт
+
+Источник истины — `backend/api/openapi.yaml` (OpenAPI 3.1.0). Сервер: `http://localhost:8080/api/v1`.
+Глобальная безопасность: `BearerAuth` (`Authorization: Bearer <HUB_API_TOKEN>`); Vault-маршруты дополнительно требуют
+`VaultToken` (`X-Vault-Token`).
+
+| Метод и путь (относительно `/api/v1`) | Назначение                                                              | Примечания                                                                                                                  |
+| ------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                         | Health-матрица: TorrServer, Prowlarr, JacRed, балансеры, IPTV-плейлисты | Без Vault-данных                                                                                                            |
+| `GET /catalog/home`                   | Адаптивные полки главного экрана                                        | `profile_type=standard\|kids` (обяз.), `category`                                                                           |
+| `GET /catalog/search`                 | Единый поиск и дедупликация                                             | `q` (обяз.), `category`, `profile_type`                                                                                     |
+| `POST /streams/resolve`               | Параллельный поиск потоков                                              | Тело: `media_id`, `title` (обяз.), `imdb_id`, `original_title`, `year`, `category`, `season`, `episode`, `preferred_studio` |
+| `POST /torrents/stream`               | Регистрация magnet в TorrServer с RAM-профилем                          | Тело: `magnet_uri`, `device_class` (`mobile\|desktop\|tv`), `file_index` (default 0)                                        |
+| `GET /iptv/channels`                  | Дедуплицированные каналы с зеркалами и текущим EPG                      | `group`                                                                                                                     |
+| `GET /vault/adult/catalog`            | Изолированный 18+ каталог                                               | Только с `X-Vault-Token`; `q`, `page`                                                                                       |
+| `GET /sources/manifest`               | Активный манифест и статус/латентность провайдеров                      | Без секретов                                                                                                                |
+
+Базовая схема `MediaCard`: `id`, `tmdb_id`, `kp_id`, `imdb_id`, `media_type`
+(`movie|series|dorama|ai_series|kids|adult|tv_channel`), `category`, `title`, `original_title`, `year`, `rating_tmdb`,
+`rating_kp`, `poster_url`, `backdrop_url`, `age_rating`, `ai_engine_tags`.
+`StreamOption`: `source_id`, `provider_name`, `source_type` (`torrent|hls|mp4|iptv|acestream`), `title`, `quality`
+(`4K_DV|4K_HDR|4K|1080p|720p|SD|Auto`), `size_bytes`, `seeders`, `voice_studio`, `has_ru_subs`, `magnet_uri`,
+`play_url`, `health_score`.
+
+> Любое расширение API (сезоны/эпизоды, профили, синхронизация, IPTV EPG, Vault unlock и т.д.) сначала фиксируется в
+> `openapi.yaml`, затем реализуется и покрывается тестами. Существующие пути и имена полей не переименовывать без
+> необходимости.
+
+## 7. Клиентская архитектура (Flutter)
+
+| Аспект                   | Требование ТЗ                                                                                                                             | Проектное решение                                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Определение форм-фактора | Адаптивные лейауты Mobile / Desktop / TV                                                                                                  | `LayoutDetector` → `DeviceType {mobile, desktop, tv}` по размеру экрана, типу ввода, наличию ТВ-признаков (leanback) |
+| Ввод                     | Тач-жесты; мышь/клавиатура (Ctrl+K, Пробел, F); D-Pad                                                                                     | Адаптеры ввода на уровне оболочки и плеера; фокус-граф для ТВ                                                        |
+| Плеер                    | Desktop/Mobile — `media_kit` (libmpv); Android TV — `ExoPlayer`/`media_kit` с AFR, аппаратным декодированием, Passthrough DTS/Dolby Atmos | Единый интерфейс плеера + платформенные бэкенды; детали — M5                                                         |
+| Локальная БД             | Drift (SQLite), offline-first                                                                                                             | Версионированные миграции Drift, генерация `build_runner`; таймкоды, история, закладки, настройки                    |
+| Синхронизация            | PocketBase через WebSocket/SSE, LWW                                                                                                       | `SyncService` с дельтами и разрешением конфликтов; Vault исключён                                                    |
+| Офлайн-загрузки          | Mobile — фоновая загрузка в изолированный sandbox; Desktop — выбор директории; TV — отключено                                             | `DownloadManager` с платформенными реализациями (M5)                                                                 |
+| Локализация              | Русский язык всех строк                                                                                                                   | Единый слой строк; запрет «сырых» строк вне словаря/локализации                                                      |
+
+Стек-решения, не зафиксированные ТЗ (state management, DI, структура модулей `apps/client/lib/`), принимаются на M4 и
+фиксируются в этом документе и в `docs/AGENTS-MEMORY.md`.
+
+## 8. Безопасность и приватность
+
+1. **Аутентификация:** все `/api/v1/*` (кроме, при необходимости, `/health` — решается на M0) требуют
+   `Authorization: Bearer <HUB_API_TOKEN>`; Vault-маршруты — дополнительно `X-Vault-Token` (не логируется).
+2. **Изоляция Vault:** отдельные источники (индексеры `pornolab`, `sukebei_nyaa` + tube-адаптеры), отдельная БД на
+   клиенте, RAM-only кэш изображений (запрет записи на диск, очистка при паузе/сворачивании), отсутствие в общей
+   истории и синхронизации.
+3. **Kids:** white-list рейтингов на сервере (по `profile_type=kids`) и на клиенте; выход из профиля по PIN/биометрии;
+   нельзя обойти через поиск, смену категории или API.
+4. **Split-tunnel:** прокси только для парсеров; прямые потоки — напрямую. Не допускать утечки видеочерез прокси и
+   прокси-трафика в обход правил.
+5. **Валидация входа:** Hub не принимает произвольные URL (magnet, `play_url`) от клиента без валидации схемы и
+   источника; защита от SSRF к внутренним сервисам (TorrServer/PocketBase) и path traversal.
+6. **Секреты:** только через env/`.env`; `.env*` в `.gitignore`; guard `secrets` и `no-python` в `tools/oc-guard`.
+7. **Логи:** не логировать токены, `X-Vault-Token`, magnet-ссылки Vault, содержимое Vault-запросов.
+
+## 9. Качество, тестируемость и наблюдаемость
+
+- Go Hub: пакеты с чистыми интерфейсами (провайдеры, парсеры, скоринг, healthcheck), unit-тесты на каждый адаптер и
+  обработчик, `go test ./...`, `go vet ./...`, `gofmt`.
+- Flutter: `flutter analyze --no-pub` (0 issues), `flutter test --no-pub`, `dart format`.
+- Контрактные проверки: `node scripts/oc-guard.mjs all` (структура, манифест, openapi, запрет Python, заглушки,
+  секреты, навыки).
+- Наблюдаемость: структурированные логи Zap; health-матрица и метрики провайдеров; телеметрия наружу не отправляется.
+
+## 10. Диаграмма последовательности: resolve → play → failover
+
+```text
+Клиент                Hub (/api/v1)                    Prowlarr/JacRed   TorrServer   HTTP-балансеры
+  │ POST /streams/resolve │                                │               │               │
+  │──────────────────────►│ errgroup (timeout 4.5s)        │               │               │
+  │                       │───────────────────────────────►│ поиск раздач  │               │
+  │                       │───────────────────────────────────────────────────────────────►│ поиск озвучек/HLS (через прокси)
+  │                       │ парсинг релиз-неймов, скоринг, отсечение деградировавших (circuit breaker)
+  │◄──────────────────────│ StreamOption[] (torrent + hls/mp4, health_score)               │
+  │ POST /torrents/stream │                                │               │               │
+  │──────────────────────►│───────────────────────────────────────────────►│ add + профиль RAM (tv/mobile/desktop)
+  │◄──────────────────────│ прямой URL потока + файлы + статистика кэша    │               │
+  │═══════════════════════│═══════════════ прямой видеопоток (без прокси) ═══════════════►│
+  │  (деградация/сиды<5)  │                                                │               │
+  │ переключение на StreamOption.source_type ∈ {hls, mp4} из уже полученного списка или повторный resolve
+```
