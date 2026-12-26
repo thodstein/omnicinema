@@ -21,16 +21,36 @@ const (
 	backdropBase     = "https://image.tmdb.org/t/p/w1280"
 )
 
-// Client is a TMDB API client.
+// Client is a TMDB API client. The asia mode serves the doramas segment
+// (provider id `tmdb_asia`, countries KR/JP/CN/TW/TH) using the same API key.
 type Client struct {
-	baseURL  string
-	apiKey   string
-	language string
-	http     *http.Client
+	baseURL   string
+	apiKey    string
+	language  string
+	http      *http.Client
+	id        string
+	category  string
+	countries []string
 }
 
 // New creates a TMDB client. baseURL, language and http.Client are optional.
 func New(baseURL, apiKey, language string, httpClient *http.Client) *Client {
+	client := newClient(baseURL, apiKey, language, httpClient)
+	client.id = "tmdb"
+	client.category = "movies"
+	return client
+}
+
+// NewAsia creates the TMDB Asia (doramas) client.
+func NewAsia(baseURL, apiKey, language string, countries []string, httpClient *http.Client) *Client {
+	client := newClient(baseURL, apiKey, language, httpClient)
+	client.id = "tmdb_asia"
+	client.category = "doramas"
+	client.countries = append([]string(nil), countries...)
+	return client
+}
+
+func newClient(baseURL, apiKey, language string, httpClient *http.Client) *Client {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = defaultBaseURL
 	}
@@ -49,24 +69,30 @@ func New(baseURL, apiKey, language string, httpClient *http.Client) *Client {
 }
 
 // ID implements catalog.Provider.
-func (c *Client) ID() string { return "tmdb" }
+func (c *Client) ID() string { return c.id }
 
 // Categories implements catalog.Provider.
-func (c *Client) Categories() []string { return []string{"movies", "series"} }
+func (c *Client) Categories() []string {
+	if c.id == "tmdb_asia" {
+		return []string{"doramas"}
+	}
+	return []string{"movies", "series"}
+}
 
 type tmdbItem struct {
-	ID            int     `json:"id"`
-	MediaType     string  `json:"media_type"`
-	Title         string  `json:"title"`
-	Name          string  `json:"name"`
-	OriginalTitle string  `json:"original_title"`
-	OriginalName  string  `json:"original_name"`
-	ReleaseDate   string  `json:"release_date"`
-	FirstAirDate  string  `json:"first_air_date"`
-	VoteAverage   float64 `json:"vote_average"`
-	PosterPath    string  `json:"poster_path"`
-	BackdropPath  string  `json:"backdrop_path"`
-	Adult         bool    `json:"adult"`
+	ID            int      `json:"id"`
+	MediaType     string   `json:"media_type"`
+	Title         string   `json:"title"`
+	Name          string   `json:"name"`
+	OriginalTitle string   `json:"original_title"`
+	OriginalName  string   `json:"original_name"`
+	ReleaseDate   string   `json:"release_date"`
+	FirstAirDate  string   `json:"first_air_date"`
+	VoteAverage   float64  `json:"vote_average"`
+	PosterPath    string   `json:"poster_path"`
+	BackdropPath  string   `json:"backdrop_path"`
+	Adult         bool     `json:"adult"`
+	OriginCountry []string `json:"origin_country"`
 }
 
 type tmdbResponse struct {
@@ -111,11 +137,30 @@ func (c *Client) fetch(ctx context.Context, endpoint string, params url.Values, 
 	return items, nil
 }
 
-// Search implements catalog.Provider via /search/multi.
+// Search implements catalog.Provider via /search/multi (general) or
+// /search/tv restricted to the configured Asian countries (doramas).
 func (c *Client) Search(ctx context.Context, query string, limit int) ([]catalog.MediaCard, error) {
 	params := url.Values{}
 	params.Set("query", query)
 	params.Set("page", "1")
+	if c.id == "tmdb_asia" {
+		items, err := c.fetch(ctx, "/search/tv", params, "tv")
+		if err != nil {
+			return nil, err
+		}
+		allowed := c.countrySet()
+		cards := make([]catalog.MediaCard, 0, len(items))
+		for _, item := range items {
+			if item.Adult || !matchesCountry(item.OriginCountry, allowed) {
+				continue
+			}
+			cards = append(cards, toDoramaCard(item))
+			if limit > 0 && len(cards) >= limit {
+				break
+			}
+		}
+		return cards, nil
+	}
 	items, err := c.fetch(ctx, "/search/multi", params, "")
 	if err != nil {
 		return nil, err
@@ -131,6 +176,26 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]catalog
 		}
 	}
 	return cards, nil
+}
+
+func (c *Client) countrySet() map[string]bool {
+	set := make(map[string]bool, len(c.countries))
+	for _, country := range c.countries {
+		set[strings.ToUpper(country)] = true
+	}
+	return set
+}
+
+func matchesCountry(origin []string, allowed map[string]bool) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, country := range origin {
+		if allowed[strings.ToUpper(country)] {
+			return true
+		}
+	}
+	return false
 }
 
 // Home implements catalog.HomeProvider with the shelves required by the TZ.
@@ -159,6 +224,29 @@ func (c *Client) Home(ctx context.Context, category string) ([]catalog.Shelf, er
 		if err := add(id, title, endpoint, defaultType); err != nil {
 			errs = append(errs, err.Error())
 		}
+	}
+	if c.id == "tmdb_asia" {
+		if category != "" && category != "doramas" {
+			return nil, nil
+		}
+		params := url.Values{}
+		params.Set("with_origin_country", strings.Join(c.countries, ","))
+		params.Set("sort_by", "popularity.desc")
+		items, err := c.fetch(ctx, "/discover/tv", params, "tv")
+		if err != nil {
+			return nil, err
+		}
+		cards := make([]catalog.MediaCard, 0, len(items))
+		for _, item := range items {
+			if item.Adult {
+				continue
+			}
+			cards = append(cards, toDoramaCard(item))
+		}
+		if len(cards) == 0 {
+			return nil, nil
+		}
+		return []catalog.Shelf{{ID: "doramas", Title: "Дорамы", Items: cards}}, nil
 	}
 	switch category {
 	case "movies":
@@ -200,6 +288,22 @@ func toCard(item tmdbItem) catalog.MediaCard {
 		card.Year = parseYear(item.ReleaseDate)
 	}
 	return card
+}
+
+func toDoramaCard(item tmdbItem) catalog.MediaCard {
+	id := item.ID
+	return catalog.MediaCard{
+		ID:            fmt.Sprintf("tmdb:%d", item.ID),
+		TMDBID:        &id,
+		MediaType:     "dorama",
+		Category:      "doramas",
+		Title:         firstNonEmpty(item.Name, item.Title),
+		OriginalTitle: firstNonEmpty(item.OriginalName, item.OriginalTitle),
+		Year:          parseYear(item.FirstAirDate),
+		RatingTMDB:    item.VoteAverage,
+		PosterURL:     imageURL(defaultImageBase, item.PosterPath),
+		BackdropURL:   imageURL(backdropBase, item.BackdropPath),
+	}
 }
 
 func imageURL(base, path string) string {

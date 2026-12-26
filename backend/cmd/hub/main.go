@@ -21,7 +21,9 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/health"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/providers/kinopoisk"
+	"github.com/thodstein/omnicinema/backend/internal/providers/shikimori"
 	"github.com/thodstein/omnicinema/backend/internal/providers/tmdb"
+	"github.com/thodstein/omnicinema/backend/internal/providers/trakt"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
 )
 
@@ -125,6 +127,7 @@ func run() error {
 		Logger:    logger,
 	})
 	logger.Info("catalog providers registered", zap.Int("count", len(providers)))
+	go warmShelves(rootCtx, catalogService, logger)
 
 	router := api.NewRouter(api.Deps{
 		Token:    cfg.HubAPIToken,
@@ -166,27 +169,54 @@ func run() error {
 	return server.Shutdown(shutdownCtx)
 }
 
+// buildProviders registers metadata providers that are enabled in the manifest
+// and have the required credentials. External requests use the proxied client
+// (split-tunnel: metadata/parsing goes through PARSER_PROXY_URL when set).
 func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.SplitTunnel, logger *zap.Logger) []catalog.Provider {
 	var providers []catalog.Provider
+	enabled := func(id string) bool {
+		p, ok := m.MetadataProviderByID(id)
+		return ok && p.Enabled
+	}
 
+	// TMDB (movies & series) and TMDB Asia (doramas share the same base URL/key).
+	tmdbBase, tmdbLanguage := "", ""
+	if p, ok := m.MetadataProviderByID("tmdb"); ok {
+		tmdbBase, tmdbLanguage = p.BaseURL, p.Language
+	}
 	if cfg.TMDBAPIKey != "" {
-		baseURL, language := "", ""
-		if p, ok := m.MetadataProviderByID("tmdb"); ok {
-			baseURL, language = p.BaseURL, p.Language
+		if enabled("tmdb") {
+			providers = append(providers, tmdb.New(tmdbBase, cfg.TMDBAPIKey, tmdbLanguage, split.Proxied()))
 		}
-		providers = append(providers, tmdb.New(baseURL, cfg.TMDBAPIKey, language, split.Proxied()))
+		if asia, ok := m.MetadataProviderByID("tmdb_asia"); ok && asia.Enabled {
+			countries := asia.OriginCountries
+			if len(countries) == 0 {
+				countries = []string{"KR", "JP", "CN", "TW", "TH"}
+			}
+			providers = append(providers, tmdb.NewAsia(tmdbBase, cfg.TMDBAPIKey, tmdbLanguage, countries, split.Proxied()))
+		}
 	} else {
-		logger.Warn("TMDB_API_KEY не задан — провайдер tmdb отключён")
+		logger.Warn("TMDB_API_KEY не задан — провайдеры tmdb и tmdb_asia отключены")
 	}
 
 	if cfg.KPAPIKey != "" {
-		baseURL := ""
-		if p, ok := m.MetadataProviderByID("kinopoisk_unofficial"); ok {
-			baseURL = p.BaseURL
+		if p, ok := m.MetadataProviderByID("kinopoisk_unofficial"); ok && p.Enabled {
+			providers = append(providers, kinopoisk.New(p.BaseURL, cfg.KPAPIKey, split.Proxied()))
 		}
-		providers = append(providers, kinopoisk.New(baseURL, cfg.KPAPIKey, split.Proxied()))
 	} else {
 		logger.Warn("KP_API_KEY не задан — провайдер kinopoisk_unofficial отключён")
+	}
+
+	if cfg.TraktClientID != "" {
+		if p, ok := m.MetadataProviderByID("trakt"); ok && p.Enabled {
+			providers = append(providers, trakt.New(p.BaseURL, cfg.TraktClientID, split.Proxied()))
+		}
+	} else {
+		logger.Warn("TRAKT_CLIENT_ID не задан — провайдер trakt отключён")
+	}
+
+	if p, ok := m.MetadataProviderByID("shikimori"); ok && p.Enabled {
+		providers = append(providers, shikimori.New(p.BaseURL, "ru-RU", split.Proxied()))
 	}
 
 	aiProvider := ai.NewProvider(m.AISeriesSources.Feeds, func(rawURL string) *http.Client {
@@ -200,6 +230,34 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 		providers = append(providers, aiProvider)
 	}
 	return providers
+}
+
+// warmShelves periodically pre-builds home shelves for both profiles so the
+// first client request is served from the catalog cache (TZ: shelves by Cron).
+func warmShelves(ctx context.Context, service *catalog.Service, logger *zap.Logger) {
+	warm := func() {
+		for _, profile := range []string{catalog.ProfileStandard, catalog.ProfileKids} {
+			warmCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			shelves, err := service.Home(warmCtx, profile, "")
+			cancel()
+			if err != nil {
+				logger.Warn("shelf warm-up failed", zap.String("profile", profile), zap.Error(err))
+				continue
+			}
+			logger.Info("shelf warm-up done", zap.String("profile", profile), zap.Int("shelves", len(shelves)))
+		}
+	}
+	warm()
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			warm()
+		}
+	}
 }
 
 func defaultString(value, fallback string) string {

@@ -5,55 +5,75 @@
 //     --tag auto-latest --repo thodstein/omnicinema [--notes "..."] [--released-at ISO]
 // Mirrors are derived from --mirrors (comma separated templates with {url}) or the
 // UPDATE_MIRROR_TEMPLATES env variable, falling back to the built-in public proxy list.
-import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
 
 const DEFAULT_MIRROR_TEMPLATES = [
-  'https://gh-proxy.com/{url}',
-  'https://ghfast.top/{url}',
-  'https://ghproxy.net/{url}',
+  "https://gh-proxy.com/{url}",
+  "https://ghproxy.net/{url}",
+  "https://ghfast.top/{url}",
 ];
 
 // Asset key in omnicinema_update.json -> file name inside --dist.
 const ASSET_FILES = [
-  ['android', 'OmniCinema-android-universal.apk'],
-  ['android_arm64', 'OmniCinema-android-arm64-v8a.apk'],
-  ['android_armv7', 'OmniCinema-android-armeabi-v7a.apk'],
-  ['android_tv', 'OmniCinema-android-tv.apk'],
-  ['windows', 'OmniCinema-windows-x64.zip'],
-  ['linux', 'OmniCinema-linux-x64.tar.gz'],
-  ['web', 'OmniCinema-web-pwa.zip'],
+  ["android", "OmniCinema-android-universal.apk"],
+  ["android_arm64", "OmniCinema-android-arm64-v8a.apk"],
+  ["android_armv7", "OmniCinema-android-armeabi-v7a.apk"],
+  ["android_tv", "OmniCinema-android-tv.apk"],
+  ["windows", "OmniCinema-windows-x64.zip"],
+  ["linux", "OmniCinema-linux-x64.tar.gz"],
+  ["web", "OmniCinema-web-pwa.zip"],
 ];
 
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (!arg.startsWith('--')) continue;
+    if (!arg.startsWith("--")) continue;
     const key = arg.slice(2);
-    const value = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : 'true';
+    const value =
+      argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : "true";
     out[key] = value;
   }
   return out;
 }
 
 const args = parseArgs(process.argv.slice(2));
-const dist = resolve(args.dist ?? 'dist');
-const version = (args.version ?? '').trim();
-const build = Number.parseInt(args.build ?? '0', 10);
-const tag = (args.tag ?? 'auto-latest').trim();
-const repo = (args.repo ?? process.env.GITHUB_REPOSITORY ?? 'thodstein/omnicinema').trim();
+const dist = resolve(args.dist ?? "dist");
+const version = (args.version ?? "").trim();
+const build = Number.parseInt(args.build ?? "0", 10);
+const tag = (args.tag ?? "auto-latest").trim();
+const repo = (
+  args.repo ??
+  process.env.GITHUB_REPOSITORY ??
+  "thodstein/omnicinema"
+).trim();
 const notes = (args.notes ?? `OmniCinema ${version} (сборка ${build})`).trim();
-const releasedAt = (args['released-at'] ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')).trim();
-const mirrorTemplates = (args.mirrors ?? process.env.UPDATE_MIRROR_TEMPLATES ?? '')
+const releasedAt = (
+  args["released-at"] ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+).trim();
+const mirrorTemplates = (
+  args.mirrors ??
+  process.env.UPDATE_MIRROR_TEMPLATES ??
+  ""
+)
   .split(/[\n,]/)
   .map((item) => item.trim())
   .filter(Boolean);
-const templates = mirrorTemplates.length > 0 ? mirrorTemplates : DEFAULT_MIRROR_TEMPLATES;
+const templates =
+  mirrorTemplates.length > 0 ? mirrorTemplates : DEFAULT_MIRROR_TEMPLATES;
 
 if (!version || !Number.isFinite(build) || build <= 0) {
-  console.error('generate_update_manifest: нужны --version X.Y.Z и --build N (> 0)');
+  console.error(
+    "generate_update_manifest: нужны --version X.Y.Z и --build N (> 0)",
+  );
   process.exit(2);
 }
 if (!existsSync(dist) || !statSync(dist).isDirectory()) {
@@ -61,7 +81,7 @@ if (!existsSync(dist) || !statSync(dist).isDirectory()) {
   process.exit(2);
 }
 
-const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
+const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex");
 
 const assets = {};
 const checksumLines = [];
@@ -75,13 +95,17 @@ for (const [key, fileName] of ASSET_FILES) {
     size: data.length,
     sha256: sha256(data),
     url: primaryUrl,
-    mirrors: templates.map((template) => template.replaceAll('{url}', primaryUrl)),
+    mirrors: templates.map((template) =>
+      template.replaceAll("{url}", primaryUrl),
+    ),
   };
   checksumLines.push(`${sha256(data)}  ${fileName}`);
 }
 
 if (Object.keys(assets).length === 0) {
-  console.error(`generate_update_manifest: в ${dist} нет ни одного известного артефакта (${ASSET_FILES.map(([, f]) => f).join(', ')})`);
+  console.error(
+    `generate_update_manifest: в ${dist} нет ни одного известного артефакта (${ASSET_FILES.map(([, f]) => f).join(", ")})`,
+  );
   process.exit(1);
 }
 
@@ -95,17 +119,24 @@ const manifest = {
   assets,
 };
 
-const manifestPath = join(dist, 'omnicinema_update.json');
-writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+const manifestPath = join(dist, "omnicinema_update.json");
+writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 // Checksums for every artifact plus already-generated files in dist (excluding the manifest itself).
 for (const name of readdirSync(dist).sort()) {
-  if (name === 'omnicinema_update.json' || name === 'SHA256SUMS.txt') continue;
+  if (name === "omnicinema_update.json" || name === "SHA256SUMS.txt") continue;
   if (checksumLines.some((line) => line.endsWith(`  ${name}`))) continue;
   const full = join(dist, name);
-  if (statSync(full).isFile()) checksumLines.push(`${sha256(readFileSync(full))}  ${name}`);
+  if (statSync(full).isFile())
+    checksumLines.push(`${sha256(readFileSync(full))}  ${name}`);
 }
-writeFileSync(join(dist, 'SHA256SUMS.txt'), `${checksumLines.join('\n')}\n`, 'utf8');
+writeFileSync(
+  join(dist, "SHA256SUMS.txt"),
+  `${checksumLines.join("\n")}\n`,
+  "utf8",
+);
 
 console.log(`manifest: ${manifestPath}`);
-console.log(`assets: ${Object.keys(assets).join(', ')}`);
-console.log(`version ${version}, build ${build}, tag ${tag}, mirrors per asset: ${templates.length}`);
+console.log(`assets: ${Object.keys(assets).join(", ")}`);
+console.log(
+  `version ${version}, build ${build}, tag ${tag}, mirrors per asset: ${templates.length}`,
+);

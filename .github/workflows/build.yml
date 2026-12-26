@@ -54,6 +54,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Set up Node.js (TypeScript type stripping for plugin syntax check)
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Repository guards (Rust CLI)

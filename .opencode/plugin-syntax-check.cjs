@@ -34,9 +34,16 @@ if (files.length === 0) {
   process.exit(2);
 }
 
+// Node >= 23.6 strips TypeScript types by default; Node 22.6+ needs the explicit flag.
+const nodeMajor = Number.parseInt(process.versions.node.split(".")[0], 10);
+const syntaxArgs = (file) =>
+  nodeMajor >= 23
+    ? ["--check", file]
+    : ["--experimental-strip-types", "--check", file];
+
 let failed = false;
 for (const file of files) {
-  const result = spawnSync(process.execPath, ["--check", file], {
+  const result = spawnSync(process.execPath, syntaxArgs(file), {
     encoding: "utf8",
   });
   if (result.status === 0) {

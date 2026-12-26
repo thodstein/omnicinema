@@ -53,8 +53,8 @@ class AppConfig {
     if (override.isNotEmpty) return override;
     return const [
       'https://gh-proxy.com/{url}',
-      'https://ghfast.top/{url}',
       'https://ghproxy.net/{url}',
+      'https://ghfast.top/{url}',
     ];
   }
 

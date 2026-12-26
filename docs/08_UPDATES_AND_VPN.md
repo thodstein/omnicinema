@@ -12,7 +12,7 @@
   установок.
 - **Работает без VPN.** Манифест обновлений и файлы сборок доступны через цепочку источников: CDN-зеркало (jsDelivr) →
   raw GitHub (`updates`-ветка) → GitHub Releases; для файлов — основной URL GitHub Releases и список зеркал
-  (`gh-proxy.com`, `ghfast.top`, `ghproxy.net` по умолчанию; переопределяется переменной репозитория
+  (`gh-proxy.com`, `ghproxy.net`, `ghfast.top` по умолчанию; переопределяется переменной репозитория
   `UPDATE_MIRROR_TEMPLATES` и `--dart-define=OMNI_UPDATE_MIRROR_TEMPLATES`).
 - **Целостность.** Для каждого файла в манифесте указаны `size` и `sha256`; приложение проверяет оба параметра и при
   ошибке пробует следующее зеркало.

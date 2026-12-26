@@ -26,17 +26,32 @@ description: "Релиз и CI/CD OmniCinema: версионирование, а
   `vX.Y.Z`. Для Go Hub — тег/версия образа (`omnicinema-hub:X.Y.Z`).
 - До релиза: `PROGRESS.md` отражает закрытые пункты M0–M6, критерии DoD выполнены.
 
-## CI (GitHub Actions)
+## CI (GitHub Actions) — реализовано в `.github/workflows/build.yml`
 
-- CI workflow (создать при появлении remote/на M0):
-  - **hub**: `go vet ./...`, `go test ./...`, `gofmt -l .`, `node scripts/oc-guard.mjs all`;
-  - **client**: `flutter pub get`, `dart run build_runner build --delete-conflicting-outputs` (если Drift),
-    `flutter analyze --no-pub`, `flutter test --no-pub`;
-  - **docker**: сборка `backend/Dockerfile` (на раннере с Docker);
-  - **guards**: `node scripts/oc-guard.mjs all`, prettier/syntax-проверки обвязки.
-- Release workflow по тегу `v*` / `workflow_dispatch`: собирает артефакты таблицы выше, публикует GitHub Release,
-  прикладывает контрольные суммы/размеры.
-- Секреты CI (подпись Android, ключи) — только в GitHub Secrets; не логировать и не печатать в артефактах.
+- Триггеры: `push` в `main`, `push` тега `v*`, `pull_request` (только проверки), **`workflow_dispatch`** — кнопка
+  **Run workflow** (input `publish`, по умолчанию `true`).
+- Job'ы:
+  - `meta` — версия из `apps/client/pubspec.yaml` + монотонный build = pubspec build + `GITHUB_RUN_NUMBER` − 1;
+  - `guards` — `node scripts/oc-guard.mjs all`, синтаксис плагинов (нужен Node 24 — `actions/setup-node@v7`),
+    `prettier --check`;
+  - `hub` — `gofmt -l .`, `go vet ./...`, `go test ./...`, `docker build -t omnicinema-hub:ci backend`;
+  - `client-test` — `dart format --set-exit-if-changed`, `flutter analyze --no-pub`, `flutter test --no-pub`;
+  - `android` — подпись из секретов (`ANDROID_KEYSTORE_BASE64` → `android/app/upload-keystore.jks` +
+    `android/key.properties`), сборка split APK (`arm64-v8a`, `armeabi-v7a`), universal APK, Android TV APK
+    (`--dart-define=OMNI_VARIANT=tv`);
+  - `windows` — `flutter build windows --release` → `OmniCinema-windows-x64.zip`;
+  - `web` — `flutter build web --release --no-web-resources-cdn` → `OmniCinema-web-pwa.zip`;
+  - `publish` — `scripts/generate_update_manifest.mjs` → `omnicinema_update.json` + `SHA256SUMS.txt`; GitHub Release
+    (`auto-latest` prerelease для main/кнопки или `vX.Y.Z` для тега, `--latest`), манифест в ветку `updates`
+    (raw.githubusercontent + jsDelivr) и purge jsDelivr.
+- Секреты CI: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+  (заданы в репозитории; локальный бэкап — `C:\Users\thods\.config\omnicinema\`, вне git). Без стабильного ключа
+  обновления Android APK поверх установленного приложения не подпишутся. `UPDATE_MIRROR_TEMPLATES` (variable) —
+  переопределение списка зеркал (`{url}`).
+- Подробности формата манифеста, зеркал и клиентского апдейтера — `docs/08_UPDATES_AND_VPN.md`.
+- Проверка релиза: `gh release view auto-latest --json assets,body` (или `vX.Y.Z`), `gh run watch <id> --exit-status`,
+  манифест: `curl https://cdn.jsdelivr.net/gh/thodstein/omnicinema@updates/omnicinema_update.json` и
+  `https://raw.githubusercontent.com/thodstein/omnicinema/updates/omnicinema_update.json`.
 
 ## Локальные ограничения этой машины
 

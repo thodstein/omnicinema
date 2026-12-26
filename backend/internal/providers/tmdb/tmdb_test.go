@@ -116,3 +116,61 @@ func TestImageURLAndYearHelpers(t *testing.T) {
 		t.Fatal("parseYear mismatch")
 	}
 }
+
+func TestAsiaClientServesDoramas(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("api_key") != "test-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/search/tv":
+			_, _ = w.Write([]byte(`{"results":[
+				{"id":1,"name":"Корейская дорама","original_name":"Korean Drama","first_air_date":"2024-03-01","origin_country":["KR"],"vote_average":8.2,"poster_path":"/kr.jpg"},
+				{"id":2,"name":"Американский сериал","original_name":"US Show","first_air_date":"2023-01-01","origin_country":["US"]},
+				{"id":3,"name":"Японская дорама","original_name":"JP Drama","first_air_date":"2022-05-05","origin_country":["JP"]}
+			]}`))
+		case "/discover/tv":
+			if got := r.URL.Query().Get("with_origin_country"); got != "KR,JP,CN,TW,TH" {
+				t.Errorf("with_origin_country = %q", got)
+			}
+			if r.URL.Query().Get("sort_by") != "popularity.desc" {
+				t.Errorf("sort_by = %q", r.URL.Query().Get("sort_by"))
+			}
+			_, _ = w.Write([]byte(`{"results":[{"id":5,"name":"Хит дорам","first_air_date":"2025-01-01","poster_path":"/hit.jpg"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewAsia(server.URL, "test-key", "ru-RU", []string{"KR", "JP", "CN", "TW", "TH"}, server.Client())
+	if client.ID() != "tmdb_asia" || len(client.Categories()) != 1 || client.Categories()[0] != "doramas" {
+		t.Fatal("asia provider metadata mismatch")
+	}
+	cards, err := client.Search(context.Background(), "дорама", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(cards) != 2 {
+		t.Fatalf("expected KR+JP doramas only, got %d: %+v", len(cards), cards)
+	}
+	if cards[0].MediaType != "dorama" || cards[0].Category != "doramas" || cards[0].Year != 2024 || cards[0].Title != "Корейская дорама" {
+		t.Fatalf("unexpected dorama card: %+v", cards[0])
+	}
+	if cards[0].PosterURL != "https://image.tmdb.org/t/p/w500/kr.jpg" {
+		t.Fatalf("poster = %q", cards[0].PosterURL)
+	}
+
+	shelves, err := client.Home(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Home: %v", err)
+	}
+	if len(shelves) != 1 || shelves[0].ID != "doramas" || shelves[0].Title != "Дорамы" || len(shelves[0].Items) != 1 {
+		t.Fatalf("unexpected dorama shelves: %+v", shelves)
+	}
+	other, err := client.Home(context.Background(), "movies")
+	if err != nil || len(other) != 0 {
+		t.Fatalf("movies category must be empty for asia client: %+v, %v", other, err)
+	}
+}
