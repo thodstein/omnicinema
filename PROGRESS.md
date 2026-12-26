@@ -109,6 +109,8 @@ tests, Docker image)` ✅ (включая `docker build backend`), `Android APK 
 ветке `updates` и в релизе уже лежал build 4. Клиент переведён на **параллельный опрос всех источников манифеста с
 выбором самого свежего** (плюс приоритет semver над build — split APK получают ABI-смещение `versionCode`, например
 1003 для build 3). Добавлен тест «stale CDN mirror»; локально 17/17 тестов, `flutter analyze --no-pub` — 0 issues.
+**Run 5** (push `7ec3d36`): все 8 job'ов `success`, `auto-latest` и ветка `updates` — build 5; raw-манифест и
+манифест-ассет релиза отдают build 5; все 6 платформ + `omnicinema_update.json` + `SHA256SUMS.txt` в релизе.
 
 ## Шаблон записи о закрытии этапа
 
