@@ -62,8 +62,9 @@ APK для ручной установки), `android_tv` (TV-вариант, `O
 - `AppConfig.manifestUrls` — порядок источников манифеста: jsDelivr → raw.githubusercontent → Releases (`auto-latest` →
   `latest`). Переопределяется `--dart-define=OMNI_UPDATE_MANIFEST_URLS=a,b`.
 - `UpdateService.checkForUpdates()` — последовательно опрашивает источники (таймаут 15 с на каждый), первый валидный
-  манифест побеждает; возвращает `updateAvailable` по сравнению версий: сначала числовой `build` (если известны оба),
-  иначе semver.
+  манифест побеждает; возвращает `updateAvailable` по сравнению версий: сначала semver (`version`), при равной версии —
+  числовой `build` (если известны оба). Semver приоритетнее, потому что split APK получают ABI-смещение `versionCode`
+  (например, 1003 для build 3), а universal APK апдейтера — чистый build.
 - `UpdateService.downloadAndInstall()` — кандидаты URL: основной URL → зеркала из манифеста → зеркала из шаблонов
   (`{url}`). Скачивание потоковое (прогресс), проверка размера и SHA-256, затем платформенная установка:
   - **Android/TV:** файл `omnicinema-update.apk` во временный каталог → MethodChannel

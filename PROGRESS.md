@@ -92,15 +92,15 @@ tests, Docker image)` ✅ (включая `docker build backend`), `Android APK 
 
 ## Проверки M0 (CI, 2026-12-26)
 
-| Проверка (job) | Команда/действие                                                 | Результат  | Примечание |
-| -------------- | ---------------------------------------------------------------- | ---------- | ---------- |
-| `guards`       | guard CLI, синтаксис плагинов, prettier                          | ⏳ ожидает |            |
-| `hub`          | gofmt, go vet, go test, `docker build backend`                   | ⏳ ожидает |            |
-| `client-test`  | dart format, flutter analyze, flutter test                       | ⏳ ожидает |            |
-| `android`      | split APK + universal + TV APK (release, signing)                | ⏳ ожидает |            |
-| `windows`      | `flutter build windows --release` + zip                          | ⏳ ожидает |            |
-| `web`          | `flutter build web --release --no-web-resources-cdn`             | ⏳ ожидает |            |
-| `publish`      | Release `auto-latest`, `omnicinema_update.json`, ветка `updates` | ⏳ ожидает |            |
+| Проверка (job) | Команда/действие                                                 | Результат | Примечание                                                                                                                                                                                                                                                                         |
+| -------------- | ---------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `guards`       | guard CLI, синтаксис плагинов, prettier                          | PASS      | Run 3 (`44a886d`): 7/7 guard, 3/3 плагина; правки после run 1–2: `actions/setup-node@v7` (Node 24) + `stripTypeScriptTypes` перед `node --check`                                                                                                                                   |
+| `hub`          | gofmt, go vet, go test, `docker build backend`                   | PASS      | Run 1–3 зелёные (Docker-образ Hub собирается в CI)                                                                                                                                                                                                                                 |
+| `client-test`  | dart format, flutter analyze, flutter test                       | PASS      | Run 1–3 зелёные; локально 16/16 тестов, analyze 0 issues                                                                                                                                                                                                                           |
+| `android`      | split APK + universal + TV APK (release, signing)                | PASS      | Run 3: `arm64-v8a` 17.8 МБ, `armeabi-v7a` 15.5 МБ, `universal` 50.7 МБ, `tv` 50.7 МБ; подпись release-ключом CN=OmniCinema (`apksigner verify` пройден), Leanback features в манифесте                                                                                             |
+| `windows`      | `flutter build windows --release` + zip                          | PASS      | Run 3: `OmniCinema-windows-x64.zip` 12.2 МБ                                                                                                                                                                                                                                        |
+| `web`          | `flutter build web --release --no-web-resources-cdn`             | PASS      | Run 3: `OmniCinema-web-pwa.zip` 14.2 МБ (CanvasKit локально)                                                                                                                                                                                                                       |
+| `publish`      | Release `auto-latest`, `omnicinema_update.json`, ветка `updates` | PASS      | Run 3 (`44a886d`, build 3): Release `auto-latest` (prerelease) — 8 ассетов; манифест в ветке `updates` (version 0.1.0, build 3, 6 платформ, по 3 зеркала); jsDelivr/raw/gh-proxy отдают манифест и APK (HTTP 200); зеркало gh-proxy: Content-Length = 15 464 124 (совпадает с APK) |
 
 ## Шаблон записи о закрытии этапа
 

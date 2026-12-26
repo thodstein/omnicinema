@@ -71,6 +71,18 @@ void main() {
     expect(AppVersion.parse('0.1.0', build: 1).compareNewer(current), 0);
     expect(AppVersion.parse('0.1.0', build: 0).compareNewer(current), 0);
     expect(AppVersion.parse('0.0.9').compareNewer(current), lessThan(0));
+    // Split APKs get an ABI version-code offset (e.g. 1003): a newer semantic
+    // version still wins, while the same version compares by build number.
+    final splitArmv7 = AppVersion.parse('0.1.0', build: 1003);
+    expect(
+      AppVersion.parse('0.2.0', build: 4).compareNewer(splitArmv7),
+      greaterThan(0),
+    );
+    expect(
+      AppVersion.parse('0.1.0', build: 1004).compareNewer(splitArmv7),
+      greaterThan(0),
+    );
+    expect(AppVersion.parse('0.1.0', build: 1003).compareNewer(splitArmv7), 0);
     expect(
       AppVersion.parse('1.0.0').compareNewer(AppVersion.parse('0.9.9')),
       greaterThan(0),

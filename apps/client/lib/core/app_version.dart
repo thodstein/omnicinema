@@ -33,16 +33,20 @@ class AppVersion {
     );
   }
 
-  /// Compares numeric build numbers when both are known, otherwise semantic parts.
+  /// Compares semantic versions first; when the version names are equal,
+  /// falls back to the numeric build number (when both are known).
+  ///
+  /// Semantic parts come first because split Android APKs receive an ABI
+  /// version-code offset (e.g. 1003 for build 3) while the universal APK used
+  /// by the updater keeps the plain build number.
   ///
   /// Returns a positive number when this version is newer than [other].
   int compareNewer(AppVersion other) {
-    if (build > 0 && other.build > 0 && build != other.build) {
-      return build - other.build;
-    }
     if (major != other.major) return major - other.major;
     if (minor != other.minor) return minor - other.minor;
-    return patch - other.patch;
+    if (patch != other.patch) return patch - other.patch;
+    if (build > 0 && other.build > 0) return build - other.build;
+    return 0;
   }
 
   @override
