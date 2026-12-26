@@ -58,8 +58,8 @@ description: "Flutter-клиент OmniCinema (apps/client): LayoutDetector и �
 
 ## Обновления и встроенный VPN (фундамент M0/M7)
 
-- **Обновления по кнопке:** `lib/features/updates/` — `UpdateManifest`/`UpdateAsset`, `UpdateService` (цепочка
-  источников манифеста jsDelivr → raw → Releases, зеркала файлов `gh-proxy.com`/`ghproxy.net`/`ghfast.top`,
+- **Обновления по кнопке:** `lib/features/updates/` — `UpdateManifest`/`UpdateAsset`, `UpdateService` (параллельный
+  опрос источников манифеста jsDelivr/raw/Releases с выбором самого свежего — защита от устаревшего CDN-кэша; зеркала файлов `gh-proxy.com`/`ghproxy.net`/`ghfast.top`,
   проверка размера и SHA-256, прогресс), `UpdateController` (idle/checking/available/downloading/done/error),
   `update_installer*.dart` (Android: MethodChannel `com.thodstein.omnicinema/updater.installApk` + FileProvider;
   Windows/Linux: сохранение в «Загрузки» и открытие; Web: ссылка в новой вкладке). UI — «Настройки → Обновления →

@@ -102,6 +102,14 @@ tests, Docker image)` ✅ (включая `docker build backend`), `Android APK 
 | `web`          | `flutter build web --release --no-web-resources-cdn`             | PASS      | Run 3: `OmniCinema-web-pwa.zip` 14.2 МБ (CanvasKit локально)                                                                                                                                                                                                                       |
 | `publish`      | Release `auto-latest`, `omnicinema_update.json`, ветка `updates` | PASS      | Run 3 (`44a886d`, build 3): Release `auto-latest` (prerelease) — 8 ассетов; манифест в ветке `updates` (version 0.1.0, build 3, 6 платформ, по 3 зеркала); jsDelivr/raw/gh-proxy отдают манифест и APK (HTTP 200); зеркало gh-proxy: Content-Length = 15 464 124 (совпадает с APK) |
 
+**Ручной запуск (кнопка Run workflow):** run 4 (`workflow_dispatch`, `2dc47b3`, input `publish=true`) — все 8 job'ов
+`success`, `auto-latest` обновлён до build 4, манифест в ветке `updates` — build 4. Кнопка проверена.
+
+**Найдено и исправлено после run 4:** jsDelivr после purge всё ещё отдавал закэшированный манифест build 3, пока в
+ветке `updates` и в релизе уже лежал build 4. Клиент переведён на **параллельный опрос всех источников манифеста с
+выбором самого свежего** (плюс приоритет semver над build — split APK получают ABI-смещение `versionCode`, например
+1003 для build 3). Добавлен тест «stale CDN mirror»; локально 17/17 тестов, `flutter analyze --no-pub` — 0 issues.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown

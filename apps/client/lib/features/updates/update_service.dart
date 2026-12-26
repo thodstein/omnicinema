@@ -68,47 +68,93 @@ class UpdateService {
 
   String get platformKey => _platformKey;
 
-  /// Fetches the update manifest from the first reachable source.
+  /// Fetches the update manifest from all sources in parallel and picks the
+  /// newest valid manifest. Querying every source protects against a stale CDN
+  /// cache (jsDelivr may keep serving the previous build for a while) and
+  /// against blocked individual mirrors: as long as any source answers, the
+  /// check succeeds.
   Future<UpdateCheckResult> checkForUpdates() async {
+    if (_manifestUrls.isEmpty) {
+      return const UpdateCheckResult(
+        error: 'Не настроены источники манифеста обновлений.',
+      );
+    }
+    final results = await Future.wait(
+      _manifestUrls.map((source) => _fetchManifest(source)),
+    );
     final errors = <String>[];
-    for (final source in _manifestUrls) {
-      try {
-        final uri = Uri.tryParse(source);
-        if (uri == null) {
-          errors.add('некорректный URL манифеста: $source');
-          continue;
-        }
-        final response = await client.get(uri).timeout(timeout);
-        if (response.statusCode != 200) {
-          errors.add('$source: HTTP ${response.statusCode}');
-          continue;
-        }
-        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-        if (decoded is! Map<String, dynamic>) {
-          errors.add('$source: неожиданный формат манифеста');
-          continue;
-        }
-        final manifest = UpdateManifest.fromJson(decoded);
-        if (manifest.version.isEmpty) {
-          errors.add('$source: в манифесте нет версии');
-          continue;
-        }
-        return UpdateCheckResult(
-          manifest: manifest,
-          sourceUrl: source,
-          updateAvailable: manifest.isNewerThan(currentVersion),
-        );
-      } on TimeoutException {
-        errors.add('$source: таймаут');
-      } catch (error) {
-        errors.add('$source: $error');
+    ({UpdateManifest manifest, String source})? best;
+    for (final result in results) {
+      final manifest = result.manifest;
+      if (manifest == null) {
+        errors.add(result.error ?? 'неизвестная ошибка');
+        continue;
+      }
+      if (best == null ||
+          manifest.appVersion.compareNewer(best.manifest.appVersion) > 0) {
+        best = (manifest: manifest, source: result.source);
       }
     }
+    if (best == null) {
+      return UpdateCheckResult(
+        sourceUrl: '',
+        error:
+            'Не удалось проверить обновления. Проверьте подключение к интернету или попробуйте позже.\n${errors.join('\n')}',
+      );
+    }
     return UpdateCheckResult(
-      sourceUrl: '',
-      error:
-          'Не удалось проверить обновления. Проверьте подключение к интернету или попробуйте позже.\n${errors.join('\n')}',
+      manifest: best.manifest,
+      sourceUrl: best.source,
+      updateAvailable: best.manifest.isNewerThan(currentVersion),
     );
+  }
+
+  Future<({UpdateManifest? manifest, String source, String? error})>
+  _fetchManifest(String source) async {
+    try {
+      final uri = Uri.tryParse(source);
+      if (uri == null) {
+        return (
+          manifest: null,
+          source: source,
+          error: 'некорректный URL манифеста: $source',
+        );
+      }
+      // Per-source timeout is shorter than the download timeout so one blocked
+      // mirror cannot hold the whole check for long.
+      final manifestTimeout = timeout < const Duration(seconds: 8)
+          ? timeout
+          : const Duration(seconds: 8);
+      final response = await client.get(uri).timeout(manifestTimeout);
+      if (response.statusCode != 200) {
+        return (
+          manifest: null,
+          source: source,
+          error: '$source: HTTP ${response.statusCode}',
+        );
+      }
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is! Map<String, dynamic>) {
+        return (
+          manifest: null,
+          source: source,
+          error: '$source: неожиданный формат манифеста',
+        );
+      }
+      final manifest = UpdateManifest.fromJson(decoded);
+      if (manifest.version.isEmpty) {
+        return (
+          manifest: null,
+          source: source,
+          error: '$source: в манифесте нет версии',
+        );
+      }
+      return (manifest: manifest, source: source, error: null);
+    } on TimeoutException {
+      return (manifest: null, source: source, error: '$source: таймаут');
+    } catch (error) {
+      return (manifest: null, source: source, error: '$source: $error');
+    }
   }
 
   /// Downloads and verifies the asset for the current platform, trying the

@@ -157,6 +157,37 @@ void main() {
   });
 
   test(
+    'checkForUpdates picks the newest manifest when a CDN mirror is stale',
+    () async {
+      final client = MockClient((request) async {
+        final stale = request.url.host == 'cdn.jsdelivr.net';
+        return http.Response(
+          stale
+              ? manifestJson(version: '0.1.0', build: 1, apkBytes: apkBytes)
+              : manifestJson(version: '0.2.0', build: 2, apkBytes: apkBytes),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      final service = UpdateService(
+        client: client,
+        currentVersion: current,
+        manifestUrls: const [
+          'https://cdn.jsdelivr.net/gh/thodstein/omnicinema@updates/omnicinema_update.json',
+          'https://raw.githubusercontent.com/thodstein/omnicinema/updates/omnicinema_update.json',
+        ],
+        installer: FakeInstaller(),
+        platformKey: 'android',
+      );
+      final result = await service.checkForUpdates();
+      expect(result.ok, isTrue);
+      expect(result.updateAvailable, isTrue);
+      expect(result.manifest!.build, 2);
+      expect(result.sourceUrl, contains('raw.githubusercontent.com'));
+    },
+  );
+
+  test(
     'downloadAndInstall verifies SHA-256 and falls back to a mirror',
     () async {
       final requested = <String>[];
