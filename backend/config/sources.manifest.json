@@ -35,6 +35,19 @@
         "base_url": "https://itunes.apple.com",
         "language": "ru_ru",
         "enabled": true
+      },
+      {
+        "id": "tvmaze",
+        "priority": 5,
+        "base_url": "https://api.tvmaze.com",
+        "enabled": true
+      },
+      {
+        "id": "yts",
+        "type": "yts",
+        "priority": 6,
+        "base_url": "https://movies-api.accel.li/api/v2",
+        "enabled": true
       }
     ],
     "doramas": [
@@ -47,12 +60,40 @@
       {
         "id": "mydramalist_adapter",
         "priority": 2,
+        "base_url": "https://mydramalist.com",
         "enabled": true
       },
       {
         "id": "shikimori",
         "priority": 3,
         "base_url": "https://shikimori.one/api",
+        "enabled": true
+      },
+      {
+        "id": "jikan",
+        "priority": 4,
+        "base_url": "https://api.jikan.moe/v4",
+        "enabled": true
+      },
+      {
+        "id": "anilibria",
+        "type": "anilibria",
+        "priority": 5,
+        "base_url": "https://anilibria.top",
+        "enabled": true
+      },
+      {
+        "id": "kitsu",
+        "type": "kitsu",
+        "priority": 6,
+        "base_url": "https://kitsu.io/api/edge",
+        "enabled": true
+      },
+      {
+        "id": "anilist",
+        "type": "anilist",
+        "priority": 7,
+        "base_url": "https://graphql.anilist.co",
         "enabled": true
       }
     ],
@@ -68,6 +109,8 @@
       {
         "id": "tmdb_kids",
         "priority": 1,
+        "base_url": "https://api.themoviedb.org/3",
+        "language": "ru-RU",
         "certifications_allowlist": [
           "0+",
           "6+",
@@ -78,6 +121,63 @@
           "TV-G"
         ],
         "genres_include": [16, 10751],
+        "enabled": true
+      },
+      {
+        "id": "yts_kids",
+        "type": "yts",
+        "priority": 2,
+        "base_url": "https://movies-api.accel.li/api/v2",
+        "genre": "animation",
+        "shelf_title": "Детям: анимация YTS",
+        "certifications_allowlist": [
+          "0+",
+          "6+",
+          "G",
+          "PG",
+          "TV-Y",
+          "TV-Y7",
+          "TV-G"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "kitsu_kids",
+        "type": "kitsu",
+        "priority": 3,
+        "base_url": "https://kitsu.io/api/edge",
+        "shelf_title": "Детям: аниме Kitsu",
+        "certifications_allowlist": [
+          "0+",
+          "6+",
+          "G",
+          "PG",
+          "TV-Y",
+          "TV-Y7",
+          "TV-G"
+        ],
+        "enabled": true
+      }
+    ],
+    "concerts": [
+      {
+        "id": "dailymotion_concerts",
+        "type": "dailymotion",
+        "priority": 1,
+        "base_url": "https://api.dailymotion.com",
+        "player_base_url": "https://www.dailymotion.com",
+        "query": "live concert",
+        "enabled": true
+      }
+    ],
+    "clips": [
+      {
+        "id": "dailymotion_clips",
+        "type": "dailymotion",
+        "priority": 1,
+        "base_url": "https://api.dailymotion.com",
+        "player_base_url": "https://www.dailymotion.com",
+        "query": "music video",
         "enabled": true
       }
     ]
@@ -310,12 +410,125 @@
       "endpoint": "http://acestream:6878"
     }
   },
+  "media_feeds": {
+    "concerts": [
+      {
+        "id": "yt_npr_music",
+        "name": "NPR Music — Tiny Desk Concerts",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC4eYXhJI4-7wSWc8UNRwD4A",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_kexp",
+        "name": "KEXP — Live Sessions",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC3I2GFN_F8WudD_2jUZbojA",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_audiotree",
+        "name": "Audiotree — Live Sessions",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCWjmAUHmajb1-eo5WKk_22A",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_cercle",
+        "name": "Cercle — Live DJ Sets",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "DJ"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCPKT_csvP72boVX0XrMtagQ",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_colors",
+        "name": "COLORS — Live Sessions",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC2Qw1dzXDBAZPwS7zm37g8g",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_boiler_room",
+        "name": "Boiler Room — Live Sets",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "DJ"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCGBpxWJr9FNOcFYA5GkKrMg",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_arte_concert",
+        "name": "ARTE Concert — Live Performances",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC-smeLB9AnOTeypr1YyjJ3A",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_domino",
+        "name": "Domino Recording Co. — Sessions",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Indie"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCA8xMhX1DfxA8UKsfjn9vQg",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      }
+    ],
+    "clips": [
+      {
+        "id": "yt_postmodern_jukebox",
+        "name": "Postmodern Jukebox — Music Clips",
+        "type": "youtube_channel_rss",
+        "tags": ["Клипы", "Music"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCORIeT1hk6tYBuntEXsguLg",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_pomplamoose",
+        "name": "Pomplamoose — Music Clips",
+        "type": "youtube_channel_rss",
+        "tags": ["Клипы", "Music"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCSiPjfAJBgbFlIUsxOWpK0w",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_vevo",
+        "name": "Vevo — Official Music Videos",
+        "type": "youtube_channel_rss",
+        "tags": ["Клипы", "Music"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC2pmfLm7iq6Ov1UwYrWYkZA",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      }
+    ]
+  },
   "adult_vault_sources": {
     "isolated": true,
     "require_vault_token": true,
     "disable_disk_thumbnail_cache": true,
     "disable_global_history": true,
     "torrent_indexers": ["pornolab", "sukebei_nyaa"],
-    "http_adapters": ["tube_adapter_1", "tube_adapter_2"]
+    "http_adapters": ["eporner_tube"],
+    "tube_adapters": [
+      {
+        "id": "eporner_tube",
+        "type": "eporner",
+        "base_url": "https://www.eporner.com/api/v2",
+        "enabled": true
+      }
+    ]
   }
 }

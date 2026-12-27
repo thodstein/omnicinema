@@ -5,7 +5,9 @@ use serde_json::{Map, Value};
 
 use crate::util::{is_placeholder, read_rel, Report};
 
-const CATEGORIES: &[&str] = &["movies", "series", "doramas", "kids", "anime", "adult"];
+const CATEGORIES: &[&str] = &[
+    "movies", "series", "doramas", "kids", "anime", "adult", "concerts", "clips",
+];
 
 fn as_obj<'a>(value: &'a Value) -> Option<&'a Map<String, Value>> {
     value.as_object()

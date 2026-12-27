@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func newTestRouter(t *testing.T, token string) *gin.Engine {
 		"http_balancers":[{"id":"kodik","priority":1,"categories":["movies"],"enabled":true}],
 		"ai_series_sources":{"adapter":"native_rss_and_oembed_extractor","ai_subtitle_translation":{"enabled":true,"target_language":"ru","provider_mode":"configurable_llm_or_local_endpoint"},"feeds":[]},
 		"iptv_sources":{"auto_refresh_hours":6,"failover_by_channel_name":true,"epg_xmltv_urls":["https://epg.example/epg.xml.gz"],"playlists":[]},
-		"adult_vault_sources":{"isolated":true,"require_vault_token":true,"disable_disk_thumbnail_cache":true,"disable_global_history":true,"torrent_indexers":["pornolab"],"http_adapters":["tube_adapter_1"]}
+		"adult_vault_sources":{"isolated":true,"require_vault_token":true,"disable_disk_thumbnail_cache":true,"disable_global_history":true,"torrent_indexers":["pornolab"],"http_adapters":["tube_adapter_1"],"tube_adapters":[{"id":"tube_adapter_1","type":"eporner","base_url":"https://tube.example/api","enabled":true}]}
 	}`)
 	path := filepath.Join(t.TempDir(), "manifest.json")
 	if err := writeFile(path, raw); err != nil {
@@ -85,6 +86,40 @@ func decode(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 		t.Fatalf("invalid JSON response: %v: %s", err, rec.Body.String())
 	}
 	return payload
+}
+
+func TestStreamsResolveRequestValidation(t *testing.T) {
+	router := newTestRouter(t, "secret-token")
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/streams/resolve", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer secret-token")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	invalid := []string{
+		`{"title":""}`,
+		`{"title":"x","media_id":"../../etc/passwd"}`,
+		`{"title":"x","source_url":"file:///etc/passwd"}`,
+		`{"title":"x","source_url":"http://"}`,
+		`{"title":"x","source_url":"https://user:pass@example.com/v"}`,
+		`{"title":"x","category":"adult"}`,
+		`{"title":"x","category":"unknown"}`,
+		`{"title":"x","profile_type":"teen"}`,
+		`{"title":"x","imdb_id":"tt123;drop"}`,
+		`{"title":"x","year":9999}`,
+		`{"title":"x","season":-1}`,
+	}
+	for _, body := range invalid {
+		if rec := post(body); rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: status = %d, want 400 (%s)", body, rec.Code, rec.Body.String())
+		}
+	}
+	// Valid payload reaches the resolver (unconfigured in this test => 503).
+	if rec := post(`{"title":"Дюна","media_id":"yts:42","source_url":"https://www.dailymotion.com/video/x71oeo5","category":"movies","profile_type":"standard","year":2021,"imdb_id":"tt1160419"}`); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("valid resolve payload blocked: %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestAuthRequiredAndTokenChecks(t *testing.T) {

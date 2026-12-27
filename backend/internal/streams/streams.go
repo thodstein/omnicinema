@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -55,6 +56,7 @@ type ResolveRequest struct {
 	Year            int    `json:"year"`
 	Season          int    `json:"season"`
 	Episode         int    `json:"episode"`
+	SourceURL       string `json:"source_url,omitempty"`
 }
 
 type resolveCacheEntry struct {
@@ -74,6 +76,70 @@ type Resolver struct {
 	mu         sync.Mutex
 	cache      map[string]resolveCacheEntry
 	persistent *cache.Store
+	cfgMu      sync.RWMutex
+	balVersion atomic.Uint64
+	excluded   map[string]bool
+	namespace  string
+}
+
+// SetBalancers atomically replaces HTTP/HLS balancers (manifest hot reload)
+// and invalidates cached resolve results.
+func (r *Resolver) SetBalancers(balancers ...Balancer) *Resolver {
+	copied := make([]Balancer, len(balancers))
+	copy(copied, balancers)
+	r.cfgMu.Lock()
+	r.balancers = copied
+	r.cfgMu.Unlock()
+	r.balVersion.Add(1)
+	r.invalidateCache()
+	return r
+}
+
+// SetExcludedTrackers defines tracker names whose results must never appear
+// in the general resolve pipeline (isolated 18+ Vault indexers).
+func (r *Resolver) SetExcludedTrackers(names ...string) *Resolver {
+	excluded := make(map[string]bool, len(names))
+	for _, name := range names {
+		if normalized := strings.ToLower(strings.TrimSpace(name)); normalized != "" {
+			excluded[normalized] = true
+		}
+	}
+	r.cfgMu.Lock()
+	r.excluded = excluded
+	r.cfgMu.Unlock()
+	r.invalidateCache()
+	return r
+}
+
+// SetCacheNamespace scopes persistent cache keys to a manifest generation so
+// stale entries from a previous manifest/provider set are never served after
+// restart or hot reload.
+func (r *Resolver) SetCacheNamespace(namespace string) *Resolver {
+	r.cfgMu.Lock()
+	r.namespace = strings.TrimSpace(namespace)
+	r.cfgMu.Unlock()
+	r.invalidateCache()
+	return r
+}
+
+func (r *Resolver) isExcludedTracker(tracker string) bool {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	return r.excluded[strings.ToLower(strings.TrimSpace(tracker))]
+}
+
+func (r *Resolver) invalidateCache() {
+	r.mu.Lock()
+	r.cache = make(map[string]resolveCacheEntry)
+	r.mu.Unlock()
+}
+
+func (r *Resolver) copyBalancers() []Balancer {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	out := make([]Balancer, len(r.balancers))
+	copy(out, r.balancers)
+	return out
 }
 
 // WithCacheStore enables the persistent SQLite write-through cache (survives restarts).
@@ -97,7 +163,9 @@ type RequestBalancer interface {
 
 // WithBalancers registers HTTP/HLS fallback balancers queried in parallel with torrent aggregators.
 func (r *Resolver) WithBalancers(balancers ...Balancer) *Resolver {
+	r.cfgMu.Lock()
 	r.balancers = append(r.balancers, balancers...)
+	r.cfgMu.Unlock()
 	return r
 }
 
@@ -117,9 +185,16 @@ func NewResolver(searchers []torrents.Searcher, tracker *health.Tracker, timeout
 }
 
 func (r *Resolver) cacheKey(req ResolveRequest, preferred string) string {
-	query := strings.ToLower(strings.Join(nonEmpty(req.Title, req.OriginalTitle), " "))
+	r.cfgMu.RLock()
+	namespace := r.namespace
+	r.cfgMu.RUnlock()
 	return strings.Join([]string{
-		query,
+		namespace,
+		fmt.Sprintf("v%d", r.balVersion.Load()),
+		strings.ToLower(strings.TrimSpace(req.Title)),
+		strings.ToLower(strings.TrimSpace(req.OriginalTitle)),
+		strings.ToLower(strings.TrimSpace(req.MediaID)),
+		strings.ToLower(strings.TrimSpace(req.SourceURL)),
 		preferred,
 		strings.ToLower(strings.TrimSpace(req.IMDBID)),
 		fmt.Sprintf("%d|%d|%d", req.Year, req.Season, req.Episode),
@@ -170,7 +245,10 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 	if query == "" {
 		return nil, errors.New("не указано название для поиска")
 	}
-	if len(r.searchers) == 0 && len(r.balancers) == 0 {
+	if strings.EqualFold(strings.TrimSpace(req.Category), "adult") {
+		return nil, errors.New("контент для взрослых доступен только через Vault")
+	}
+	if len(r.searchers) == 0 && len(r.copyBalancers()) == 0 {
 		return nil, errors.New("не настроены торрент-агрегаторы и балансеры")
 	}
 	preferred := release.NormalizeStudio(req.PreferredStudio)
@@ -194,7 +272,8 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		ok      bool
 	}
 	hits := make([]hit, len(r.searchers))
-	bhits := make([]balHit, len(r.balancers))
+	balancers := r.copyBalancers()
+	bhits := make([]balHit, len(balancers))
 	for i, searcher := range r.searchers {
 		i, searcher := i, searcher
 		if r.tracker != nil && !r.tracker.IsAvailable(searcher.ID()) {
@@ -218,7 +297,7 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		})
 	}
 	// HTTP/HLS balancers run in parallel with torrent aggregators in the same hard deadline.
-	for i, balancer := range r.balancers {
+	for i, balancer := range balancers {
 		i, balancer := i, balancer
 		if r.tracker != nil && !r.tracker.IsAvailable(balancer.ID()) {
 			continue
@@ -259,6 +338,11 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		}
 		successes++
 		for _, res := range h.results {
+			// Strict Vault isolation: adult-only indexers never leak into the
+			// general resolve stream or its persistent cache.
+			if r.isExcludedTracker(res.Tracker) {
+				continue
+			}
 			key := strings.ToLower(res.MagnetURI)
 			if seen[key] {
 				continue
@@ -301,9 +385,6 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		}
 		successes++
 		for _, opt := range bh.options {
-			if opt.SourceType == "" {
-				opt.SourceType = "hls"
-			}
 			if opt.ProviderName == "" {
 				opt.ProviderName = bh.id
 			}
@@ -311,11 +392,35 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 				opt.SourceID = bh.id + ":" + opt.Title
 			}
 			opt.PlayURL = strings.TrimSpace(opt.PlayURL)
-			if opt.PlayURL == "" || !(strings.HasPrefix(opt.PlayURL, "http://") || strings.HasPrefix(opt.PlayURL, "https://")) {
-				continue
+			if opt.SourceType == "torrent" {
+				// Torrent adapters (YTS) return magnet options. They are
+				// re-validated here so malformed links never reach the client.
+				magnet := opt.PlayURL
+				if magnet == "" {
+					continue
+				}
+				if _, err := TorrentInfoHash(magnet); err != nil {
+					continue
+				}
+				if opt.MagnetURI == nil {
+					opt.MagnetURI = &magnet
+				}
+				if opt.ProviderName == "" {
+					opt.ProviderName = bh.id
+				}
+			} else {
+				if opt.PlayURL == "" || !(strings.HasPrefix(opt.PlayURL, "http://") || strings.HasPrefix(opt.PlayURL, "https://")) {
+					continue
+				}
+				opt.SourceType = strings.TrimSpace(opt.SourceType)
+				if opt.SourceType == "" {
+					opt.SourceType = "hls"
+				}
+				opt.LowSeeders = false
+				if opt.HealthScore == 0 {
+					opt.HealthScore = scoring.Score(0, opt.Quality, false, bh.latency)
+				}
 			}
-			opt.LowSeeders = false
-			opt.HealthScore = scoring.Score(0, opt.Quality, false, bh.latency)
 			options = append(options, opt)
 		}
 	}

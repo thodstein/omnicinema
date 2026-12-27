@@ -100,7 +100,10 @@
 
 - `isolated: true`, `require_vault_token: true`, `disable_disk_thumbnail_cache: true`, `disable_global_history: true`.
 - `torrent_indexers`: `pornolab`, `sukebei_nyaa`.
-- `http_adapters`: `tube_adapter_1`, `tube_adapter_2` (описания адаптеров нужно добавить в манифест на M3, см. Q3).
+- `http_adapters`: `eporner_tube` (Q3 закрыт: адаптер описан в `tube_adapters`).
+- `tube_adapters`: `eporner_tube` (`type: eporner`, `base_url: https://www.eporner.com/api/v2`) — публичный Eporner API v2
+  (`/video/search/?query=&page=1&per_page=30&format=json`), возвращает метаданные + `embed_url` + постер; используется
+  **только** Vault-сервисом и `/api/v1/vault/*` с `X-Vault-Token`, не участвует в общем каталоге/поиске/health.
 
 ## 2. Матрица скоринга и ранжирования
 
@@ -157,24 +160,54 @@ Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS /
 
 ## 5. Адаптеры метаданных (M1)
 
-| Адаптер                 | Возможности                                                                            | Кэш/ключи                                     |
-| ----------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------- |
-| TMDB                    | Поиск/детали фильмов и сериалов, тренды, релизы, сертификации, жанры; `language=ru-RU` | `TMDB_API_KEY`; TTL каталога 1 ч, серии 5 мин |
-| Kinopoisk Unofficial    | Поиск/детали, рейтинг KP, связка с IMDb/TMDB ID                                        | `KP_API_KEY`                                  |
-| Trakt.tv                | Тренды/рекомендации/история (при наличии `TRAKT_CLIENT_ID`)                            | `TRAKT_CLIENT_ID`                             |
-| TMDB Asia (`tmdb_asia`) | Дорамы по странам KR/JP/CN/TW/TH                                                       | TMDB                                          |
-| MyDramaList-адаптер     | Поиск/детали дорам                                                                     | через прокси, если нужно                      |
-| Shikimori               | Аниме/дорамы (API `https://shikimori.one/api`)                                         | —                                             |
-| `tmdb_kids`             | Фильтрация по сертификациям и жанрам из манифеста                                      | —                                             |
-| `curated_ai_catalog`    | RSS/JSON/oEmbed-витрины ИИ-сериалов, теги моделей                                      | фиды манифеста                                |
+| Адаптер                      | Возможности                                                                                                                                                                                                                                                                                                                                                                                                           | Кэш/ключи                                                                               |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| TMDB                         | Поиск/детали фильмов и сериалов, тренды, релизы, сертификации, жанры; `language=ru-RU`                                                                                                                                                                                                                                                                                                                                | `TMDB_API_KEY`; TTL каталога 1 ч, серии 5 мин                                           |
+| Kinopoisk Unofficial         | Поиск/детали, рейтинг KP, связка с IMDb/TMDB ID                                                                                                                                                                                                                                                                                                                                                                       | `KP_API_KEY`                                                                            |
+| Trakt.tv                     | Тренды/рекомендации/история (при наличии `TRAKT_CLIENT_ID`)                                                                                                                                                                                                                                                                                                                                                           | `TRAKT_CLIENT_ID`                                                                       |
+| TMDB Asia (`tmdb_asia`)      | Дорамы по странам KR/JP/CN/TW/TH                                                                                                                                                                                                                                                                                                                                                                                      | TMDB                                                                                    |
+| MyDramaList-адаптер          | Поиск по HTML `mydramalist.com/search?adv=titles&q=` + best-effort детали (Native Title, Content Rating для top-2); `base_url` из манифеста, без ключа; работает через `split.Proxied()`                                                                                                                                                                                                                              | TTL каталога; ключ не нужен                                                             |
+| Shikimori                    | Аниме/дорамы (API `https://shikimori.one/api`)                                                                                                                                                                                                                                                                                                                                                                        | —                                                                                       |
+| Jikan (MyAnimeList v4)       | Key-free аниме/дорамы: `GET https://api.jikan.moe/v4/anime?q=&limit=&sfw=true`; русское название из `titles`                                                                                                                                                                                                                                                                                                          | без ключа; HTTP 429 возвращается ошибкой                                                |
+| TVMaze                       | Key-free сериалы: `GET https://api.tvmaze.com/search/shows?q=` (название, год, постер, IMDB id)                                                                                                                                                                                                                                                                                                                       | без ключа; сеть с машины разработки блокируется без VPN/прокси                          |
+| iTunes fallback              | Публичный iTunes Search API (фильмы/сериалы), без ключа                                                                                                                                                                                                                                                                                                                                                               | fallback, если API доступен                                                             |
+| `tmdb_kids`                  | Отдельный провайдер категории `kids`: поиск `/search/multi` + сертификации `/movie/{id}/release_dates` и `/tv/{id}/content_ratings`; полка «Детям» из discover movie/tv; fail-closed только US/RU и медиа-специфичные рейтинги (`G/PG` для фильмов, `TV-Y/TV-Y7/TV-G` для ТВ, `0+/6+` для РФ), жанры из `genres_include`                                                                                              | TMDB; allowlist из манифеста                                                            |
+| `curated_ai_catalog`         | RSS/Atom/JSON-фиды + oEmbed-обогащение (шаблон `oembed_url` из манифеста или generic discovery `<link rel="alternate" type="application/json+oembed">`), теги моделей                                                                                                                                                                                                                                                 | фиды манифеста                                                                          |
+| `media_feeds`                | RSS/Atom/JSON-фиды для категорий `concerts`/`clips` (`media_feeds.concerts/clips`), oEmbed, нормализация в `MediaCard` с `source_url`                                                                                                                                                                                                                                                                                 | фиды манифеста                                                                          |
+| Dailymotion (concerts/clips) | Key-free Data API `https://api.dailymotion.com/videos?search=&fields=...` (`metadata_providers.concerts/clips`, `type: dailymotion`, `player_base_url: https://www.dailymotion.com`); карточки `dailymotion:<id>` с `source_url`; балансер `dailymotion` резолвит HLS/MP4 через `{player_base_url}/player/metadata/video/{id}` по `media_id`/`source_url`                                                             | без ключа; поиск проверен живьём (LIVE), metadata плеера с машины разработки недоступен |
+| YTS                          | Key-free фильмы и детская анимация: `GET https://movies-api.accel.li/api/v2/list_movies.json?query_term=&limit=&page=` (`movies_and_series.yts`, `kids.yts_kids` с `genre: animation`), `mpa_rating` → `AgeRating` (fail-closed по `certifications_allowlist`), `imdb_code` → `IMDBID`, `rating` → `rating/rating_source=yts`; торрент-балансер `yts` строит magnet из `torrents[].hash` (`seeds/quality/size_bytes`) | без ключа; API проверен LIVE; домены только из манифеста                                |
+| AniLibria                    | Key-free аниме: `https://anilibria.top/api/v1/app/search/releases?query=`, каталог `/api/v1/anime/catalog/releases`, детали `/api/v1/anime/releases/{id-or-alias}`; `age_rating.label` → `AgeRating` (fail-closed), `is_adult` → `18+`, `is_blocked_by_geo` исключается; HLS-балансер `anilibria` выбирает `episodes[].hls_480/720/1080` по `episode` или top-level HLS фильма                                        | без ключа; API/HLS проверены LIVE; `hls_1080` может быть `null`                         |
+| Kitsu                        | Key-free аниме/дорамы и детский каталог: `https://kitsu.io/api/edge/anime?filter[text]=&page[limit]=`; для `kids`/`kitsu_kids` — `filter[categories]=kids`, `include=categories`, `ageRating` fail-closed по allowlist, `averageRating/10` → `rating/rating_source=kitsu`                                                                                                                                             | без ключа; API проверен LIVE                                                            |
+| AniList                      | Key-free аниме fallback: GraphQL `POST https://graphql.anilist.co` (`Page.media(type: ANIME, isAdult: false, search: ...)`), `averageScore/10` → `rating/rating_source=anilist`, `siteUrl` → `source_url`; карточки `isAdult` отбрасываются                                                                                                                                                                           | без ключа; GraphQL проверен LIVE                                                        |
 
 Требования:
 
-- Кросс-референсная таблица `imdb_id ↔ tmdb_id ↔ kp_id` в SQLite-кэше хаба.
+- Кросс-референсная таблица `imdb_id ↔ tmdb_id ↔ kp_id` в SQLite-кэше хаба (`xref_links`, транзитивное слияние при
+  `UpsertXRef`, сохраняется между перезапусками); в `finalize` карточки обогащаются ID из таблицы (2 прохода) и
+  дедуплицируются по ним, затем по `title + year + media_type`.
 - Дедупликация результатов поиска по кросс-идентификаторам (затем по `title + year`).
-- Ответы провайдеров нормализуются в `MediaCard` (см. `openapi.yaml`).
+- Ответы провайдеров нормализуются в `MediaCard` (см. `openapi.yaml`; добавлено опциональное `source_url` для фидов).
 - Внешние API-эндпоинты не выдумывать: конкретные пути сверять с официальной документацией (Context7 / websearch) в
   момент реализации и фиксировать в коде/тестах.
+- **Горячая смена манифеста:** `manifest.Loader.Subscribe` уведомляет после успешного `RefreshRemote`/`Refresh` (ошибка
+  не вызывает callback); `cmd/hub/main.go` пересобирает метаданные-провайдеры (`catalog.Service.SetProviders`), балансеры
+  (`streams.Resolver.SetBalancers`), Vault tube-адаптеры (`vault.Service.SetAdapters`, только id из
+  `adult_vault_sources.http_adapters`) и строгие allowlist'ы (`SetKidsAllowlist`, `SetIsolatedIndexers`,
+  `SetExcludedTrackers`) без рестарта Hub; namespace персистентного SQLite-кэша (`manifest_version + hash`) меняется при
+  каждом обновлении манифеста, поэтому устаревшие записи не отдаются после рестарта/перечитывания.
+- **Vault-изоляция:** общий `streams.Resolver` исключает трекеры с `isolated_vault: true` и `adult_vault_sources.
+torrent_indexers` из выдачи и кэша; `category=adult` в `/streams/resolve` запрещена; Vault-ошибки санитизируются без
+  URL/поисковой строки; `/api/v1/vault/*` требует одновременно `Bearer` и `X-Vault-Token` (AND в openapi).
+- **Валидация входа:** `/streams/resolve` ограничивает длины `title/original_title/imdb_id/media_id/source_url`,
+  проверяет `source_url` только как `http(s)` без userinfo, `category` из `KnownCategories` (без `adult`), `year`,
+  `season/episode`, `profile_type`; Dailymotion/AniLibria/YTS извлекают только строгие id (`[A-Za-z0-9_-]{1,32}`/числа);
+  URL-поля карточек (`poster_url`, `source_url`, `embed_url`) проходят проверку схемы `http(s)`; домены новых
+  провайдеров берутся только из `base_url`/`player_base_url` манифеста; `manifest.Validate` требует абсолютный `http(s)`
+  URL и запрещает сертификации детей вне белого списка ТЗ.
+- **oEmbed (M1.4):** `internal/ai/oembed.go` — шаблон с `{url}` (URL-escape) или generic discovery; лимит ответа 1 МиБ,
+  параллельность 8, ошибки/таймауты не ломают фид; существующие `Title`/`ThumbnailURL` не перезаписываются. SSRF-защита:
+  `ValidateOEmbedTarget` отклоняет loopback/private/link-local/локальные имена и DNS-ответы в приватные IP, проверяет
+  каждый redirect (до 5); `AllowPrivateHosts` включается только в httptest.
 
 ## 6. Парсер релиз-неймов (M2)
 
@@ -271,8 +304,8 @@ Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS /
 
 ## 12. Vault 18+: источники и защита (M3)
 
-- Только `adult_vault_sources.torrent_indexers` (`pornolab`, `sukebei_nyaa`) и `http_adapters` (tube-адаптеры; описания
-  добавить в манифест).
+- Только `adult_vault_sources.torrent_indexers` (`pornolab`, `sukebei_nyaa`) и `http_adapters`/`tube_adapters`
+  (`eporner_tube`; адаптеры реализуют `vault.Adapter` и опрашиваются параллельно с изолированным Prowlarr-поиском).
 - Все запросы Vault-каталога — через `/api/v1/vault/*` с валидным `X-Vault-Token`; токен выдаётся после разблокировки
   на клиенте (PIN/биометрия) и не логируется.
 - Запрет записи постеров/превью на диск, запрет глобальной истории, отдельная БД клиента, очистка RAM-кэша при

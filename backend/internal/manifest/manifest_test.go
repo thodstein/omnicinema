@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,8 +46,14 @@ func TestParseRepositoryManifest(t *testing.T) {
 	if placeholderWarnings != 3 {
 		t.Fatalf("placeholder warnings = %d, want 3: %v", placeholderWarnings, warnings)
 	}
-	if adapterWarnings != 2 {
-		t.Fatalf("tube adapter warnings = %d, want 2: %v", adapterWarnings, warnings)
+	if adapterWarnings != 0 {
+		t.Fatalf("tube adapter warnings = %d, want 0 (Q3 resolved by tube_adapters): %v", adapterWarnings, warnings)
+	}
+	if len(m.MediaFeeds.Concerts) == 0 || len(m.MediaFeeds.Clips) == 0 {
+		t.Fatal("media_feeds concerts/clips must be configured")
+	}
+	if len(m.AdultVaultSources.TubeAdapters) == 0 || m.AdultVaultSources.TubeAdapters[0].Type != "eporner" {
+		t.Fatalf("adult tube adapter not configured: %+v", m.AdultVaultSources.TubeAdapters)
 	}
 	allow := m.KidsAllowlist()
 	if len(allow) != 7 {
@@ -126,6 +133,7 @@ func syntheticManifest() map[string]any {
 			"disable_global_history":       true,
 			"torrent_indexers":             []string{"pornolab"},
 			"http_adapters":                []string{"tube_adapter_1"},
+			"tube_adapters":                []any{map[string]any{"id": "tube_adapter_1", "type": "eporner", "base_url": "https://tube.example/api", "enabled": true}},
 		},
 	}
 }
@@ -211,6 +219,129 @@ func TestLoaderLocalAndRemoteSwap(t *testing.T) {
 	snapLocal, err := localLoader.Load(context.Background())
 	if err != nil || snapLocal.Source != "local" || snapLocal.Manifest.FailoverPolicy.TimeoutMS != 4500 {
 		t.Fatalf("local load: %+v, %v", snapLocal, err)
+	}
+}
+
+func TestLoaderSubscribeHotSwap(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "manifest.json")
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "sources.manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.Replace(string(raw), `"timeout_ms": 4500`, `"timeout_ms": 4500`, 1))
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	remoteRaw := []byte(strings.Replace(string(raw), `"timeout_ms": 4500`, `"timeout_ms": 5200`, 1))
+	var fail bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write(remoteRaw)
+	}))
+	defer server.Close()
+	now := time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)
+	loader := NewLoader(path, server.URL, server.Client(), time.Hour).WithClock(func() time.Time { return now })
+	if _, err := loader.Load(context.Background()); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	var snapshots []*Snapshot
+	unsubscribe := loader.Subscribe(func(snap *Snapshot) { snapshots = append(snapshots, snap) })
+	now = now.Add(2 * time.Hour)
+	if err := loader.MaybeRefresh(context.Background()); err != nil {
+		t.Fatalf("MaybeRefresh: %v", err)
+	}
+	if len(snapshots) != 1 || snapshots[0].Manifest.FailoverPolicy.TimeoutMS != 5200 || snapshots[0].Source != "remote" {
+		t.Fatalf("hot-swap callback mismatch: %+v", snapshots)
+	}
+	// Failed refresh must not notify subscribers.
+	fail = true
+	now = now.Add(2 * time.Hour)
+	if err := loader.MaybeRefresh(context.Background()); err == nil {
+		t.Fatal("expected remote error")
+	}
+	if len(snapshots) != 1 {
+		t.Fatalf("failed refresh must not notify: %d", len(snapshots))
+	}
+	// Local refresh triggers subscribers too; unsubscribe stops notifications.
+	fail = false
+	unsubscribe()
+	now = now.Add(2 * time.Hour)
+	if err := loader.MaybeRefresh(context.Background()); err != nil {
+		t.Fatalf("second successful refresh: %v", err)
+	}
+	if len(snapshots) != 1 {
+		t.Fatalf("unsubscribed callback fired: %d", len(snapshots))
+	}
+}
+
+func TestManifestRejectsInvalidOEmbedURL(t *testing.T) {
+	raw := syntheticManifest()
+	feeds := raw["ai_series_sources"].(map[string]any)["feeds"].([]any)
+	feeds[0].(map[string]any)["url"] = "https://example.org/feed"
+	feeds[0].(map[string]any)["oembed_url"] = "ftp://oembed.example/?url={url}"
+	encoded, _ := json.Marshal(raw)
+	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "oembed_url") {
+		t.Fatalf("invalid oembed_url must be rejected, got %v", err)
+	}
+	feeds[0].(map[string]any)["oembed_url"] = "https://oembed.example/api?url={url}"
+	encoded, _ = json.Marshal(raw)
+	if _, _, err := Parse(encoded); err != nil {
+		t.Fatalf("valid oembed_url rejected: %v", err)
+	}
+}
+
+func TestManifestMediaFeedsValidation(t *testing.T) {
+	base := syntheticManifest()
+	base["media_feeds"] = map[string]any{
+		"concerts": []any{
+			map[string]any{"id": "live", "enabled": true, "url": "https://feeds.example/concerts.xml", "oembed_url": "https://oembed.example/?url={url}"},
+			map[string]any{"id": "placeholder", "enabled": true, "url": "REPLACE_WITH_LIVE_FEED"},
+		},
+	}
+	encoded, _ := json.Marshal(base)
+	if _, warnings, err := Parse(encoded); err != nil {
+		t.Fatalf("valid media feeds rejected: %v", err)
+	} else if len(warnings) == 0 {
+		t.Fatal("placeholder media feed warning expected")
+	}
+	base["media_feeds"] = map[string]any{"clips": []any{map[string]any{"id": "bad", "enabled": true, "url": "ftp://bad"}}}
+	encoded, _ = json.Marshal(base)
+	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "media_feeds.clips.bad") {
+		t.Fatalf("invalid clips feed must fail, got %v", err)
+	}
+}
+
+func TestManifestStrictURLsAndKidsAllowlist(t *testing.T) {
+	raw := syntheticManifest()
+	movies := raw["metadata_providers"].(map[string]any)["movies_and_series"].([]any)
+	movies[0].(map[string]any)["base_url"] = "http://"
+	encoded, _ := json.Marshal(raw)
+	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "base_url") {
+		t.Fatalf("hostless URL must be rejected, got %v", err)
+	}
+
+	raw = syntheticManifest()
+	kids := raw["metadata_providers"].(map[string]any)["kids"].([]any)
+	kids = append(kids, map[string]any{
+		"id": "unsafe_kids", "enabled": true,
+		"certifications_allowlist": []any{"0+", "R", "PG-13"},
+	})
+	raw["metadata_providers"].(map[string]any)["kids"] = kids
+	encoded, _ = json.Marshal(raw)
+	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "вне детского white-list") {
+		t.Fatalf("kids allowlist outside TZ must be rejected, got %v", err)
+	}
+
+	raw = syntheticManifest()
+	vault := raw["adult_vault_sources"].(map[string]any)
+	vault["http_adapters"] = []any{"tube_adapter_1", "not_defined"}
+	encoded, _ = json.Marshal(raw)
+	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "not_defined") {
+		t.Fatalf("undefined vault http adapter must be rejected, got %v", err)
 	}
 }
 

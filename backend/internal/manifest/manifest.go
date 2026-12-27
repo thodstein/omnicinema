@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -23,14 +24,19 @@ type FailoverPolicy struct {
 // MetadataProvider describes a metadata provider entry.
 type MetadataProvider struct {
 	ID                  string   `json:"id"`
+	Type                string   `json:"type,omitempty"`
 	Priority            int      `json:"priority"`
 	BaseURL             string   `json:"base_url,omitempty"`
+	PlayerBaseURL       string   `json:"player_base_url,omitempty"`
+	Query               string   `json:"query,omitempty"`
 	Language            string   `json:"language,omitempty"`
 	Enabled             bool     `json:"enabled"`
 	Mode                string   `json:"mode,omitempty"`
 	OriginCountries     []string `json:"origin_countries,omitempty"`
 	CertificationsAllow []string `json:"certifications_allowlist,omitempty"`
 	GenresInclude       []int    `json:"genres_include,omitempty"`
+	Genre               string   `json:"genre,omitempty"`
+	ShelfTitle          string   `json:"shelf_title,omitempty"`
 }
 
 // MetadataProviders groups providers by content segment.
@@ -39,6 +45,8 @@ type MetadataProviders struct {
 	Doramas         []MetadataProvider `json:"doramas"`
 	AISeries        []MetadataProvider `json:"ai_series"`
 	Kids            []MetadataProvider `json:"kids"`
+	Concerts        []MetadataProvider `json:"concerts,omitempty"`
+	Clips           []MetadataProvider `json:"clips,omitempty"`
 }
 
 // All returns every metadata provider grouped with its section name.
@@ -58,6 +66,8 @@ func (m MetadataProviders) All() []struct {
 		{"doramas", m.Doramas},
 		{"ai_series", m.AISeries},
 		{"kids", m.Kids},
+		{"concerts", m.Concerts},
+		{"clips", m.Clips},
 	} {
 		for _, p := range section.items {
 			out = append(out, struct {
@@ -118,12 +128,13 @@ type HTTPBalancer struct {
 
 // AIFeed is a curated AI-series feed entry.
 type AIFeed struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Type    string   `json:"type"`
-	Tags    []string `json:"tags"`
-	Enabled bool     `json:"enabled"`
-	URL     string   `json:"url"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Type      string   `json:"type"`
+	Tags      []string `json:"tags"`
+	Enabled   bool     `json:"enabled"`
+	URL       string   `json:"url"`
+	OEmbedURL string   `json:"oembed_url,omitempty"`
 }
 
 // AISubtitleTranslation configures the subtitle translation hook.
@@ -165,14 +176,25 @@ type IPTVSources struct {
 	AceStreamEngine       AceStreamEngine `json:"acestream_engine,omitempty"`
 }
 
+// TubeAdapterConfig declares an isolated adult HTTP/tube adapter in the
+// manifest (adult_vault_sources.tube_adapters). Endpoints are declarative and
+// used only inside the Vault service.
+type TubeAdapterConfig struct {
+	ID      string `json:"id"`
+	Type    string `json:"type"`
+	BaseURL string `json:"base_url"`
+	Enabled bool   `json:"enabled"`
+}
+
 // AdultVaultSources configures the isolated 18+ Vault.
 type AdultVaultSources struct {
-	Isolated                  bool     `json:"isolated"`
-	RequireVaultToken         bool     `json:"require_vault_token"`
-	DisableDiskThumbnailCache bool     `json:"disable_disk_thumbnail_cache"`
-	DisableGlobalHistory      bool     `json:"disable_global_history"`
-	TorrentIndexers           []string `json:"torrent_indexers"`
-	HTTPAdapters              []string `json:"http_adapters"`
+	Isolated                  bool                `json:"isolated"`
+	RequireVaultToken         bool                `json:"require_vault_token"`
+	DisableDiskThumbnailCache bool                `json:"disable_disk_thumbnail_cache"`
+	DisableGlobalHistory      bool                `json:"disable_global_history"`
+	TorrentIndexers           []string            `json:"torrent_indexers"`
+	HTTPAdapters              []string            `json:"http_adapters"`
+	TubeAdapters              []TubeAdapterConfig `json:"tube_adapters,omitempty"`
 }
 
 // Manifest is the typed representation of sources.manifest.json.
@@ -186,6 +208,15 @@ type Manifest struct {
 	AISeriesSources         AISeriesSources   `json:"ai_series_sources"`
 	IPTVSources             IPTVSources       `json:"iptv_sources"`
 	AdultVaultSources       AdultVaultSources `json:"adult_vault_sources"`
+	MediaFeeds              MediaFeeds        `json:"media_feeds,omitempty"`
+}
+
+// MediaFeeds groups declarative RSS/Atom/JSON feeds for non-AI content
+// categories (concerts, clips, etc.). Items are parsed with the same native
+// feed/oEmbed extractor as AI series feeds and exposed as catalog providers.
+type MediaFeeds struct {
+	Concerts []AIFeed `json:"concerts,omitempty"`
+	Clips    []AIFeed `json:"clips,omitempty"`
 }
 
 // IsPlaceholder reports whether a manifest value is an unresolved placeholder
@@ -226,8 +257,26 @@ func (m *Manifest) KidsGenres() []int {
 
 var semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
+// kidsCertAllowlist is the fixed TZ white-list; manifests can only narrow it.
+var kidsCertAllowlist = map[string]bool{
+	"0+": true, "6+": true, "G": true, "PG": true, "TV-Y": true, "TV-Y7": true, "TV-G": true,
+}
+
+func isHTTPURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
+}
+
 var validCategories = map[string]bool{
 	"movies": true, "series": true, "doramas": true, "kids": true, "anime": true, "adult": true,
+	"concerts": true, "clips": true,
 }
 
 // Parse decodes and validates a manifest document. Warnings describe known
@@ -279,16 +328,21 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 
 	// Metadata providers.
 	for _, section := range []struct {
-		name  string
-		items []MetadataProvider
+		name     string
+		items    []MetadataProvider
+		required bool
 	}{
-		{"movies_and_series", m.MetadataProviders.MoviesAndSeries},
-		{"doramas", m.MetadataProviders.Doramas},
-		{"ai_series", m.MetadataProviders.AISeries},
-		{"kids", m.MetadataProviders.Kids},
+		{"movies_and_series", m.MetadataProviders.MoviesAndSeries, true},
+		{"doramas", m.MetadataProviders.Doramas, true},
+		{"ai_series", m.MetadataProviders.AISeries, true},
+		{"kids", m.MetadataProviders.Kids, true},
+		{"concerts", m.MetadataProviders.Concerts, false},
+		{"clips", m.MetadataProviders.Clips, false},
 	} {
 		if len(section.items) == 0 {
-			addErr("metadata_providers.%s: пустой список провайдеров", section.name)
+			if section.required {
+				addErr("metadata_providers.%s: пустой список провайдеров", section.name)
+			}
 			continue
 		}
 		seen := map[string]bool{}
@@ -301,13 +355,35 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("metadata_providers.%s: дублирующийся id %q", section.name, provider.ID)
 			}
 			seen[provider.ID] = true
-			for _, rawURL := range []string{provider.BaseURL} {
+			for _, rawURL := range []string{provider.BaseURL, provider.PlayerBaseURL} {
+				if strings.TrimSpace(rawURL) == "" {
+					continue
+				}
 				if provider.Enabled && IsPlaceholder(rawURL) {
 					warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: заглушка %q", section.name, provider.ID, rawURL))
+					continue
+				}
+				// YTS uses an API root without version suffix; all enabled providers
+				// still must be valid absolute http(s) URLs.
+				if provider.Enabled && !isHTTPURL(rawURL) {
+					addErr("metadata_providers.%s.%s: base_url должен начинаться с http(s)://", section.name, provider.ID)
 				}
 			}
-			if provider.Enabled && provider.BaseURL != "" && !IsPlaceholder(provider.BaseURL) && !strings.HasPrefix(provider.BaseURL, "http") {
-				addErr("metadata_providers.%s.%s: base_url должен начинаться с http(s)://", section.name, provider.ID)
+			for _, cert := range provider.CertificationsAllow {
+				if !kidsCertAllowlist[strings.ToUpper(strings.TrimSpace(cert))] {
+					addErr("metadata_providers.%s.%s: сертификация %q вне детского white-list ТЗ (0+,6+,G,PG,TV-Y,TV-Y7,TV-G)", section.name, provider.ID, cert)
+				}
+			}
+			switch provider.Type {
+			case "yts", "anilibria", "kitsu", "anilist", "dailymotion":
+				if provider.Enabled && strings.TrimSpace(provider.BaseURL) == "" {
+					addErr("metadata_providers.%s.%s: base_url обязателен для типа %q", section.name, provider.ID, provider.Type)
+				}
+				if provider.Type == "dailymotion" && provider.Enabled {
+					if strings.TrimSpace(provider.PlayerBaseURL) == "" || !isHTTPURL(provider.PlayerBaseURL) {
+						addErr("metadata_providers.%s.%s: player_base_url должен быть http(s) URL", section.name, provider.ID)
+					}
+				}
 			}
 		}
 	}
@@ -382,7 +458,7 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				}
 				continue
 			}
-			if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
+			if !isHTTPURL(endpoint) {
 				addErr("http_balancers.%s: endpoint %q должен начинаться с http(s)://", bal.ID, endpoint)
 			}
 		}
@@ -404,8 +480,17 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			}
 			continue
 		}
-		if feed.Enabled && !strings.HasPrefix(feed.URL, "http") {
+		if feed.Enabled && !isHTTPURL(feed.URL) {
 			addErr("ai_series_sources.feeds.%s: url должен начинаться с http(s)://", feed.ID)
+		}
+		if rawOEmbed := strings.TrimSpace(feed.OEmbedURL); rawOEmbed != "" {
+			if IsPlaceholder(rawOEmbed) {
+				if feed.Enabled {
+					warnings = append(warnings, fmt.Sprintf("ai_series_sources.feeds.%s: oembed_url содержит заглушку %q", feed.ID, rawOEmbed))
+				}
+			} else if !isHTTPURL(rawOEmbed) {
+				addErr("ai_series_sources.feeds.%s: oembed_url должен начинаться с http(s)://", feed.ID)
+			}
 		}
 	}
 
@@ -430,6 +515,43 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		}
 		if pl.Enabled && !strings.HasPrefix(pl.URL, "http") {
 			addErr("iptv_sources.playlists.%s: url должен начинаться с http(s)://", pl.ID)
+		}
+	}
+
+	// Media feeds (concerts, clips): validate URLs/placeholders like AI feeds.
+	for _, section := range []struct {
+		name  string
+		feeds []AIFeed
+	}{
+		{"concerts", m.MediaFeeds.Concerts},
+		{"clips", m.MediaFeeds.Clips},
+	} {
+		seenFeed := map[string]bool{}
+		for _, feed := range section.feeds {
+			if strings.TrimSpace(feed.ID) == "" {
+				addErr("media_feeds.%s: запись без id", section.name)
+				continue
+			}
+			if seenFeed[feed.ID] {
+				addErr("media_feeds.%s: дублирующийся id %q", section.name, feed.ID)
+			}
+			seenFeed[feed.ID] = true
+			if feed.Enabled && IsPlaceholder(feed.URL) {
+				warnings = append(warnings, fmt.Sprintf("media_feeds.%s.%s: заглушка %q будет пропущена", section.name, feed.ID, feed.URL))
+				continue
+			}
+			if feed.Enabled && !isHTTPURL(feed.URL) {
+				addErr("media_feeds.%s.%s: url должен начинаться с http(s)://", section.name, feed.ID)
+			}
+			if rawOEmbed := strings.TrimSpace(feed.OEmbedURL); rawOEmbed != "" {
+				if IsPlaceholder(rawOEmbed) {
+					if feed.Enabled {
+						warnings = append(warnings, fmt.Sprintf("media_feeds.%s.%s: oembed_url содержит заглушку %q", section.name, feed.ID, rawOEmbed))
+					}
+				} else if !isHTTPURL(rawOEmbed) {
+					addErr("media_feeds.%s.%s: oembed_url должен начинаться с http(s)://", section.name, feed.ID)
+				}
+			}
 		}
 	}
 
@@ -461,9 +583,40 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 	if len(v.HTTPAdapters) == 0 {
 		addErr("adult_vault_sources.http_adapters должен быть непустым")
 	}
+	for idx, id := range v.HTTPAdapters {
+		defined := false
+		for _, adapter := range v.TubeAdapters {
+			if adapter.ID == id && adapter.Enabled {
+				defined = true
+				break
+			}
+		}
+		if !defined {
+			addErr("adult_vault_sources.http_adapters[%d]: %q не описан среди включённых tube_adapters", idx, id)
+		}
+	}
+	httpAdapterSet := map[string]bool{}
 	for _, id := range v.HTTPAdapters {
-		if strings.Count(raw, `"`+id+`"`) <= 1 {
-			warnings = append(warnings, fmt.Sprintf("adult_vault_sources.http_adapters: %q упомянут, но не описан в манифесте (Q3)", id))
+		httpAdapterSet[strings.TrimSpace(id)] = true
+	}
+	seenTube := map[string]bool{}
+	for _, adapter := range v.TubeAdapters {
+		if strings.TrimSpace(adapter.ID) == "" {
+			addErr("adult_vault_sources.tube_adapters: адаптер без id")
+			continue
+		}
+		if seenTube[adapter.ID] {
+			addErr("adult_vault_sources.tube_adapters: дублирующийся id %q", adapter.ID)
+		}
+		seenTube[adapter.ID] = true
+		if adapter.Enabled && !httpAdapterSet[adapter.ID] {
+			addErr("adult_vault_sources.tube_adapters.%s: адаптер не указан в http_adapters", adapter.ID)
+		}
+		if adapter.Enabled && adapter.BaseURL == "" {
+			addErr("adult_vault_sources.tube_adapters.%s: base_url обязателен", adapter.ID)
+		}
+		if adapter.BaseURL != "" && !isHTTPURL(adapter.BaseURL) {
+			addErr("adult_vault_sources.tube_adapters.%s: base_url должен начинаться с http(s)://", adapter.ID)
 		}
 	}
 

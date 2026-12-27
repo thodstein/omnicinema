@@ -20,6 +20,7 @@
 ## hub
 
 - 2026-12-26 · **hub** — Контракт API — `backend/api/openapi.yaml` (OpenAPI 3.1.0, server `http://localhost:8080/api/v1`, BearerAuth + VaultToken `X-Vault-Token`); существующие пути: `/health`, `/catalog/home`, `/catalog/search`, `/streams/resolve`, `/torrents/stream`, `/iptv/channels`, `/vault/adult/catalog`, `/sources/manifest` (`backend/api/openapi.yaml`)
+- 2026-12-28 · **hub** — Безопасность Hub: streams.Resolver.SetExcludedTrackers исключает isolated_vault/adult-трекеры из общего resolve и кэша; catalog/Resolver namespace персистентного SQLite-кэша = manifest_version + sha256(raw)[:8]; Vault-адаптеры регистрируются только по allowlist adult_vault_sources.http_adapters и обновляются hot reload; /streams/resolve валидирует длины/URL/категории (adult запрещён); manifest.Validate требует строгий http(s) URL и allowlist детей только из ТЗ; oEmbed проверяет SSRF на старте и каждом redirect. (backend/cmd/hub/main.go, backend/internal/manifest/manifest.go, backend/internal/api/router.go, backend/internal/ai/oembed.go)
 
 ## streams
 
@@ -32,3 +33,8 @@
 
 - 2026-12-27 · **client** — VPN-движок OmniCinema — sing-box libbox из NahemVPN (RoadShield): apps/client/android/app/libs/libbox.aar (sing-box 1.15 + AmneziaWG/MASQUE/XHTTP, libgojni.so только arm64-v8a) требует minSdk 29 и jniLibs.useLegacyPackaging=true; движок входит в APK и обновляется вместе с приложением кнопкой «Проверить обновления»; Windows/Linux/Web возвращают unsupported. (apps/client/android/app/build.gradle.kts, docs/08_UPDATES_AND_VPN.md)
 - 2026-12-27 · **client** — В OmniCinema профиль встроенного VPN — конфигурация sing-box JSON (не WireGuard .conf): SingBoxConfigParser проверяет JSON и непустой outbounds; Android-мост com.thodstein.omnicinema/vpn принимает connect {config: <json>} и запускает OmniVpnService (VpnService + libbox.PlatformInterface); состояние после connect опрашивается через status/lastError. (apps/client/lib/features/vpn/, apps/client/android/app/src/main/kotlin/com/thodstein/omnicinema/vpn/)
+
+## sources
+
+- 2026-12-28 · **sources** — YTS API новый base https://movies-api.accel.li/api/v2 (миграция с yts.gg/yts.lt): list_movies.json с query_term/limit/sort_by/genre, mpa_rating для fail-closed kids-фильтра, torrents[].hash → magnet; торрент-балансер YTS подключается из metadata_providers типа yts и принимается Resolver с валидацией magnet. Локально Cloudflare-edge для YTS/Kitsu/AniList периодически рвёт соединения (wsarecv/timeout), для стабильных live-проверок нужен PARSER_PROXY_URL/VPN. (backend/internal/providers/yts/yts.go, backend/internal/balancers/yts.go, backend/internal/streams/streams.go)
+- 2026-12-28 · **sources** — AniLibria API v1 (https://anilibria.top): поиск /api/v1/app/search/releases возвращает массив, каталог /api/v1/anime/catalog/releases — {data:[]}, детали /api/v1/anime/releases/{id|alias}; hls_1080 может быть null, постеры относительные; HLS-балансер выбирает episodes[].ordinal по req.Episode. Kitsu API отдаёт максимум page[limit]=20, а include=categories сильно замедляет kids-ответ и не используется — параметр убран. (backend/internal/providers/anilibria/anilibria.go, backend/internal/balancers/anilibria.go, backend/internal/providers/kitsu/kitsu.go)

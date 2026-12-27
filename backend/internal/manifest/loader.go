@@ -41,6 +41,8 @@ type Loader struct {
 	lastRemote    time.Time
 	lastRemoteErr string
 	current       atomic.Pointer[Snapshot]
+	subscribers   map[uint64]func(*Snapshot)
+	nextSubID     uint64
 }
 
 // NewLoader creates a manifest loader. interval <= 0 falls back to 12 hours.
@@ -51,7 +53,45 @@ func NewLoader(path, remoteURL string, client *http.Client, interval time.Durati
 	if interval <= 0 {
 		interval = DefaultRefreshInterval
 	}
-	return &Loader{path: path, remoteURL: remoteURL, client: client, interval: interval, now: time.Now}
+	return &Loader{
+		path:        path,
+		remoteURL:   remoteURL,
+		client:      client,
+		interval:    interval,
+		now:         time.Now,
+		subscribers: make(map[uint64]func(*Snapshot)),
+	}
+}
+
+// Subscribe registers a callback invoked after every successful manifest
+// refresh (remote or local). It returns an unsubscribe function. Callbacks run
+// outside the loader lock and must not block indefinitely.
+func (l *Loader) Subscribe(fn func(*Snapshot)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	l.mu.Lock()
+	l.nextSubID++
+	id := l.nextSubID
+	l.subscribers[id] = fn
+	l.mu.Unlock()
+	return func() {
+		l.mu.Lock()
+		delete(l.subscribers, id)
+		l.mu.Unlock()
+	}
+}
+
+func (l *Loader) notify(snap *Snapshot) {
+	l.mu.Lock()
+	callbacks := make([]func(*Snapshot), 0, len(l.subscribers))
+	for _, fn := range l.subscribers {
+		callbacks = append(callbacks, fn)
+	}
+	l.mu.Unlock()
+	for _, fn := range callbacks {
+		fn(snap)
+	}
 }
 
 // WithClock overrides the time source for tests.
@@ -90,6 +130,7 @@ func (l *Loader) Refresh(ctx context.Context) error {
 		return err
 	}
 	l.current.Store(local)
+	l.notify(local)
 	return nil
 }
 
@@ -133,14 +174,16 @@ func (l *Loader) RefreshRemote(ctx context.Context) error {
 		return err
 	}
 	l.setRemoteError(nil)
-	l.current.Store(&Snapshot{
+	snap := &Snapshot{
 		Manifest:  parsed,
 		Raw:       raw,
 		LoadedAt:  l.now(),
 		Source:    "remote",
 		Warnings:  warnings,
 		Providers: providerNames(parsed),
-	})
+	}
+	l.current.Store(snap)
+	l.notify(snap)
 	return nil
 }
 

@@ -17,9 +17,12 @@ type MediaCard struct {
 	Year          int      `json:"year,omitempty"`
 	RatingTMDB    float64  `json:"rating_tmdb,omitempty"`
 	RatingKP      float64  `json:"rating_kp,omitempty"`
+	Rating        float64  `json:"rating,omitempty"`
+	RatingSource  string   `json:"rating_source,omitempty"`
 	PosterURL     string   `json:"poster_url,omitempty"`
 	BackdropURL   string   `json:"backdrop_url,omitempty"`
 	AgeRating     string   `json:"age_rating,omitempty"`
+	SourceURL     string   `json:"source_url,omitempty"`
 	AIEngineTags  []string `json:"ai_engine_tags,omitempty"`
 }
 
@@ -51,4 +54,4 @@ const (
 )
 
 // KnownCategories lists valid catalog categories.
-var KnownCategories = []string{"movies", "series", "doramas", "ai_series", "kids"}
+var KnownCategories = []string{"movies", "series", "doramas", "ai_series", "kids", "concerts", "clips"}

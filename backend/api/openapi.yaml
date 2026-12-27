@@ -33,7 +33,18 @@ components:
         media_type:
           {
             type: string,
-            enum: [movie, series, dorama, ai_series, kids, adult, tv_channel],
+            enum:
+              [
+                movie,
+                series,
+                dorama,
+                ai_series,
+                kids,
+                adult,
+                tv_channel,
+                concert,
+                clip,
+              ],
           }
         category: { type: string }
         title: { type: string }
@@ -41,9 +52,12 @@ components:
         year: { type: integer }
         rating_tmdb: { type: number }
         rating_kp: { type: number }
+        rating: { type: number }
+        rating_source: { type: string }
         poster_url: { type: string }
         backdrop_url: { type: string }
         age_rating: { type: string }
+        source_url: { type: string }
         ai_engine_tags:
           type: array
           items: { type: string }
@@ -88,7 +102,17 @@ paths:
           schema:
             {
               type: string,
-              enum: [all, movies, series, doramas, ai_series, kids],
+              enum:
+                [
+                  all,
+                  movies,
+                  series,
+                  doramas,
+                  ai_series,
+                  kids,
+                  concerts,
+                  clips,
+                ],
             }
       responses:
         "200":
@@ -123,15 +147,30 @@ paths:
               type: object
               required: [media_id, title]
               properties:
-                media_id: { type: string }
-                imdb_id: { type: string }
-                title: { type: string }
-                original_title: { type: string }
-                year: { type: integer }
-                category: { type: string }
-                season: { type: integer }
-                episode: { type: integer }
-                preferred_studio: { type: string }
+                media_id: { type: string, maxLength: 200 }
+                imdb_id: { type: string, maxLength: 32 }
+                title: { type: string, maxLength: 300 }
+                original_title: { type: string, maxLength: 300 }
+                source_url: { type: string, format: uri, maxLength: 500 }
+                year: { type: integer, minimum: 1800, maximum: 2200 }
+                category:
+                  {
+                    type: string,
+                    enum:
+                      [
+                        movies,
+                        series,
+                        doramas,
+                        ai_series,
+                        kids,
+                        concerts,
+                        clips,
+                      ],
+                  }
+                season: { type: integer, minimum: 0 }
+                episode: { type: integer, minimum: 0 }
+                profile_type: { type: string, enum: [standard, kids] }
+                preferred_studio: { type: string, maxLength: 120 }
       responses:
         "200":
           description: Ranked list of StreamOption objects with TorrServer-ready stream URLs and HTTP fallbacks.
@@ -170,7 +209,7 @@ paths:
       summary: Isolated 18+ catalog (requires active unlocked X-Vault-Token)
       security:
         - BearerAuth: []
-        - VaultToken: []
+          VaultToken: []
       parameters:
         - name: q
           in: query

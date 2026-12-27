@@ -19,6 +19,11 @@ type Provider struct {
 	feeds     []manifest.AIFeed
 	clientFor func(rawURL string) *http.Client
 	logger    *zap.Logger
+
+	mu                 sync.RWMutex
+	oembedTemplates    map[string]string
+	oembedDiscovery    bool
+	oembedAllowPrivate bool
 }
 
 // NewProvider builds the AI feeds provider. Only enabled feeds with real
@@ -33,15 +38,73 @@ func NewProvider(feeds []manifest.AIFeed, clientFor func(rawURL string) *http.Cl
 	}
 	active := make([]manifest.AIFeed, 0, len(feeds))
 	for _, feed := range feeds {
-		if !feed.Enabled || manifest.IsPlaceholder(feed.URL) {
-			continue
-		}
-		if !strings.HasPrefix(feed.URL, "http://") && !strings.HasPrefix(feed.URL, "https://") {
+		if !feed.Enabled || manifest.IsPlaceholder(feed.URL) || !isHTTPURL(feed.URL) {
 			continue
 		}
 		active = append(active, feed)
 	}
 	return &Provider{feeds: active, clientFor: clientFor, logger: logger}
+}
+
+// WithOEmbed enables declarative oEmbed enrichment for feeds. Keys are feed IDs
+// from the manifest, values are oEmbed endpoint templates containing "{url}"
+// (the URL-escaped entry URL is substituted). Placeholder or malformed
+// templates are ignored with a warning. Returns the provider for chaining.
+func (p *Provider) WithOEmbed(templates map[string]string) *Provider {
+	valid := make(map[string]string, len(templates))
+	for feedID, template := range templates {
+		feedID = strings.TrimSpace(feedID)
+		template = strings.TrimSpace(template)
+		if feedID == "" || template == "" {
+			continue
+		}
+		if !validOEmbedTemplate(template) {
+			p.logger.Warn("AI oEmbed template ignored", zap.String("feed", feedID))
+			continue
+		}
+		valid[feedID] = template
+	}
+	p.mu.Lock()
+	p.oembedTemplates = valid
+	p.mu.Unlock()
+	return p
+}
+
+// WithOEmbedDiscovery enables generic oEmbed discovery (<link
+// rel="alternate" type="application/json+oembed">) for feeds without a
+// template and as a fallback when a template lookup fails. Disabled by default
+// so feeds without oEmbed never trigger extra network requests.
+func (p *Provider) WithOEmbedDiscovery(enabled bool) *Provider {
+	p.mu.Lock()
+	p.oembedDiscovery = enabled
+	p.mu.Unlock()
+	return p
+}
+
+// WithOEmbedAllowPrivate allows loopback/private oEmbed targets (httptest
+// only; production must keep the default false to prevent SSRF).
+func (p *Provider) WithOEmbedAllowPrivate(enabled bool) *Provider {
+	p.mu.Lock()
+	p.oembedAllowPrivate = enabled
+	p.mu.Unlock()
+	return p
+}
+
+func (p *Provider) oembedResolverFor(feedID string) (OEmbedResolver, bool) {
+	p.mu.RLock()
+	template := p.oembedTemplates[feedID]
+	discovery := p.oembedDiscovery
+	allowPrivate := p.oembedAllowPrivate
+	p.mu.RUnlock()
+	if template == "" && !discovery {
+		return OEmbedResolver{}, false
+	}
+	return OEmbedResolver{
+		ClientFor:         p.clientFor,
+		TemplateURL:       template,
+		FallbackDiscovery: discovery,
+		AllowPrivateHosts: allowPrivate,
+	}, true
 }
 
 // ActiveFeeds returns the number of feeds that will actually be fetched.
@@ -80,6 +143,9 @@ func (p *Provider) fetchFeed(ctx context.Context, feed manifest.AIFeed) ([]Entry
 	entries, err := ParseFeed(body, feed.Tags...)
 	if err != nil {
 		return nil, fmt.Errorf("фид %s: %w", feed.ID, err)
+	}
+	if resolver, ok := p.oembedResolverFor(feed.ID); ok {
+		entries = EnrichEntries(ctx, entries, resolver)
 	}
 	return entries, nil
 }
@@ -131,13 +197,22 @@ func (p *Provider) fetchAll(ctx context.Context) ([]feedItem, error) {
 
 func toCard(item feedItem) catalog.MediaCard {
 	entry := item.entry
+	poster := ""
+	if isHTTPURL(entry.ThumbnailURL) {
+		poster = entry.ThumbnailURL
+	}
+	source := ""
+	if isHTTPURL(entry.URL) {
+		source = entry.URL
+	}
 	card := catalog.MediaCard{
 		ID:            "ai:" + item.feed.ID + ":" + entry.ID,
 		MediaType:     "ai_series",
 		Category:      "ai_series",
 		Title:         entry.Title,
 		OriginalTitle: entry.Title,
-		PosterURL:     entry.ThumbnailURL,
+		PosterURL:     poster,
+		SourceURL:     source,
 		AIEngineTags:  entry.EngineTags,
 	}
 	if len(entry.Published) >= 4 {

@@ -21,6 +21,12 @@ type Entry struct {
 	Description  string
 	Published    string
 	EngineTags   []string
+
+	// oEmbed enrichment metadata (filled by EnrichEntries when a lookup succeeds).
+	AuthorName   string
+	AuthorURL    string
+	ProviderName string
+	OEmbedURL    string
 }
 
 var engineModels = []struct {

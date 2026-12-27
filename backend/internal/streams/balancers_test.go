@@ -3,6 +3,7 @@ package streams
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,58 @@ func (f *fakeBalancer) Search(ctx context.Context, query string) ([]StreamOption
 	f.calls++
 	return f.options, f.err
 }
+
+func TestResolverIsolatesVaultTrackersAndRejectsAdultCategory(t *testing.T) {
+	searcher := &fakeSearcher{id: "prowlarr_local", results: []torrents.Result{
+		{Title: "Film.2024.1080p", MagnetURI: "magnet:?xt=urn:btih:aaaa", InfoHash: "aaaa", Seeders: 50, Tracker: "rutracker"},
+		{Title: "Vault leak.1080p", MagnetURI: "magnet:?xt=urn:btih:bbbb", InfoHash: "bbbb", Seeders: 500, Tracker: "PornoLab"},
+		{Title: "Vault leak 2.1080p", MagnetURI: "magnet:?xt=urn:btih:cccc", InfoHash: "cccc", Seeders: 500, Tracker: "sukebei_nyaa"},
+	}}
+	resolver := NewResolver([]torrents.Searcher{searcher}, nil, time.Second)
+	resolver.SetExcludedTrackers("pornolab", "sukebei_nyaa")
+	options, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Film"})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(options) != 1 || options[0].PlayURL != "magnet:?xt=urn:btih:aaaa" {
+		t.Fatalf("isolated Vault trackers leaked into resolve: %+v", options)
+	}
+	if _, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Film", Category: "adult"}); err == nil {
+		t.Fatal("adult category must be rejected by general resolver")
+	}
+	// Namespace changes must never reuse cached entries from another manifest.
+	searcher.calls.Store(0)
+	resolver.SetCacheNamespace("gen-2")
+	if _, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Film"}); err != nil {
+		t.Fatalf("Resolve after namespace change: %v", err)
+	}
+	if searcher.calls.Load() != 1 {
+		t.Fatalf("cache namespace change must invalidate cache, searcher calls = %d", searcher.calls.Load())
+	}
+}
+
+func TestResolverAcceptsTorrentBalancerMagnetOptions(t *testing.T) {
+	hash := strings.Repeat("ab", 20)
+	magnet := "magnet:?xt=urn:btih:" + hash
+	balancer := &fakeBalancer{id: "yts", options: []StreamOption{
+		{
+			SourceID: "yts:42:" + hash, ProviderName: "yts", SourceType: "torrent",
+			Title: "Film [1080p]", Quality: "1080p", Seeders: intPtr(30),
+			MagnetURI: &magnet, PlayURL: magnet, HealthScore: 70, LowSeeders: false,
+		},
+		{SourceID: "yts:bad", SourceType: "torrent", Title: "Bad magnet", PlayURL: "magnet:?xt=urn:btih:short"},
+	}}
+	resolver := NewResolver(nil, nil, time.Second).WithBalancers(balancer)
+	options, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Film"})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(options) != 1 || options[0].SourceType != "torrent" || options[0].PlayURL != magnet || options[0].HealthScore != 70 {
+		t.Fatalf("torrent balancer option not preserved: %+v", options)
+	}
+}
+
+func intPtr(v int) *int { return &v }
 
 func TestResolverFallbackMatrixHealthyTorrentThenHLSThenLowSeed(t *testing.T) {
 	searcher := &fakeSearcher{id: "prowlarr_local", results: []torrents.Result{
@@ -61,6 +114,24 @@ func TestResolverFallbackMatrixHealthyTorrentThenHLSThenLowSeed(t *testing.T) {
 	}
 	if balancer.calls != 1 || searcher.calls.Load() != 1 {
 		t.Fatalf("cache must cover balancers too: balancer=%d searcher=%d", balancer.calls, searcher.calls.Load())
+	}
+}
+
+func TestResolverSetBalancersInvalidatesCache(t *testing.T) {
+	first := &fakeBalancer{id: "first", options: []StreamOption{{Title: "A", Quality: "1080p", PlayURL: "https://cdn.example/a.m3u8"}}}
+	second := &fakeBalancer{id: "second", options: []StreamOption{{Title: "B", Quality: "720p", PlayURL: "https://cdn.example/b.m3u8"}}}
+	resolver := NewResolver(nil, nil, time.Second).WithBalancers(first)
+	options, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "x"})
+	if err != nil || len(options) != 1 || options[0].ProviderName != "first" {
+		t.Fatalf("initial resolve: %+v, %v", options, err)
+	}
+	resolver.SetBalancers(second)
+	options, err = resolver.Resolve(context.Background(), ResolveRequest{Title: "x"})
+	if err != nil || len(options) != 1 || options[0].ProviderName != "second" {
+		t.Fatalf("after SetBalancers: %+v, %v", options, err)
+	}
+	if first.calls != 1 || second.calls != 1 {
+		t.Fatalf("cache invalidation wrong: first=%d second=%d", first.calls, second.calls)
 	}
 }
 

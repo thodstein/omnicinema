@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -138,12 +140,17 @@ func (h *handlers) iptvChannels(c *gin.Context) {
 
 func (h *handlers) streamsResolve(c *gin.Context) {
 	var req streams.ResolveRequest
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Title) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "тело запроса должно содержать title"})
 		return
 	}
-	if len([]rune(req.Title)) > 300 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "слишком длинное название"})
+	req.Title = strings.TrimSpace(req.Title)
+	if req.Title == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "тело запроса должно содержать title"})
+		return
+	}
+	if validationErr := validateResolveRequest(&req); validationErr != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationErr})
 		return
 	}
 	if h.deps.Resolver == nil {
@@ -159,6 +166,67 @@ func (h *handlers) streamsResolve(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, options)
+}
+
+var resolveMediaIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.-]{0,199}$`)
+var resolveIMDBPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{0,32}$`)
+
+// validateResolveRequest enforces strict field limits and URL/scheme checks so
+// external clients cannot inject arbitrary upstream targets into balancers.
+func validateResolveRequest(req *streams.ResolveRequest) string {
+	req.OriginalTitle = strings.TrimSpace(req.OriginalTitle)
+	req.MediaID = strings.TrimSpace(req.MediaID)
+	req.IMDBID = strings.TrimSpace(req.IMDBID)
+	req.Category = strings.TrimSpace(req.Category)
+	req.SourceURL = strings.TrimSpace(req.SourceURL)
+	req.PreferredStudio = strings.TrimSpace(req.PreferredStudio)
+	req.ProfileType = strings.TrimSpace(strings.ToLower(req.ProfileType))
+	if len([]rune(req.Title)) > 300 || len([]rune(req.OriginalTitle)) > 300 {
+		return "слишком длинное название"
+	}
+	if req.MediaID != "" && !resolveMediaIDPattern.MatchString(req.MediaID) {
+		return "media_id содержит недопустимые символы"
+	}
+	if len(req.IMDBID) > 32 || !resolveIMDBPattern.MatchString(req.IMDBID) {
+		return "некорректный imdb_id"
+	}
+	if len([]rune(req.PreferredStudio)) > 120 {
+		return "слишком длинное название студии озвучки"
+	}
+	if req.ProfileType != "" && req.ProfileType != catalog.ProfileStandard && req.ProfileType != catalog.ProfileKids {
+		return "profile_type должен быть standard или kids"
+	}
+	if req.Category != "" && req.Category != "all" {
+		if strings.EqualFold(req.Category, "adult") {
+			return "контент для взрослых доступен только через Vault"
+		}
+		known := false
+		for _, category := range catalog.KnownCategories {
+			if req.Category == category {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return "неизвестная категория"
+		}
+	}
+	if req.Year != 0 && (req.Year < 1800 || req.Year > 2200) {
+		return "некорректный год"
+	}
+	if req.Season < 0 || req.Season > 1000 || req.Episode < 0 || req.Episode > 10000 {
+		return "некорректный номер сезона или серии"
+	}
+	if req.SourceURL != "" {
+		if len(req.SourceURL) > 500 {
+			return "слишком длинный source_url"
+		}
+		parsed, err := url.Parse(req.SourceURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+			return "source_url должен быть http(s) URL"
+		}
+	}
+	return ""
 }
 
 func (h *handlers) torrentStream(c *gin.Context) {

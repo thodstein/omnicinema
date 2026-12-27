@@ -53,6 +53,16 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("cache: схема: %w", err)
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS xref_links (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		tmdb_id INTEGER NOT NULL DEFAULT 0,
+		kp_id INTEGER NOT NULL DEFAULT 0,
+		imdb_id TEXT NOT NULL DEFAULT '',
+		updated_at INTEGER NOT NULL
+	)`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("cache: схема xref: %w", err)
+	}
 	return &Store{db: db, now: time.Now}, nil
 }
 

@@ -52,6 +52,13 @@ func (c *Cache) Set(key string, value any, ttl time.Duration) {
 	c.entries[key] = cacheEntry{value: value, expires: c.now().Add(ttl)}
 }
 
+// Clear removes all in-memory entries (used when providers are hot-reloaded).
+func (c *Cache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = make(map[string]cacheEntry)
+}
+
 // Len returns the number of stored entries (used in tests).
 func (c *Cache) Len() int {
 	c.mu.Lock()

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -23,8 +25,14 @@ const (
 	DynamicTTL = 5 * time.Minute
 )
 
-// Service aggregates metadata providers.
+// DefaultKidsAllowlist is the fixed TZ white-list; manifest values may only
+// narrow (or repeat) this set, never expand it.
+var DefaultKidsAllowlist = []string{"0+", "6+", "G", "PG", "TV-Y", "TV-Y7", "TV-G"}
+
+// Service aggregates metadata providers. Providers can be hot-swapped when the
+// manifest is reloaded (SetProviders); in-flight calls keep their snapshot.
 type Service struct {
+	mu         sync.RWMutex
 	providers  []Provider
 	cache      *Cache
 	allowlist  map[string]bool
@@ -32,12 +40,78 @@ type Service struct {
 	tracker    *health.Tracker
 	logger     *zap.Logger
 	persistent *cache.Store
+	version    atomic.Uint64
+	namespace  string
+}
+
+func buildAllowlist(ratings []string) map[string]bool {
+	allowedBase := make(map[string]bool, len(DefaultKidsAllowlist))
+	for _, r := range DefaultKidsAllowlist {
+		allowedBase[NormalizeRating(r)] = true
+	}
+	allow := make(map[string]bool)
+	for _, rating := range ratings {
+		norm := NormalizeRating(rating)
+		if norm == "" {
+			continue
+		}
+		if allowedBase[norm] {
+			allow[norm] = true
+		}
+	}
+	if len(allow) == 0 {
+		for k := range allowedBase {
+			allow[k] = true
+		}
+	}
+	return allow
+}
+
+// SetKidsAllowlist updates the kids white-list on manifest hot reload. Values
+// are always intersected with the fixed TZ allowlist.
+func (s *Service) SetKidsAllowlist(ratings []string) {
+	allow := buildAllowlist(ratings)
+	s.mu.Lock()
+	s.allowlist = allow
+	s.mu.Unlock()
+	s.version.Add(1)
+	s.cache.Clear()
+}
+
+// SetCacheNamespace scopes persistent cache keys to the active manifest
+// generation (prevents stale entries across restart/hot reload).
+func (s *Service) SetCacheNamespace(namespace string) {
+	s.mu.Lock()
+	s.namespace = strings.TrimSpace(namespace)
+	s.mu.Unlock()
+	s.version.Add(1)
+	s.cache.Clear()
+}
+
+// SetProviders atomically replaces the provider set (manifest hot reload) and
+// invalidates cached catalog responses so new providers take effect at once.
+func (s *Service) SetProviders(providers []Provider) {
+	copied := make([]Provider, len(providers))
+	copy(copied, providers)
+	s.mu.Lock()
+	s.providers = copied
+	s.mu.Unlock()
+	s.version.Add(1)
+	s.cache.Clear()
 }
 
 // WithCacheStore enables the persistent SQLite second-level cache for shelves and search.
 func (s *Service) WithCacheStore(store *cache.Store) *Service {
 	s.persistent = store
 	return s
+}
+
+func (s *Service) snapshot() ([]Provider, uint64, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Provider, len(s.providers))
+	copy(out, s.providers)
+	return out, s.version.Load(), s.namespace
 }
 
 // Options configures a Service.
@@ -58,15 +132,7 @@ func NewService(opts Options) *Service {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 4500 * time.Millisecond
 	}
-	allow := make(map[string]bool)
-	for _, rating := range opts.Allowlist {
-		allow[NormalizeRating(rating)] = true
-	}
-	if len(allow) == 0 {
-		for _, rating := range []string{"0+", "6+", "G", "PG", "TV-Y", "TV-Y7", "TV-G"} {
-			allow[NormalizeRating(rating)] = true
-		}
-	}
+	allow := buildAllowlist(opts.Allowlist)
 	if opts.Logger == nil {
 		opts.Logger = zap.NewNop()
 	}
@@ -87,14 +153,17 @@ func NormalizeRating(rating string) string {
 
 // AllowedForKids reports whether a card passes the strict kids allowlist.
 func (s *Service) AllowedForKids(card MediaCard) bool {
-	if card.MediaType == "adult" {
+	if card.MediaType == "adult" || card.Category == "adult" {
 		return false
 	}
 	rating := NormalizeRating(card.AgeRating)
 	if rating == "" {
 		return false
 	}
-	return s.allowlist[rating]
+	s.mu.RLock()
+	allowed := s.allowlist[rating]
+	s.mu.RUnlock()
+	return allowed
 }
 
 // Search merges providers for the given profile and category.
@@ -106,7 +175,8 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 	if category == "all" {
 		category = ""
 	}
-	cacheKey := fmt.Sprintf("search:%s:%s:%s", profileType, category, strings.ToLower(query))
+	providers, version, namespace := s.snapshot()
+	cacheKey := fmt.Sprintf("%s:v%d:search:%s:%s:%s", namespace, version, profileType, category, strings.ToLower(query))
 	if cached, ok := s.cache.Get(cacheKey); ok {
 		return cloneCards(cached.([]MediaCard)), nil
 	}
@@ -127,8 +197,8 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 		provider string
 		cards    []MediaCard
 	}
-	results := make([]result, len(s.providers))
-	for i, provider := range s.providers {
+	results := make([]result, len(providers))
+	for i, provider := range providers {
 		i, provider := i, provider
 		if !providerServes(provider, category) {
 			continue
@@ -157,7 +227,7 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 
 	var merged []MediaCard
 	successes := 0
-	for i, provider := range s.providers {
+	for i, provider := range providers {
 		if !providerServes(provider, category) {
 			continue
 		}
@@ -166,10 +236,10 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 			merged = append(merged, results[i].cards...)
 		}
 	}
-	if successes == 0 && len(s.providers) > 0 {
+	if successes == 0 && len(providers) > 0 {
 		return nil, errors.New("ни один провайдер метаданных не ответил")
 	}
-	merged = s.finalize(filterByCategory(merged, category), profileType)
+	merged = s.finalize(ctx, filterByCategory(merged, category), profileType)
 	s.cache.Set(cacheKey, merged, DynamicTTL)
 	if s.persistent != nil {
 		if data, err := json.Marshal(merged); err == nil {
@@ -197,7 +267,8 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 	if category == "all" {
 		category = ""
 	}
-	cacheKey := fmt.Sprintf("home:%s:%s", profileType, category)
+	providers, version, namespace := s.snapshot()
+	cacheKey := fmt.Sprintf("%s:v%d:home:%s:%s", namespace, version, profileType, category)
 	if cached, ok := s.cache.Get(cacheKey); ok {
 		return cloneShelves(cached.([]Shelf)), nil
 	}
@@ -214,8 +285,8 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 	groupCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	var group errgroup.Group
-	shelfResults := make([][]Shelf, len(s.providers))
-	for i, provider := range s.providers {
+	shelfResults := make([][]Shelf, len(providers))
+	for i, provider := range providers {
 		homeProvider, ok := provider.(HomeProvider)
 		if !ok || !providerServes(provider, category) {
 			continue
@@ -247,12 +318,12 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 	index := map[string]int{}
 	for _, list := range shelfResults {
 		for _, shelf := range list {
-			shelf.Items = s.finalize(shelf.Items, profileType)
+			shelf.Items = s.finalize(ctx, shelf.Items, profileType)
 			if len(shelf.Items) == 0 {
 				continue
 			}
 			if pos, ok := index[shelf.ID]; ok {
-				shelves[pos].Items = s.finalize(append(shelves[pos].Items, shelf.Items...), profileType)
+				shelves[pos].Items = s.finalize(ctx, append(shelves[pos].Items, shelf.Items...), profileType)
 				continue
 			}
 			index[shelf.ID] = len(shelves)
@@ -271,12 +342,32 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 	return cloneShelves(shelves), nil
 }
 
-// finalize applies profile filtering and cross-provider deduplication.
-func (s *Service) finalize(cards []MediaCard, profileType string) []MediaCard {
+// finalize applies cross-reference enrichment, profile filtering and
+// cross-provider deduplication.
+func (s *Service) finalize(ctx context.Context, cards []MediaCard, profileType string) []MediaCard {
+	if s.persistent != nil && len(cards) > 0 {
+		// Two passes so links learned from later cards propagate to earlier ones
+		// (imdb ↔ tmdb ↔ kp union stored in SQLite).
+		for pass := 0; pass < 2; pass++ {
+			changed := false
+			for i := range cards {
+				ref, err := s.persistent.UpsertXRef(ctx, cardXRef(cards[i]))
+				if err != nil || ref.Empty() {
+					continue
+				}
+				if applyXRef(&cards[i], ref) {
+					changed = true
+				}
+			}
+			if !changed {
+				break
+			}
+		}
+	}
 	filtered := make([]MediaCard, 0, len(cards))
 	seen := make(map[string]bool, len(cards))
 	for _, card := range cards {
-		if card.MediaType == "adult" {
+		if card.MediaType == "adult" || card.Category == "adult" {
 			continue
 		}
 		if profileType == ProfileKids && !s.AllowedForKids(card) {
@@ -302,6 +393,40 @@ func (s *Service) finalize(cards []MediaCard, profileType string) []MediaCard {
 		return filtered[i].Title < filtered[j].Title
 	})
 	return filtered
+}
+
+func cardXRef(card MediaCard) cache.XRef {
+	ref := cache.XRef{}
+	if card.TMDBID != nil {
+		ref.TMDBID = *card.TMDBID
+	}
+	if card.KPID != nil {
+		ref.KPID = *card.KPID
+	}
+	if card.IMDBID != nil {
+		ref.IMDBID = *card.IMDBID
+	}
+	return ref
+}
+
+func applyXRef(card *MediaCard, ref cache.XRef) bool {
+	changed := false
+	if ref.TMDBID > 0 && (card.TMDBID == nil || *card.TMDBID == 0) {
+		id := ref.TMDBID
+		card.TMDBID = &id
+		changed = true
+	}
+	if ref.KPID > 0 && (card.KPID == nil || *card.KPID == 0) {
+		id := ref.KPID
+		card.KPID = &id
+		changed = true
+	}
+	if ref.IMDBID != "" && (card.IMDBID == nil || *card.IMDBID == "") {
+		id := ref.IMDBID
+		card.IMDBID = &id
+		changed = true
+	}
+	return changed
 }
 
 func dedupeKeys(card MediaCard) []string {
