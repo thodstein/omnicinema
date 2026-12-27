@@ -303,6 +303,20 @@ build 14.
 
 **Run 15** (push `cf2e84b`, TTL-кэш `Resolver` 5 минут): все job'ы `success`, `auto-latest` и ветка `updates` — build 15.
 
+### 2026-12-27 — M2: матрица fallback `healthy torrent → HTTP/HLS → low-seed torrent`
+
+- **`internal/streams`:** интерфейс `Balancer` (`ID`, `Search → []StreamOption`) и `Resolver.WithBalancers(...)`:
+  балансеры опрашиваются параллельно с торрент-агрегаторами в том же жёстком таймауте, с health-трекингом и
+  circuit breaker; у HLS/HTTP-опций валидируется `play_url` (только `http(s)://`), нормализуются `provider_name`,
+  `source_id`, `source_type` (по умолчанию `hls`), `LowSeeders=false`, `health_score` по `Resolution_Weight` и латентности;
+  работает режим «только балансеры» (без торрент-агрегаторов). Сортировка по матрице ТЗ: здоровые торренты (≥5 сидов) →
+  HTTP/HLS-балансеры → торренты с `seeders < 5`; кэш 5 минут покрывает и результаты балансеров.
+- **Тесты:** `balancers_test.go` — порядок healthy torrent → HLS → low-seed torrent, фильтрация невалидных URL,
+  балл HLS, кэш, только-балансеры, изоляция отказа (circuit breaker) и ошибка при отказе всех источников.
+- **Проверки:** `go vet ./...` PASS, `go test ./...` PASS (17 пакетов), guard `all` — 7/7.
+- **Остаток M2:** конкретные сетевые адаптеры Kodik/Rezka/Collaps/Alloha (парсеры внешних API после сверки актуальных
+  эндпоинтов; требуют `base_url` в манифесте) — подключаются через `WithBalancers` без изменения ядра; SQLite-кэш.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown

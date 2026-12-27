@@ -65,12 +65,25 @@ type resolveCacheEntry struct {
 // short dynamic TTL cache (TZ §2.1: 5 minutes for dynamic data).
 type Resolver struct {
 	searchers []torrents.Searcher
+	balancers []Balancer
 	tracker   *health.Tracker
 	timeout   time.Duration
 	ttl       time.Duration
 	now       func() time.Time
 	mu        sync.Mutex
 	cache     map[string]resolveCacheEntry
+}
+
+// Balancer is implemented by HTTP/HLS balancer adapters (Kodik, Rezka, Collaps, Alloha).
+type Balancer interface {
+	ID() string
+	Search(ctx context.Context, query string) ([]StreamOption, error)
+}
+
+// WithBalancers registers HTTP/HLS fallback balancers queried in parallel with torrent aggregators.
+func (r *Resolver) WithBalancers(balancers ...Balancer) *Resolver {
+	r.balancers = append(r.balancers, balancers...)
+	return r
 }
 
 // NewResolver creates a stream resolver.
@@ -122,8 +135,8 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 	if query == "" {
 		return nil, errors.New("не указано название для поиска")
 	}
-	if len(r.searchers) == 0 {
-		return nil, errors.New("не настроены торрент-агрегаторы")
+	if len(r.searchers) == 0 && len(r.balancers) == 0 {
+		return nil, errors.New("не настроены торрент-агрегаторы и балансеры")
 	}
 	preferred := release.NormalizeStudio(req.PreferredStudio)
 	key := r.cacheKey(query, preferred)
@@ -209,14 +222,83 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 			options = append(options, option)
 		}
 	}
+	// HTTP/HLS balancers run in parallel within the same hard deadline.
+	if len(r.balancers) > 0 {
+		var bg errgroup.Group
+		type balHit struct {
+			id      string
+			options []StreamOption
+			latency int
+			ok      bool
+		}
+		bhits := make([]balHit, len(r.balancers))
+		for i, balancer := range r.balancers {
+			i, balancer := i, balancer
+			if r.tracker != nil && !r.tracker.IsAvailable(balancer.ID()) {
+				continue
+			}
+			bg.Go(func() error {
+				started := time.Now()
+				found, err := balancer.Search(groupCtx, query)
+				latency := int(time.Since(started).Milliseconds())
+				if err != nil {
+					if r.tracker != nil {
+						r.tracker.RecordFailure(balancer.ID(), err)
+					}
+					return nil
+				}
+				if r.tracker != nil {
+					r.tracker.RecordSuccess(balancer.ID(), time.Since(started))
+				}
+				bhits[i] = balHit{id: balancer.ID(), options: found, latency: latency, ok: true}
+				return nil
+			})
+		}
+		_ = bg.Wait()
+		for _, bh := range bhits {
+			if !bh.ok {
+				continue
+			}
+			successes++
+			for _, opt := range bh.options {
+				if opt.SourceType == "" {
+					opt.SourceType = "hls"
+				}
+				if opt.ProviderName == "" {
+					opt.ProviderName = bh.id
+				}
+				if opt.SourceID == "" {
+					opt.SourceID = bh.id + ":" + opt.Title
+				}
+				opt.PlayURL = strings.TrimSpace(opt.PlayURL)
+				if opt.PlayURL == "" || !(strings.HasPrefix(opt.PlayURL, "http://") || strings.HasPrefix(opt.PlayURL, "https://")) {
+					continue
+				}
+				opt.LowSeeders = false
+				opt.HealthScore = scoring.Score(0, opt.Quality, false, bh.latency)
+				options = append(options, opt)
+			}
+		}
+	}
 	if successes == 0 {
-		return nil, errors.New("ни один торрент-агрегатор не ответил")
+		return nil, errors.New("ни один источник потоков не ответил")
 	}
 	// TZ: seeders < 5 demotes a torrent behind healthy options; within a group
 	// higher score wins.
+	// Fallback matrix: healthy torrents (>=5 seeds) → HTTP/HLS balancers → low-seed torrents.
+	rank := func(opt StreamOption) int {
+		if opt.SourceType != "torrent" {
+			return 1
+		}
+		if opt.LowSeeders {
+			return 2
+		}
+		return 0
+	}
 	sort.SliceStable(options, func(i, j int) bool {
-		if options[i].LowSeeders != options[j].LowSeeders {
-			return !options[i].LowSeeders
+		ri, rj := rank(options[i]), rank(options[j])
+		if ri != rj {
+			return ri < rj
 		}
 		return options[i].HealthScore > options[j].HealthScore
 	})
