@@ -332,6 +332,9 @@ build 14.
 - **Остаток M2:** адаптеры Kodik/Rezka/Collaps/Alloha (нужна сверка актуальных API источников + `base_url` в манифесте),
   SQLite-кэш.
 
+**Run 17** (push `5ae6423`, key-free MP4-балансер `itunes_preview`): все job'ы `success`, `auto-latest` и ветка `updates` —
+build 17 (`released_at 2026-12-27T13:41:24Z`).
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
