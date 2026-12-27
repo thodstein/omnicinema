@@ -94,14 +94,14 @@ func parseXMLTVTime(value string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (s *Service) fetchEPG(ctx context.Context) (map[string][]Program, error) {
-	if len(s.epgURLs) == 0 {
+func (s *Service) fetchEPG(ctx context.Context, epgURLs []string) (map[string][]Program, error) {
+	if len(epgURLs) == 0 {
 		return nil, nil
 	}
 	merged := map[string][]Program{}
 	successes := 0
 	var firstErr error
-	for _, rawURL := range s.epgURLs {
+	for _, rawURL := range epgURLs {
 		if manifest.IsPlaceholder(rawURL) {
 			continue
 		}

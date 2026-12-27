@@ -20,6 +20,9 @@ func TestMediaFeedsSearchHomeAndOEmbed(t *testing.T) {
 				<item><title>Acoustic Session</title><link>`+serverURL(r)+`/watch/2</link><guid>yt:2</guid><pubDate>Fri, 26 Dec 2026 10:00:00 +0000</pubDate><enclosure url="https://img.example/2.jpg"/></item>
 			</channel></rss>`)
 		case "/oembed":
+			if strings.Contains(r.URL.Query().Get("url"), "/watch/2") {
+				t.Errorf("oEmbed must not be called for entries that already have title and thumbnail")
+			}
 			if r.URL.Query().Get("format") != "json" || !strings.Contains(r.URL.Query().Get("url"), "/watch/") {
 				w.WriteHeader(http.StatusBadRequest)
 				return

@@ -47,3 +47,43 @@ func TestPersistentSQLiteCacheForSearchAndHome(t *testing.T) {
 		t.Fatalf("persistent cache hits must not call providers again: calls = %d", provider.calls.Load())
 	}
 }
+
+func TestCatalogHotReloadNamespaceAndKidsAllowlist(t *testing.T) {
+	store, err := cache.Open(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatalf("cache.Open: %v", err)
+	}
+	defer store.Close()
+
+	provider := &fakeProvider{id: "tmdb", categories: []string{"movies", "kids"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+		return []MediaCard{{ID: "tmdb:1", MediaType: "movie", Category: "movies", Title: "Дюна", AgeRating: "PG"}}, nil
+	}}
+	service := NewService(Options{Providers: []Provider{provider}, Allowlist: []string{"0+", "PG"}}).WithCacheStore(store)
+	if cards, err := service.Search(context.Background(), "дюна", ProfileStandard, "movies"); err != nil || len(cards) != 1 {
+		t.Fatalf("first search: %+v, %v", cards, err)
+	}
+	if provider.calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", provider.calls.Load())
+	}
+	service.SetCacheNamespace("manifest-gen-2")
+	if _, err := service.Search(context.Background(), "дюна", ProfileStandard, "movies"); err != nil {
+		t.Fatalf("search after namespace change: %v", err)
+	}
+	if provider.calls.Load() != 2 {
+		t.Fatalf("namespace change must bypass persistent cache: calls = %d", provider.calls.Load())
+	}
+	// Kids allowlist reload can only narrow the fixed TZ white-list; R never
+	// becomes allowed even if a manifest tries to add it.
+	service.SetKidsAllowlist([]string{"0+", "R"})
+	service.SetCacheNamespace("manifest-gen-3")
+	kids, err := service.Search(context.Background(), "дюна", ProfileKids, "")
+	if err != nil || len(kids) != 0 {
+		t.Fatalf("narrowed allowlist must drop PG cards: %+v, %v", kids, err)
+	}
+	if service.AllowedForKids(MediaCard{AgeRating: "R", Category: "movies"}) {
+		t.Fatal("R must never pass kids allowlist")
+	}
+	if !service.AllowedForKids(MediaCard{AgeRating: "0+", Category: "movies"}) {
+		t.Fatal("0+ must pass kids allowlist")
+	}
+}

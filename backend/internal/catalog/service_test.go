@@ -121,7 +121,7 @@ func TestSearchPartialFailureAndAllFailed(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf("partial result expected, got %v, %v", got, err)
 	}
-	state, ok := tracker.Get("kp")
+	state, ok := tracker.Get("catalog:kp")
 	if !ok || state.Status != health.StatusDegraded || state.ConsecutiveFailures != 1 {
 		t.Fatalf("failed provider must be recorded in tracker: %+v (tracked=%v)", state, ok)
 	}
@@ -137,7 +137,7 @@ func TestSearchValidatesQueryAndSkipsCooldownProviders(t *testing.T) {
 		t.Fatal("empty query must fail")
 	}
 	tracker := health.NewTracker(1, time.Hour)
-	tracker.RecordFailure("tmdb", errors.New("down"))
+	tracker.RecordFailure("catalog:tmdb", errors.New("down"))
 	provider := &fakeProvider{id: "tmdb", categories: []string{"movies"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
 		t.Fatal("provider in cooldown must not be called")
 		return nil, nil

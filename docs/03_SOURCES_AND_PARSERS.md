@@ -200,10 +200,23 @@ torrent_indexers` из выдачи и кэша; `category=adult` в `/streams/r
   URL/поисковой строки; `/api/v1/vault/*` требует одновременно `Bearer` и `X-Vault-Token` (AND в openapi).
 - **Валидация входа:** `/streams/resolve` ограничивает длины `title/original_title/imdb_id/media_id/source_url`,
   проверяет `source_url` только как `http(s)` без userinfo, `category` из `KnownCategories` (без `adult`), `year`,
-  `season/episode`, `profile_type`; Dailymotion/AniLibria/YTS извлекают только строгие id (`[A-Za-z0-9_-]{1,32}`/числа);
+  `season/episode`, `profile_type`; JSON-тело запросов `/streams/resolve` и `/torrents/stream` ограничено 64 КиБ (413);
+  Dailymotion/AniLibria/YTS извлекают только строгие id (`[A-Za-z0-9_-]{1,32}`/числа);
   URL-поля карточек (`poster_url`, `source_url`, `embed_url`) проходят проверку схемы `http(s)`; домены новых
   провайдеров берутся только из `base_url`/`player_base_url` манифеста; `manifest.Validate` требует абсолютный `http(s)`
-  URL и запрещает сертификации детей вне белого списка ТЗ.
+  URL, `certifications_allowlist` для всех включённых kids-провайдеров и запрещает сертификации детей вне белого списка
+  ТЗ.
+- **Балансеры и circuit breaker:** `streams.ApplicableBalancer` (`AppliesTo`) пропускает неприменимые запросы (YTS —
+  только фильмы; AniLibria/Dailymotion — только при наличии id/URL); пустая выдача не считается ошибкой источника; YTS
+  фильтрует по `year` и `imdb_id`; ключи health-трекера разведены (`catalog:*` для метаданных, `balancer:*` для
+  балансеров, id поисковиков без изменений), поэтому сбой балансера не отключает одноимённый metadata-провайдер.
+- **Кэш и hot reload:** сеттеры `catalog.Service` и `streams.Resolver` меняют конфиг, версию и in-memory кэш под одной
+  блокировкой; `SetExcludedTrackers` инкрементит генерацию ключа (persistent SQLite больше не отдаёт старые adult-записи);
+  hot reload применяет runtime-настройки раньше публикации провайдеров/балансеров, обновляет IPTV
+  (`iptv.Service.SetSources`), Vault-адаптеры и Kids allowlist; `warmShelves` запускается после инициализации cache/runtime;
+  `manifest.Loader` не уведомляет подписчиков при неизменившемся манифесте (remote/local).
+- **TMDB kids:** Home дополнительно проверяет `genres_include` локально и рассматривает до 20 кандидатов на медиа-тип
+  (fail-closed по сертификатам).
 - **oEmbed (M1.4):** `internal/ai/oembed.go` — шаблон с `{url}` (URL-escape) или generic discovery; лимит ответа 1 МиБ,
   параллельность 8, ошибки/таймауты не ломают фид; существующие `Title`/`ThumbnailURL` не перезаписываются. SSRF-защита:
   `ValidateOEmbedTarget` отклоняет loopback/private/link-local/локальные имена и DNS-ответы в приватные IP, проверяет

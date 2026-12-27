@@ -486,6 +486,17 @@ build 17 (`released_at 2026-12-27T13:41:24Z`).
       фильтруют не-http(s) URL.
     - Тесты: stream isolation/namespace/torrent-балансер, vault hot-swap/санитизация, manifest strict URLs/kids/adapters,
       API resolve validation, oEmbed SSRF, Dailymotion traversal; live AniList/Kitsu/YTS/AniLibria проверены.
+    - **Дополнительно по ревью (follow-up):** балансеры получили `AppliesTo` (YTS — только фильмы, AniLibria/Dailymotion —
+      только по id/URL), «ничего не найдено» возвращается пустым успехом без удара по circuit breaker; health-ключи
+      разведены (`catalog:*`, `balancer:*`), `/health` показывает динамические состояния; YTS фильтрует по `year`/`imdb_id`;
+      `tmdb_kids` Home проверяет жанры локально и смотрит до 20 кандидатов на тип; сеттеры `catalog.Service` и
+      `streams.Resolver` публикуют конфиг/версию/сброс кэша атомарно, `SetExcludedTrackers` меняет генерацию
+      persistent-кэша; hot reload применяет runtime-настройки до новых провайдеров/балансеров, IPTV обновляется
+      (`iptv.Service.SetSources`), `warmShelves` стартует после cache/runtime; `manifest.Loader` не уведомляет при
+      неизменившемся манифесте (remote и local); лимит JSON-тела 64 КиБ (413); oEmbed в `media_feeds` вызывается только
+      для записей с пустым title/thumbnail; fallback-id для записей фида без id; openapi описывает `VaultItem` и
+      `all` в категориях resolve; Rust guard синхронизирован (concerts/clips, media_feeds, tube_adapters, kids
+      allowlist, типизированные провайдеры).
   - `catalog.KnownCategories` и openapi: `concerts`, `clips`; MediaCard enum `concert`/`clip`; guard Rust `CATEGORIES`
     расширен.
   - **Vault 18+:** `internal/vault` — интерфейс `Adapter` + `WithAdapters`, параллельный merge изолированных

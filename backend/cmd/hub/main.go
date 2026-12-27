@@ -147,7 +147,6 @@ func run() error {
 		Logger:    logger,
 	})
 	logger.Info("catalog providers registered", zap.Int("count", len(providers)))
-	go warmShelves(rootCtx, catalogService, logger)
 
 	// Torrent aggregators (local services => direct transport) + stream pipeline.
 	searchers := []torrents.Searcher{
@@ -316,22 +315,31 @@ func run() error {
 		resolver.SetCacheNamespace(namespace)
 		vaultService.SetIsolatedIndexers(m.AdultVaultSources.TorrentIndexers)
 		vaultService.SetAdapters(buildVaultAdapters(m)...)
+		iptvService.SetSources(
+			m.IPTVSources.Playlists,
+			m.IPTVSources.EPGXMLTVURLs,
+			time.Duration(m.IPTVSources.AutoRefreshHours)*time.Hour,
+		)
 		return namespace
 	}
 	applyManifestRuntime(snap.Manifest, snap.Raw)
+	// Warm shelves only after cache store and manifest runtime settings are in
+	// place (no startup race on Service.persistent/allowlist/namespace).
+	go warmShelves(rootCtx, catalogService, logger)
 
 	// Hot reload: rebuild metadata providers, balancers, Vault adapters and
 	// isolation/allowlist settings after a successful manifest refresh without
-	// restarting Hub.
+	// restarting Hub. Runtime settings are applied first, then new providers
+	// and balancers are published atomically.
 	unsubscribe := loader.Subscribe(func(newSnap *manifest.Snapshot) {
 		if newSnap == nil || newSnap.Manifest == nil {
 			return
 		}
+		namespace := applyManifestRuntime(newSnap.Manifest, newSnap.Raw)
 		newProviders := buildProviders(cfg, newSnap.Manifest, split, logger)
 		catalogService.SetProviders(newProviders)
 		newBalancers, _ := buildBalancers(newSnap.Manifest)
 		resolver.SetBalancers(newBalancers...)
-		namespace := applyManifestRuntime(newSnap.Manifest, newSnap.Raw)
 		logger.Info("манифест перечитан: провайдеры и балансеры обновлены",
 			zap.String("version", newSnap.Manifest.ManifestVersion),
 			zap.String("cache_namespace", namespace),
@@ -341,20 +349,25 @@ func run() error {
 	})
 	defer unsubscribe()
 
+	healthProviders := make([]string, 0, 6+len(balancerIDs))
+	healthProviders = append(healthProviders,
+		"torrserver", "prowlarr", "jacred", "pocketbase", "prowlarr_local", "jacred_local",
+	)
+	for _, id := range balancerIDs {
+		healthProviders = append(healthProviders, streams.BalancerHealthID(id))
+	}
 	router := api.NewRouter(api.Deps{
-		Token:      cfg.HubAPIToken,
-		Manifest:   loader,
-		Health:     tracker,
-		Catalog:    catalogService,
-		Resolver:   resolver,
-		Streamer:   streamer,
-		IPTV:       iptvService,
-		Vault:      vaultService,
-		VaultToken: cfg.VaultToken,
-		Logger:     logger,
-		HealthProviders: append([]string{
-			"torrserver", "prowlarr", "jacred", "pocketbase", "prowlarr_local", "jacred_local",
-		}, balancerIDs...),
+		Token:           cfg.HubAPIToken,
+		Manifest:        loader,
+		Health:          tracker,
+		Catalog:         catalogService,
+		Resolver:        resolver,
+		Streamer:        streamer,
+		IPTV:            iptvService,
+		Vault:           vaultService,
+		VaultToken:      cfg.VaultToken,
+		Logger:          logger,
+		HealthProviders: healthProviders,
 	})
 	if cfg.HubAPIToken == "" {
 		logger.Warn("HUB_API_TOKEN не задан — API будет отвечать 503 до настройки токена")
@@ -531,10 +544,16 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 		if !p.Enabled {
 			continue
 		}
+		allowed := p.CertificationsAllow
+		if entry.Section == "kids" && len(allowed) == 0 {
+			// Defense in depth: manifest validation already rejects this, but a
+			// constructed manifest must never expose unfiltered kids content.
+			allowed = m.KidsAllowlist()
+		}
 		switch p.Type {
 		case "yts":
 			opts := yts.Options{
-				ID: p.ID, AllowedRatings: p.CertificationsAllow,
+				ID: p.ID, AllowedRatings: allowed,
 				Genre: p.Genre, ShelfTitle: p.ShelfTitle,
 			}
 			if entry.Section == "kids" {
@@ -552,7 +571,7 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			}
 			opts := anilibria.Options{
 				Category: "doramas", MediaType: "dorama",
-				ShelfTitle: p.ShelfTitle, AllowedRatings: p.CertificationsAllow, Genre: genre,
+				ShelfTitle: p.ShelfTitle, AllowedRatings: allowed, Genre: genre,
 			}
 			if entry.Section == "kids" {
 				opts.Category = "kids"
@@ -561,7 +580,7 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 		case "kitsu":
 			opts := kitsu.Options{
 				ID: p.ID, Category: "doramas", MediaType: "dorama",
-				ShelfTitle: p.ShelfTitle, AllowedRatings: p.CertificationsAllow,
+				ShelfTitle: p.ShelfTitle, AllowedRatings: allowed,
 			}
 			if entry.Section == "kids" {
 				opts.Category = "kids"

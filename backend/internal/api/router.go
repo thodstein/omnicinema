@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -138,9 +139,21 @@ func (h *handlers) iptvChannels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"channels": filtered, "total": len(filtered)})
 }
 
+const maxJSONBodyBytes = 64 << 10
+
+func isBodyTooLarge(err error) bool {
+	var maxErr *http.MaxBytesError
+	return errors.As(err, &maxErr)
+}
+
 func (h *handlers) streamsResolve(c *gin.Context) {
 	var req streams.ResolveRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
 	if err := c.ShouldBindJSON(&req); err != nil {
+		if isBodyTooLarge(err) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "тело запроса слишком большое"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "тело запроса должно содержать title"})
 		return
 	}
@@ -231,7 +244,12 @@ func validateResolveRequest(req *streams.ResolveRequest) string {
 
 func (h *handlers) torrentStream(c *gin.Context) {
 	var req streams.StreamRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
 	if err := c.ShouldBindJSON(&req); err != nil {
+		if isBodyTooLarge(err) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "тело запроса слишком большое"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "некорректное тело запроса"})
 		return
 	}
@@ -283,6 +301,31 @@ func requireBearer(token string) gin.HandlerFunc {
 	}
 }
 
+// healthProviderNames returns the configured provider names plus every
+// dynamically tracked name (catalog:*, balancer:*, searchers) without
+// duplicates.
+func (h *handlers) healthProviderNames() []string {
+	names := make([]string, 0, len(h.deps.HealthProviders))
+	seen := make(map[string]bool, len(h.deps.HealthProviders))
+	for _, name := range h.deps.HealthProviders {
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	if h.deps.Health != nil {
+		extra := h.deps.Health.Names()
+		sort.Strings(extra)
+		for _, name := range extra {
+			if !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
 func (h *handlers) health(c *gin.Context) {
 	snap := h.deps.Manifest.Active()
 	if snap == nil {
@@ -291,7 +334,7 @@ func (h *handlers) health(c *gin.Context) {
 	}
 	providers := []health.ProviderState{}
 	if h.deps.Health != nil {
-		providers = h.deps.Health.Snapshot(h.deps.HealthProviders)
+		providers = h.deps.Health.Snapshot(h.healthProviderNames())
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "ok",
@@ -314,7 +357,7 @@ func (h *handlers) sourcesManifest(c *gin.Context) {
 	}
 	providers := []health.ProviderState{}
 	if h.deps.Health != nil {
-		providers = h.deps.Health.Snapshot(h.deps.HealthProviders)
+		providers = h.deps.Health.Snapshot(h.healthProviderNames())
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"manifest":      snap.Manifest,

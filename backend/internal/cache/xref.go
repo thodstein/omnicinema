@@ -159,5 +159,3 @@ func (s *Store) CountXRefs(ctx context.Context) (int, error) {
 	}
 	return count, nil
 }
-
-var _ = sql.ErrNoRows

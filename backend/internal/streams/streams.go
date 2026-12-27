@@ -89,14 +89,16 @@ func (r *Resolver) SetBalancers(balancers ...Balancer) *Resolver {
 	copy(copied, balancers)
 	r.cfgMu.Lock()
 	r.balancers = copied
-	r.cfgMu.Unlock()
 	r.balVersion.Add(1)
-	r.invalidateCache()
+	r.invalidateCacheLocked()
+	r.cfgMu.Unlock()
 	return r
 }
 
 // SetExcludedTrackers defines tracker names whose results must never appear
-// in the general resolve pipeline (isolated 18+ Vault indexers).
+// in the general resolve pipeline (isolated 18+ Vault indexers). The cache
+// generation is bumped so persistent SQLite entries from before the change can
+// never be served.
 func (r *Resolver) SetExcludedTrackers(names ...string) *Resolver {
 	excluded := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -106,8 +108,9 @@ func (r *Resolver) SetExcludedTrackers(names ...string) *Resolver {
 	}
 	r.cfgMu.Lock()
 	r.excluded = excluded
+	r.balVersion.Add(1)
+	r.invalidateCacheLocked()
 	r.cfgMu.Unlock()
-	r.invalidateCache()
 	return r
 }
 
@@ -117,8 +120,9 @@ func (r *Resolver) SetExcludedTrackers(names ...string) *Resolver {
 func (r *Resolver) SetCacheNamespace(namespace string) *Resolver {
 	r.cfgMu.Lock()
 	r.namespace = strings.TrimSpace(namespace)
+	r.balVersion.Add(1)
+	r.invalidateCacheLocked()
 	r.cfgMu.Unlock()
-	r.invalidateCache()
 	return r
 }
 
@@ -129,6 +133,13 @@ func (r *Resolver) isExcludedTracker(tracker string) bool {
 }
 
 func (r *Resolver) invalidateCache() {
+	r.mu.Lock()
+	r.cache = make(map[string]resolveCacheEntry)
+	r.mu.Unlock()
+}
+
+// invalidateCacheLocked clears the in-memory cache while cfgMu is held.
+func (r *Resolver) invalidateCacheLocked() {
 	r.mu.Lock()
 	r.cache = make(map[string]resolveCacheEntry)
 	r.mu.Unlock()
@@ -159,6 +170,20 @@ type Balancer interface {
 type RequestBalancer interface {
 	ID() string
 	SearchRequest(ctx context.Context, req ResolveRequest) ([]StreamOption, error)
+}
+
+// ApplicableBalancer is an optional contract for adapters that only serve a
+// subset of requests (e.g. YTS movies only, Dailymotion/AniLibria by id).
+// Inapplicable balancers are skipped before any goroutine or health failure is
+// recorded.
+type ApplicableBalancer interface {
+	AppliesTo(req ResolveRequest) bool
+}
+
+// BalancerHealthID returns the health-tracker key of a balancer. The prefix
+// avoids collisions with catalog metadata providers sharing the same id.
+func BalancerHealthID(id string) string {
+	return "balancer:" + strings.TrimSpace(id)
 }
 
 // WithBalancers registers HTTP/HLS fallback balancers queried in parallel with torrent aggregators.
@@ -296,10 +321,14 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 			return nil
 		})
 	}
-	// HTTP/HLS balancers run in parallel with torrent aggregators in the same hard deadline.
+	// HTTP/HLS/torrent balancers run in parallel with torrent aggregators in the same hard deadline.
 	for i, balancer := range balancers {
 		i, balancer := i, balancer
-		if r.tracker != nil && !r.tracker.IsAvailable(balancer.ID()) {
+		if applicable, ok := balancer.(ApplicableBalancer); ok && !applicable.AppliesTo(req) {
+			continue
+		}
+		trackerID := BalancerHealthID(balancer.ID())
+		if r.tracker != nil && !r.tracker.IsAvailable(trackerID) {
 			continue
 		}
 		group.Go(func() error {
@@ -316,12 +345,12 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 			latency := int(time.Since(started).Milliseconds())
 			if err != nil {
 				if r.tracker != nil {
-					r.tracker.RecordFailure(balancer.ID(), err)
+					r.tracker.RecordFailure(trackerID, err)
 				}
 				return nil
 			}
 			if r.tracker != nil {
-				r.tracker.RecordSuccess(balancer.ID(), time.Since(started))
+				r.tracker.RecordSuccess(trackerID, time.Since(started))
 			}
 			bhits[i] = balHit{id: balancer.ID(), options: found, latency: latency, ok: true}
 			return nil

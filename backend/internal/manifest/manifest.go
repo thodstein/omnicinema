@@ -355,24 +355,41 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("metadata_providers.%s: дублирующийся id %q", section.name, provider.ID)
 			}
 			seen[provider.ID] = true
-			for _, rawURL := range []string{provider.BaseURL, provider.PlayerBaseURL} {
-				if strings.TrimSpace(rawURL) == "" {
+			for _, target := range []struct {
+				field string
+				value string
+			}{
+				{"base_url", provider.BaseURL},
+				{"player_base_url", provider.PlayerBaseURL},
+			} {
+				rawURL := strings.TrimSpace(target.value)
+				if rawURL == "" {
 					continue
 				}
 				if provider.Enabled && IsPlaceholder(rawURL) {
 					warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: заглушка %q", section.name, provider.ID, rawURL))
 					continue
 				}
-				// YTS uses an API root without version suffix; all enabled providers
-				// still must be valid absolute http(s) URLs.
 				if provider.Enabled && !isHTTPURL(rawURL) {
-					addErr("metadata_providers.%s.%s: base_url должен начинаться с http(s)://", section.name, provider.ID)
+					addErr("metadata_providers.%s.%s: %s должен быть абсолютным http(s) URL", section.name, provider.ID, target.field)
+				}
+			}
+			if provider.Type != "" {
+				switch provider.Type {
+				case "yts", "anilibria", "kitsu", "anilist", "dailymotion":
+				default:
+					if provider.Enabled {
+						warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: неизвестный type %q будет пропущен", section.name, provider.ID, provider.Type))
+					}
 				}
 			}
 			for _, cert := range provider.CertificationsAllow {
 				if !kidsCertAllowlist[strings.ToUpper(strings.TrimSpace(cert))] {
 					addErr("metadata_providers.%s.%s: сертификация %q вне детского white-list ТЗ (0+,6+,G,PG,TV-Y,TV-Y7,TV-G)", section.name, provider.ID, cert)
 				}
+			}
+			if section.name == "kids" && provider.Enabled && len(provider.CertificationsAllow) == 0 {
+				addErr("metadata_providers.kids.%s: certifications_allowlist обязателен (fail-closed)", provider.ID)
 			}
 			switch provider.Type {
 			case "yts", "anilibria", "kitsu", "anilist", "dailymotion":

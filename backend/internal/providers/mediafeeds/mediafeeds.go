@@ -130,13 +130,28 @@ func (p *Provider) fetchFeed(ctx context.Context, feed manifest.AIFeed) ([]ai.En
 		return nil, fmt.Errorf("фид %s: %w", feed.ID, err)
 	}
 	if p.oembed || strings.TrimSpace(feed.OEmbedURL) != "" {
-		resolver := ai.OEmbedResolver{
-			ClientFor:         p.clientFor,
-			TemplateURL:       feed.OEmbedURL,
-			FallbackDiscovery: p.oembed,
-			AllowPrivateHosts: p.allowPrivateOEmbed,
+		// Only enrich entries that actually miss title/thumbnail; Atom/RSS
+		// feeds already carry both, so oEmbed calls are avoided for them.
+		needIdx := make([]int, 0, len(entries))
+		subset := make([]ai.Entry, 0, len(entries))
+		for i, entry := range entries {
+			if strings.TrimSpace(entry.Title) == "" || strings.TrimSpace(entry.ThumbnailURL) == "" {
+				needIdx = append(needIdx, i)
+				subset = append(subset, entry)
+			}
 		}
-		entries = ai.EnrichEntries(ctx, entries, resolver)
+		if len(subset) > 0 {
+			resolver := ai.OEmbedResolver{
+				ClientFor:         p.clientFor,
+				TemplateURL:       feed.OEmbedURL,
+				FallbackDiscovery: p.oembed,
+				AllowPrivateHosts: p.allowPrivateOEmbed,
+			}
+			enriched := ai.EnrichEntries(ctx, subset, resolver)
+			for j, idx := range needIdx {
+				entries[idx] = enriched[j]
+			}
+		}
 	}
 	return entries, nil
 }

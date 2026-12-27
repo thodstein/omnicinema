@@ -241,6 +241,16 @@ func TestAniLibriaSkipsNonHTTPAndDedup(t *testing.T) {
 }
 
 func TestAniLibriaErrors(t *testing.T) {
+	t.Run("applicability", func(t *testing.T) {
+		adapter := NewAnilibria("https://anilibria.example", "anilibria", nil)
+		if !adapter.AppliesTo(streams.ResolveRequest{MediaID: "anilibria:3401"}) ||
+			!adapter.AppliesTo(streams.ResolveRequest{SourceURL: "https://anilibria.example/anime/releases/release/x"}) {
+			t.Fatal("AniLibria must apply with release id/source_url")
+		}
+		if adapter.AppliesTo(streams.ResolveRequest{Title: "Наруто"}) || adapter.AppliesTo(streams.ResolveRequest{MediaID: "dailymotion:x"}) {
+			t.Fatal("AniLibria must not apply without release id")
+		}
+	})
 	t.Run("empty base url", func(t *testing.T) {
 		adapter := NewAnilibria("  ", "", nil)
 		_, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{MediaID: "anilibria:3401"})
@@ -265,8 +275,8 @@ func TestAniLibriaErrors(t *testing.T) {
 			{MediaID: "other:123"},
 			{SourceURL: "https://anilibria.top/anime/releases/release/"},
 		} {
-			if _, err := adapter.SearchRequest(context.Background(), req); err == nil || err.Error() != "AniLibria: не указан id релиза" {
-				t.Fatalf("req %+v error = %v", req, err)
+			if opts, err := adapter.SearchRequest(context.Background(), req); err != nil || len(opts) != 0 {
+				t.Fatalf("req %+v result = %+v, %v", req, opts, err)
 			}
 		}
 		if requests != 0 {
@@ -280,9 +290,8 @@ func TestAniLibriaErrors(t *testing.T) {
 		}))
 		defer server.Close()
 		adapter := NewAnilibria(server.URL, "anilibria", server.Client())
-		_, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{MediaID: "anilibria:3401"})
-		if err == nil || !strings.Contains(err.Error(), "AniLibria") || !strings.Contains(err.Error(), "гео") {
-			t.Fatalf("geo error = %v", err)
+		if opts, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{MediaID: "anilibria:3401"}); err != nil || len(opts) != 0 {
+			t.Fatalf("geo-blocked result = %+v, %v", opts, err)
 		}
 	})
 
@@ -296,10 +305,10 @@ func TestAniLibriaErrors(t *testing.T) {
 				_, _ = w.Write([]byte(body))
 			}))
 			adapter := NewAnilibria(server.URL, "anilibria", server.Client())
-			_, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{MediaID: "anilibria:5"})
+			opts, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{MediaID: "anilibria:5"})
 			server.Close()
-			if err == nil || err.Error() != "AniLibria: нет HLS-потоков" {
-				t.Fatalf("no-HLS error = %v", err)
+			if err != nil || len(opts) != 0 {
+				t.Fatalf("no-HLS result = %+v, %v", opts, err)
 			}
 		}
 	})
@@ -310,9 +319,8 @@ func TestAniLibriaErrors(t *testing.T) {
 		}))
 		defer server.Close()
 		adapter := NewAnilibria(server.URL, "anilibria", server.Client())
-		_, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{MediaID: "anilibria:3401", Episode: 99})
-		if err == nil || !strings.Contains(err.Error(), "AniLibria") || !strings.Contains(err.Error(), "серия 99") {
-			t.Fatalf("episode not found error = %v", err)
+		if opts, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{MediaID: "anilibria:3401", Episode: 99}); err != nil || len(opts) != 0 {
+			t.Fatalf("episode not found result = %+v, %v", opts, err)
 		}
 	})
 

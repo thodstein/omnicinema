@@ -224,6 +224,58 @@ func TestYTSBalancerSearchRequestMapping(t *testing.T) {
 	}
 }
 
+func TestYTSBalancerYearIMDBAndApplicability(t *testing.T) {
+	server, capture := newYTSBalancerServer(t, ytsBalancerFixture)
+	client := NewYTS(server.URL+"/api/v2", "yts", server.Client())
+
+	if !client.AppliesTo(streams.ResolveRequest{Title: "Matrix", Category: "movies"}) {
+		t.Fatal("YTS must apply to movie requests")
+	}
+	for _, req := range []streams.ResolveRequest{
+		{Title: "Show", Category: "series"},
+		{Title: "Drama", Category: "doramas"},
+		{Title: "Clip", Category: "clips"},
+		{Title: "Concert", Category: "concerts"},
+		{Title: "Series", Season: 1, Episode: 2},
+		{Title: "Anime", MediaID: "anilibria:3401"},
+		{Title: "Clip", MediaID: "dailymotion:x71oeo5"},
+	} {
+		if client.AppliesTo(req) {
+			t.Errorf("YTS must not apply to %+v", req)
+		}
+	}
+
+	// Year filter keeps only movies of the requested year.
+	options, err := client.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Matrix", Year: 2024})
+	if err != nil || len(options) != 2 {
+		t.Fatalf("year 2024 options = %+v, %v (want 2)", options, err)
+	}
+	for _, opt := range options {
+		if !strings.Contains(opt.SourceID, "yts:59406:") {
+			t.Fatalf("wrong movie leaked for year filter: %+v", opt)
+		}
+	}
+	// Non-matching year returns empty success, not an error.
+	if options, err := client.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Matrix", Year: 1999}); err != nil || len(options) != 0 {
+		t.Fatalf("year 1999 options = %+v, %v (want empty)", options, err)
+	}
+	// IMDB filter takes precedence over same-named movies.
+	options, err = client.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Matrix", IMDBID: "tt0000059407"})
+	if err != nil || len(options) != 1 || !strings.Contains(options[0].SourceID, "yts:59407:") {
+		t.Fatalf("imdb filter options = %+v, %v", options, err)
+	}
+	if options, err := client.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Matrix", IMDBID: "tt9999999"}); err != nil || len(options) != 0 {
+		t.Fatalf("unknown imdb options = %+v, %v (want empty)", options, err)
+	}
+	// Year + IMDB together must both match.
+	if options, err := client.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Matrix", Year: 2020, IMDBID: "tt30849138"}); err != nil || len(options) != 0 {
+		t.Fatalf("conflicting year/imdb options = %+v, %v (want empty)", options, err)
+	}
+	if capture.count() != 5 {
+		t.Fatalf("capture calls = %d, want 5", capture.count())
+	}
+}
+
 func TestYTSBalancerSearchDelegatesAndCustomID(t *testing.T) {
 	server, capture := newYTSBalancerServer(t, ytsBalancerFixture)
 	client := NewYTS(server.URL+"/api/v2", "yts_custom", server.Client())
@@ -281,8 +333,8 @@ func TestYTSBalancerValidationAndEmpty(t *testing.T) {
 	}))
 	defer emptyServer.Close()
 	emptyClient := NewYTS(emptyServer.URL+"/api/v2", "yts", emptyServer.Client())
-	if _, err := emptyClient.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Nothing"}); err == nil || err.Error() != "YTS: торренты не найдены" {
-		t.Fatalf("empty movies err = %v", err)
+	if opts, err := emptyClient.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Nothing"}); err != nil || len(opts) != 0 {
+		t.Fatalf("empty movies result = %+v, %v", opts, err)
 	}
 
 	blankHashServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -291,8 +343,8 @@ func TestYTSBalancerValidationAndEmpty(t *testing.T) {
 	}))
 	defer blankHashServer.Close()
 	blankClient := NewYTS(blankHashServer.URL+"/api/v2", "yts", blankHashServer.Client())
-	if _, err := blankClient.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Film"}); err == nil || err.Error() != "YTS: торренты не найдены" {
-		t.Fatalf("blank hashes err = %v", err)
+	if opts, err := blankClient.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Film"}); err != nil || len(opts) != 0 {
+		t.Fatalf("blank hashes result = %+v, %v", opts, err)
 	}
 }
 

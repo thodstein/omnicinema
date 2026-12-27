@@ -48,9 +48,17 @@ func TestDailymotionBalancerResolvesQualities(t *testing.T) {
 	if options[1].Quality != "720p" || options[1].SourceType != "mp4" {
 		t.Fatalf("unexpected 720p option: %+v", options[1])
 	}
-	// No id -> honest error without network.
-	if _, err := balancer.SearchRequest(context.Background(), streams.ResolveRequest{Title: "x"}); err == nil || !strings.Contains(err.Error(), "id видео") {
-		t.Fatalf("missing id error = %v", err)
+	// Check applicability for Dailymotion by id/URL.
+	if !balancer.AppliesTo(streams.ResolveRequest{MediaID: "dailymotion:x4tqxu"}) ||
+		!balancer.AppliesTo(streams.ResolveRequest{SourceURL: "https://www.dailymotion.com/video/x4tqxu"}) {
+		t.Fatal("Dailymotion must apply when id/source_url is present")
+	}
+	if balancer.AppliesTo(streams.ResolveRequest{Title: "x"}) || balancer.AppliesTo(streams.ResolveRequest{MediaID: "anilibria:3401"}) {
+		t.Fatal("Dailymotion must not apply without its id")
+	}
+	// Missing id -> no results, no error (request is not applicable).
+	if opts, err := balancer.SearchRequest(context.Background(), streams.ResolveRequest{Title: "x"}); err != nil || len(opts) != 0 {
+		t.Fatalf("missing id result = %+v, %v", opts, err)
 	}
 	if _, err := NewDailymotion("", "", nil).SearchRequest(context.Background(), streams.ResolveRequest{MediaID: "dailymotion:x"}); err == nil || !strings.Contains(err.Error(), "player_base_url") {
 		t.Fatalf("missing base error = %v", err)

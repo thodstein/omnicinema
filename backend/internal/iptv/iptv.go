@@ -48,14 +48,7 @@ type Service struct {
 	fetchedAt time.Time
 }
 
-// WithEPGURLs configures XMLTV (gzip) EPG sources used to enrich channels.
-func (s *Service) WithEPGURLs(urls []string) *Service {
-	s.epgURLs = append([]string(nil), urls...)
-	return s
-}
-
-// NewService creates an IPTV service. Placeholder and disabled playlists are ignored.
-func NewService(playlists []manifest.IPTVPlaylist, clientFor func(string) *http.Client, ttl time.Duration) *Service {
+func filterPlaylists(playlists []manifest.IPTVPlaylist) []manifest.IPTVPlaylist {
 	active := make([]manifest.IPTVPlaylist, 0, len(playlists))
 	for _, pl := range playlists {
 		if !pl.Enabled || manifest.IsPlaceholder(pl.URL) {
@@ -66,6 +59,35 @@ func NewService(playlists []manifest.IPTVPlaylist, clientFor func(string) *http.
 		}
 		active = append(active, pl)
 	}
+	return active
+}
+
+// WithEPGURLs configures XMLTV (gzip) EPG sources used to enrich channels.
+func (s *Service) WithEPGURLs(urls []string) *Service {
+	s.mu.Lock()
+	s.epgURLs = append([]string(nil), urls...)
+	s.mu.Unlock()
+	return s
+}
+
+// SetSources atomically replaces IPTV playlists, EPG URLs and TTL after a
+// manifest hot reload and invalidates the cached channel list.
+func (s *Service) SetSources(playlists []manifest.IPTVPlaylist, epgURLs []string, ttl time.Duration) {
+	active := filterPlaylists(playlists)
+	s.mu.Lock()
+	s.playlists = active
+	s.epgURLs = append([]string(nil), epgURLs...)
+	if ttl > 0 {
+		s.ttl = ttl
+	}
+	s.cached = nil
+	s.fetchedAt = time.Time{}
+	s.mu.Unlock()
+}
+
+// NewService creates an IPTV service. Placeholder and disabled playlists are ignored.
+func NewService(playlists []manifest.IPTVPlaylist, clientFor func(string) *http.Client, ttl time.Duration) *Service {
+	active := filterPlaylists(playlists)
 	if clientFor == nil {
 		clientFor = func(string) *http.Client { return &http.Client{Timeout: 15 * time.Second} }
 	}
@@ -76,22 +98,29 @@ func NewService(playlists []manifest.IPTVPlaylist, clientFor func(string) *http.
 }
 
 // ActivePlaylists returns the number of playlists that will be fetched.
-func (s *Service) ActivePlaylists() int { return len(s.playlists) }
+func (s *Service) ActivePlaylists() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.playlists)
+}
 
 // Channels returns the merged channel list, refreshing from playlists when the TTL expires.
 func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 	s.mu.Lock()
-	if len(s.cached) > 0 && s.now().Before(s.fetchedAt.Add(s.ttl)) {
+	playlists := append([]manifest.IPTVPlaylist(nil), s.playlists...)
+	epgURLs := append([]string(nil), s.epgURLs...)
+	ttl := s.ttl
+	if len(s.cached) > 0 && s.now().Before(s.fetchedAt.Add(ttl)) {
 		out := append([]Channel(nil), s.cached...)
 		s.mu.Unlock()
 		return out, nil
 	}
 	s.mu.Unlock()
-	channels, err := s.fetchAll(ctx)
+	channels, err := s.fetchAll(ctx, playlists)
 	if err != nil {
 		return nil, err
 	}
-	if epg, epgErr := s.fetchEPG(ctx); epgErr == nil && len(epg) > 0 {
+	if epg, epgErr := s.fetchEPG(ctx, epgURLs); epgErr == nil && len(epg) > 0 {
 		applyEPG(channels, epg, s.now())
 	}
 	s.mu.Lock()
@@ -107,13 +136,13 @@ type fetchResult struct {
 	err      error
 }
 
-func (s *Service) fetchAll(ctx context.Context) ([]Channel, error) {
-	if len(s.playlists) == 0 {
+func (s *Service) fetchAll(ctx context.Context, playlists []manifest.IPTVPlaylist) ([]Channel, error) {
+	if len(playlists) == 0 {
 		return nil, fmt.Errorf("нет активных IPTV-плейлистов (выключены или содержат заглушки)")
 	}
-	results := make([]fetchResult, len(s.playlists))
+	results := make([]fetchResult, len(playlists))
 	var wg sync.WaitGroup
-	for i, pl := range s.playlists {
+	for i, pl := range playlists {
 		i, pl := i, pl
 		wg.Add(1)
 		go func() {

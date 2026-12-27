@@ -229,11 +229,10 @@ func TestLoaderSubscribeHotSwap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw = []byte(strings.Replace(string(raw), `"timeout_ms": 4500`, `"timeout_ms": 4500`, 1))
 	if err := os.WriteFile(path, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	remoteRaw := []byte(strings.Replace(string(raw), `"timeout_ms": 4500`, `"timeout_ms": 5200`, 1))
+	remoteRaw := raw
 	var fail bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if fail {
@@ -250,6 +249,16 @@ func TestLoaderSubscribeHotSwap(t *testing.T) {
 	}
 	var snapshots []*Snapshot
 	unsubscribe := loader.Subscribe(func(snap *Snapshot) { snapshots = append(snapshots, snap) })
+	// Identical manifest refresh must not notify subscribers.
+	now = now.Add(2 * time.Hour)
+	if err := loader.MaybeRefresh(context.Background()); err != nil {
+		t.Fatalf("MaybeRefresh identical: %v", err)
+	}
+	if len(snapshots) != 0 {
+		t.Fatalf("identical manifest must not notify: %d", len(snapshots))
+	}
+	// Changed manifest triggers hot swap.
+	remoteRaw = []byte(strings.Replace(string(raw), `"timeout_ms": 4500`, `"timeout_ms": 5200`, 1))
 	now = now.Add(2 * time.Hour)
 	if err := loader.MaybeRefresh(context.Background()); err != nil {
 		t.Fatalf("MaybeRefresh: %v", err)
@@ -267,8 +276,24 @@ func TestLoaderSubscribeHotSwap(t *testing.T) {
 		t.Fatalf("failed refresh must not notify: %d", len(snapshots))
 	}
 	// Local refresh triggers subscribers too; unsubscribe stops notifications.
-	fail = false
+	localLoader := NewLoader(path, "", nil, time.Hour).WithClock(func() time.Time { return now })
+	if _, err := localLoader.Load(context.Background()); err != nil {
+		t.Fatalf("local Load: %v", err)
+	}
+	var localNotified int
+	localUnsubscribe := localLoader.Subscribe(func(*Snapshot) { localNotified++ })
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), `"timeout_ms": 4500`, `"timeout_ms": 4600`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := localLoader.Refresh(context.Background()); err != nil {
+		t.Fatalf("local Refresh: %v", err)
+	}
+	if localNotified != 1 {
+		t.Fatalf("local refresh notification = %d, want 1", localNotified)
+	}
+	localUnsubscribe()
 	unsubscribe()
+	fail = false
 	now = now.Add(2 * time.Hour)
 	if err := loader.MaybeRefresh(context.Background()); err != nil {
 		t.Fatalf("second successful refresh: %v", err)
@@ -312,6 +337,36 @@ func TestManifestMediaFeedsValidation(t *testing.T) {
 	encoded, _ = json.Marshal(base)
 	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "media_feeds.clips.bad") {
 		t.Fatalf("invalid clips feed must fail, got %v", err)
+	}
+}
+
+func TestManifestUnknownTypeWarnAndKidsAllowlistRequired(t *testing.T) {
+	raw := syntheticManifest()
+	kids := raw["metadata_providers"].(map[string]any)["kids"].([]any)
+	kids = append(kids, map[string]any{"id": "unfiltered_kids", "type": "yts", "enabled": true, "base_url": "https://yts.example/api/v2"})
+	raw["metadata_providers"].(map[string]any)["kids"] = kids
+	encoded, _ := json.Marshal(raw)
+	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "certifications_allowlist") {
+		t.Fatalf("kids provider without allowlist must be rejected, got %v", err)
+	}
+
+	raw = syntheticManifest()
+	movies := raw["metadata_providers"].(map[string]any)["movies_and_series"].([]any)
+	movies = append(movies, map[string]any{"id": "mystery", "type": "unknown_type", "base_url": "https://mystery.example", "enabled": true})
+	raw["metadata_providers"].(map[string]any)["movies_and_series"] = movies
+	encoded, _ = json.Marshal(raw)
+	if _, warnings, err := Parse(encoded); err != nil {
+		t.Fatalf("unknown provider type must warn, not fail: %v", err)
+	} else {
+		found := false
+		for _, w := range warnings {
+			if strings.Contains(w, "неизвестный type") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("unknown provider type warning missing: %v", warnings)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -129,6 +130,9 @@ func (l *Loader) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if current := l.current.Load(); current != nil && bytes.Equal(current.Raw, local.Raw) {
+		return nil
+	}
 	l.current.Store(local)
 	l.notify(local)
 	return nil
@@ -174,6 +178,11 @@ func (l *Loader) RefreshRemote(ctx context.Context) error {
 		return err
 	}
 	l.setRemoteError(nil)
+	if current := l.current.Load(); current != nil && bytes.Equal(current.Raw, raw) {
+		// Identical manifest: keep the active snapshot and do not notify
+		// subscribers (avoids pointless cache invalidation every refresh).
+		return nil
+	}
 	snap := &Snapshot{
 		Manifest:  parsed,
 		Raw:       raw,

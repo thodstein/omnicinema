@@ -120,6 +120,19 @@ func TestStreamsResolveRequestValidation(t *testing.T) {
 	if rec := post(`{"title":"Дюна","media_id":"yts:42","source_url":"https://www.dailymotion.com/video/x71oeo5","category":"movies","profile_type":"standard","year":2021,"imdb_id":"tt1160419"}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("valid resolve payload blocked: %d %s", rec.Code, rec.Body.String())
 	}
+	// Oversized JSON body is rejected before parsing (64 KiB limit).
+	oversized := `{"title":"` + strings.Repeat("a", 70<<10) + `"}`
+	if rec := post(oversized); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized resolve body status = %d, want 413", rec.Code)
+	}
+	torrentReq := httptest.NewRequest(http.MethodPost, "/api/v1/torrents/stream", strings.NewReader(oversized))
+	torrentReq.Header.Set("Authorization", "Bearer secret-token")
+	torrentReq.Header.Set("Content-Type", "application/json")
+	torrentRec := httptest.NewRecorder()
+	router.ServeHTTP(torrentRec, torrentReq)
+	if torrentRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized torrent body status = %d, want 413", torrentRec.Code)
+	}
 }
 
 func TestAuthRequiredAndTokenChecks(t *testing.T) {

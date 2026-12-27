@@ -25,9 +25,9 @@ const (
 	DynamicTTL = 5 * time.Minute
 )
 
-// DefaultKidsAllowlist is the fixed TZ white-list; manifest values may only
+// defaultKidsAllowlist is the fixed TZ white-list; manifest values may only
 // narrow (or repeat) this set, never expand it.
-var DefaultKidsAllowlist = []string{"0+", "6+", "G", "PG", "TV-Y", "TV-Y7", "TV-G"}
+var defaultKidsAllowlist = []string{"0+", "6+", "G", "PG", "TV-Y", "TV-Y7", "TV-G"}
 
 // Service aggregates metadata providers. Providers can be hot-swapped when the
 // manifest is reloaded (SetProviders); in-flight calls keep their snapshot.
@@ -45,8 +45,8 @@ type Service struct {
 }
 
 func buildAllowlist(ratings []string) map[string]bool {
-	allowedBase := make(map[string]bool, len(DefaultKidsAllowlist))
-	for _, r := range DefaultKidsAllowlist {
+	allowedBase := make(map[string]bool, len(defaultKidsAllowlist))
+	for _, r := range defaultKidsAllowlist {
 		allowedBase[NormalizeRating(r)] = true
 	}
 	allow := make(map[string]bool)
@@ -68,14 +68,15 @@ func buildAllowlist(ratings []string) map[string]bool {
 }
 
 // SetKidsAllowlist updates the kids white-list on manifest hot reload. Values
-// are always intersected with the fixed TZ allowlist.
+// are always intersected with the fixed TZ allowlist. Allowlist, cache
+// version and in-memory cache are swapped atomically under one lock.
 func (s *Service) SetKidsAllowlist(ratings []string) {
 	allow := buildAllowlist(ratings)
 	s.mu.Lock()
 	s.allowlist = allow
-	s.mu.Unlock()
 	s.version.Add(1)
 	s.cache.Clear()
+	s.mu.Unlock()
 }
 
 // SetCacheNamespace scopes persistent cache keys to the active manifest
@@ -83,26 +84,30 @@ func (s *Service) SetKidsAllowlist(ratings []string) {
 func (s *Service) SetCacheNamespace(namespace string) {
 	s.mu.Lock()
 	s.namespace = strings.TrimSpace(namespace)
-	s.mu.Unlock()
 	s.version.Add(1)
 	s.cache.Clear()
+	s.mu.Unlock()
 }
 
 // SetProviders atomically replaces the provider set (manifest hot reload) and
 // invalidates cached catalog responses so new providers take effect at once.
+// The swap, version bump and cache clear happen under the same lock so no
+// request can observe new providers with a stale cache version.
 func (s *Service) SetProviders(providers []Provider) {
 	copied := make([]Provider, len(providers))
 	copy(copied, providers)
 	s.mu.Lock()
 	s.providers = copied
-	s.mu.Unlock()
 	s.version.Add(1)
 	s.cache.Clear()
+	s.mu.Unlock()
 }
 
 // WithCacheStore enables the persistent SQLite second-level cache for shelves and search.
 func (s *Service) WithCacheStore(store *cache.Store) *Service {
+	s.mu.Lock()
 	s.persistent = store
+	s.mu.Unlock()
 	return s
 }
 
@@ -149,6 +154,10 @@ func NewService(opts Options) *Service {
 // NormalizeRating canonicalizes an age rating for allowlist comparison.
 func NormalizeRating(rating string) string {
 	return strings.ToUpper(strings.TrimSpace(rating))
+}
+
+func catalogTrackerID(id string) string {
+	return "catalog:" + strings.TrimSpace(id)
 }
 
 // AllowedForKids reports whether a card passes the strict kids allowlist.
@@ -203,7 +212,7 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 		if !providerServes(provider, category) {
 			continue
 		}
-		if s.tracker != nil && !s.tracker.IsAvailable(provider.ID()) {
+		if s.tracker != nil && !s.tracker.IsAvailable(catalogTrackerID(provider.ID())) {
 			continue
 		}
 		group.Go(func() error {
@@ -211,13 +220,13 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 			cards, err := provider.Search(groupCtx, query, 20)
 			if err != nil {
 				if s.tracker != nil {
-					s.tracker.RecordFailure(provider.ID(), err)
+					s.tracker.RecordFailure(catalogTrackerID(provider.ID()), err)
 				}
 				s.logger.Warn("provider search failed", zap.String("provider", provider.ID()), zap.Error(err))
 				return nil
 			}
 			if s.tracker != nil {
-				s.tracker.RecordSuccess(provider.ID(), time.Since(started))
+				s.tracker.RecordSuccess(catalogTrackerID(provider.ID()), time.Since(started))
 			}
 			results[i] = result{provider: provider.ID(), cards: cards}
 			return nil
@@ -291,7 +300,7 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 		if !ok || !providerServes(provider, category) {
 			continue
 		}
-		if s.tracker != nil && !s.tracker.IsAvailable(provider.ID()) {
+		if s.tracker != nil && !s.tracker.IsAvailable(catalogTrackerID(provider.ID())) {
 			continue
 		}
 		i, provider, homeProvider := i, provider, homeProvider
@@ -300,13 +309,13 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 			shelves, err := homeProvider.Home(groupCtx, category)
 			if err != nil {
 				if s.tracker != nil {
-					s.tracker.RecordFailure(provider.ID(), err)
+					s.tracker.RecordFailure(catalogTrackerID(provider.ID()), err)
 				}
 				s.logger.Warn("provider home failed", zap.String("provider", provider.ID()), zap.Error(err))
 				return nil
 			}
 			if s.tracker != nil {
-				s.tracker.RecordSuccess(provider.ID(), time.Since(started))
+				s.tracker.RecordSuccess(catalogTrackerID(provider.ID()), time.Since(started))
 			}
 			shelfResults[i] = shelves
 			return nil
@@ -352,7 +361,11 @@ func (s *Service) finalize(ctx context.Context, cards []MediaCard, profileType s
 			changed := false
 			for i := range cards {
 				ref, err := s.persistent.UpsertXRef(ctx, cardXRef(cards[i]))
-				if err != nil || ref.Empty() {
+				if err != nil {
+					s.logger.Warn("xref upsert failed", zap.String("card", cards[i].ID), zap.Error(err))
+					continue
+				}
+				if ref.Empty() {
 					continue
 				}
 				if applyXRef(&cards[i], ref) {

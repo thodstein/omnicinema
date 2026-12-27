@@ -81,6 +81,24 @@ components:
         play_url: { type: string }
         health_score: { type: number }
 
+    VaultItem:
+      type: object
+      required: [id, media_type, category, title]
+      properties:
+        id: { type: string }
+        media_type: { type: string, enum: [adult] }
+        category: { type: string, enum: [adult] }
+        title: { type: string }
+        size_bytes: { type: integer }
+        seeders: { type: integer }
+        magnet_uri: { type: string }
+        tracker: { type: string }
+        provider: { type: string }
+        poster_url: { type: string }
+        play_url: { type: string }
+        embed_url: { type: string }
+        duration_seconds: { type: integer }
+
 paths:
   /health:
     get:
@@ -158,6 +176,7 @@ paths:
                     type: string,
                     enum:
                       [
+                        all,
                         movies,
                         series,
                         doramas,
@@ -220,6 +239,23 @@ paths:
       responses:
         "200":
           description: Adult catalog items (strictly excluded from standard history and disk thumbnail cache).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/VaultItem" }
+                  page: { type: integer }
+                  total: { type: integer }
+        "400":
+          description: Missing or invalid query/page.
+        "403":
+          description: Missing or invalid X-Vault-Token.
+        "502":
+          description: Vault sources unavailable.
 
   /sources/manifest:
     get:

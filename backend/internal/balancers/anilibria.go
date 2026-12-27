@@ -33,8 +33,9 @@ type AniLibria struct {
 }
 
 var (
-	_ streams.Balancer        = (*AniLibria)(nil)
-	_ streams.RequestBalancer = (*AniLibria)(nil)
+	_ streams.Balancer           = (*AniLibria)(nil)
+	_ streams.RequestBalancer    = (*AniLibria)(nil)
+	_ streams.ApplicableBalancer = (*AniLibria)(nil)
 )
 
 // NewAnilibria creates an AniLibria balancer adapter.
@@ -54,6 +55,11 @@ func NewAnilibria(baseURL, id string, httpClient *http.Client) *AniLibria {
 
 // ID implements streams.Balancer.
 func (a *AniLibria) ID() string { return a.id }
+
+// AppliesTo reports whether the request carries an AniLibria release id/URL.
+func (a *AniLibria) AppliesTo(req streams.ResolveRequest) bool {
+	return anilibriaReleaseRef(req) != ""
+}
 
 // Search implements streams.Balancer. AniLibria needs a release id or source
 // URL, so a plain query without them is rejected by SearchRequest.
@@ -92,14 +98,15 @@ func (a *AniLibria) SearchRequest(ctx context.Context, req streams.ResolveReques
 	}
 	ref := anilibriaReleaseRef(req)
 	if ref == "" {
-		return nil, fmt.Errorf("AniLibria: не указан id релиза")
+		// Inapplicable request: not a service failure.
+		return nil, nil
 	}
 	detail, err := a.fetchDetail(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 	if detail.IsBlockedByGeo {
-		return nil, fmt.Errorf("AniLibria: релиз заблокирован по гео")
+		return nil, nil
 	}
 
 	releaseID := detail.ID
@@ -125,7 +132,7 @@ func (a *AniLibria) SearchRequest(ctx context.Context, req streams.ResolveReques
 				}
 			}
 			if selected == nil {
-				return nil, fmt.Errorf("AniLibria: серия %d не найдена", req.Episode)
+				return nil, nil
 			}
 		} else {
 			selected = &detail.Episodes[0]
@@ -181,7 +188,7 @@ func (a *AniLibria) SearchRequest(ctx context.Context, req streams.ResolveReques
 		options = append(options, opt)
 	}
 	if len(options) == 0 {
-		return nil, fmt.Errorf("AniLibria: нет HLS-потоков")
+		return nil, nil
 	}
 	return options, nil
 }

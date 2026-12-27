@@ -418,6 +418,9 @@ func TestKidsHomeShelfAndDiscoverParams(t *testing.T) {
 	if requestCounts["/movie/304/release_dates"] != 0 {
 		t.Errorf("adult card must not trigger detail requests")
 	}
+	if requestCounts["/movie/302/release_dates"] != 0 {
+		t.Errorf("movie outside kids genres must not trigger detail requests (local genre filter)")
+	}
 	before := totalRequests
 	mu.Unlock()
 

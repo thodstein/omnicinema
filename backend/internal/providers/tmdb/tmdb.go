@@ -21,13 +21,16 @@ const (
 	defaultImageBase = "https://image.tmdb.org/t/p/w500"
 	backdropBase     = "https://image.tmdb.org/t/p/w1280"
 
-	tmdbKidsID            = "tmdb_kids"
-	kidsShelfID           = "kids"
-	kidsShelfTitle        = "Детям"
-	kidsMovieCertLTE      = "PG"
-	kidsTVCertLTE         = "TV-PG"
-	kidsDetailLimit       = 12
-	kidsDetailConcurrency = 4
+	tmdbKidsID     = "tmdb_kids"
+	kidsShelfID    = "kids"
+	kidsShelfTitle = "Детям"
+	// kidsDetailLimit bounds certification detail requests per search; content
+	// is fail-closed, so a candidate without an allowlisted rating is dropped.
+	kidsDetailLimit = 12
+	// kidsHomeCandidateLimit inspects more discover candidates per media type
+	// to compensate for TV discover having no server-side rating filter.
+	kidsHomeCandidateLimit = 20
+	kidsDetailConcurrency  = 4
 )
 
 // defaultKidsCertifications mirrors the kids profile white-list from the
@@ -391,12 +394,12 @@ func (c *Client) homeKids(ctx context.Context, category string) ([]catalog.Shelf
 	if movieRes.err != nil && tvRes.err != nil {
 		return nil, fmt.Errorf("TMDB kids discover: movie: %v; tv: %v", movieRes.err, tvRes.err)
 	}
-	candidates := make([]kidsCandidate, 0, kidsDetailLimit*2)
+	candidates := make([]kidsCandidate, 0, kidsHomeCandidateLimit*2)
 	if movieRes.err == nil {
-		candidates = appendKidsCandidates(candidates, movieRes.items, kidsDetailLimit)
+		candidates = c.appendKidsCandidates(candidates, movieRes.items, kidsHomeCandidateLimit)
 	}
 	if tvRes.err == nil {
-		candidates = appendKidsCandidates(candidates, tvRes.items, kidsDetailLimit)
+		candidates = c.appendKidsCandidates(candidates, tvRes.items, kidsHomeCandidateLimit)
 	}
 	cards := c.enrichKidsCards(ctx, candidates)
 	if len(cards) == 0 {
@@ -405,13 +408,19 @@ func (c *Client) homeKids(ctx context.Context, category string) ([]catalog.Shelf
 	return []catalog.Shelf{{ID: kidsShelfID, Title: kidsShelfTitle, Items: cards}}, nil
 }
 
-func appendKidsCandidates(dst []kidsCandidate, items []tmdbItem, max int) []kidsCandidate {
+// appendKidsCandidates filters candidates by adult flag, media type and the
+// configured kids genre ids (local fail-closed check, independent of whether
+// discover honored with_genres).
+func (c *Client) appendKidsCandidates(dst []kidsCandidate, items []tmdbItem, max int) []kidsCandidate {
 	added := 0
 	for _, item := range items {
 		if max > 0 && added >= max {
 			break
 		}
 		if item.Adult || (item.MediaType != "movie" && item.MediaType != "tv") {
+			continue
+		}
+		if !c.matchesKidsGenres(item.GenreIDs) {
 			continue
 		}
 		dst = append(dst, kidsCandidate{mediaType: item.MediaType, item: item})

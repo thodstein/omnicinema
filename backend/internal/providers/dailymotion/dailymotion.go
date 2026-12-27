@@ -67,8 +67,6 @@ func (c *Client) Categories() []string {
 	return []string{c.category}
 }
 
-var _ = url.Values{}
-
 type videoList struct {
 	List []struct {
 		ID              string `json:"id"`

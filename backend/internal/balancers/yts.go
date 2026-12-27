@@ -26,8 +26,9 @@ type YTS struct {
 }
 
 var (
-	_ streams.Balancer        = (*YTS)(nil)
-	_ streams.RequestBalancer = (*YTS)(nil)
+	_ streams.Balancer           = (*YTS)(nil)
+	_ streams.RequestBalancer    = (*YTS)(nil)
+	_ streams.ApplicableBalancer = (*YTS)(nil)
 )
 
 type ytsListResponse struct {
@@ -41,6 +42,7 @@ type ytsListResponse struct {
 
 type ytsMovie struct {
 	ID       int          `json:"id"`
+	IMDBCode string       `json:"imdb_code"`
 	Title    string       `json:"title"`
 	Year     int          `json:"year"`
 	Torrents []ytsTorrent `json:"torrents"`
@@ -74,6 +76,28 @@ func NewYTS(baseURL, id string, httpClient *http.Client) *YTS {
 
 // ID implements streams.Balancer.
 func (y *YTS) ID() string { return y.id }
+
+// AppliesTo restricts YTS to movie requests: it never serves series, doramas,
+// anime, clips or concerts, and skips requests with a season/episode.
+func (y *YTS) AppliesTo(req streams.ResolveRequest) bool {
+	category := strings.ToLower(strings.TrimSpace(req.Category))
+	if category != "" && category != "all" && category != "movies" && category != "kids" {
+		return false
+	}
+	if req.Season > 0 || req.Episode > 0 {
+		return false
+	}
+	mediaID := strings.ToLower(strings.TrimSpace(req.MediaID))
+	for _, prefix := range []string{
+		"series:", "tvmaze:", "anilibria:", "anilist:", "kitsu:", "mdl:",
+		"jikan:", "shikimori:", "dailymotion:", "feeds:", "ai:",
+	} {
+		if strings.HasPrefix(mediaID, prefix) {
+			return false
+		}
+	}
+	return true
+}
 
 // Search implements streams.Balancer by delegating to SearchRequest.
 func (y *YTS) Search(ctx context.Context, query string) ([]streams.StreamOption, error) {
@@ -135,7 +159,14 @@ func (y *YTS) SearchRequest(ctx context.Context, req streams.ResolveRequest) ([]
 
 	options := make([]streams.StreamOption, 0)
 	seen := make(map[string]bool)
+	imdbFilter := strings.TrimSpace(req.IMDBID)
 	for _, movie := range payload.Data.Movies {
+		if req.Year > 0 && movie.Year != req.Year {
+			continue
+		}
+		if imdbFilter != "" && !strings.EqualFold(strings.TrimSpace(movie.IMDBCode), imdbFilter) {
+			continue
+		}
 		title := strings.TrimSpace(movie.Title)
 		if title == "" {
 			title = query
@@ -176,7 +207,8 @@ func (y *YTS) SearchRequest(ctx context.Context, req streams.ResolveRequest) ([]
 		}
 	}
 	if len(options) == 0 {
-		return nil, errors.New("YTS: торренты не найдены")
+		// No matching torrents is a normal empty result, not a source failure.
+		return nil, nil
 	}
 	return options, nil
 }

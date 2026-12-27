@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"regexp"
 	"strings"
@@ -129,6 +130,17 @@ func ParseFeed(body []byte, extraTags ...string) ([]Entry, error) {
 	}
 }
 
+// ensureEntryID gives id-less feed items a stable fallback id so cards from
+// different entries never collide under the same empty id.
+func ensureEntryID(entry *Entry) {
+	if entry.ID != "" {
+		return
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(entry.Title + "|" + entry.URL + "|" + entry.Published))
+	entry.ID = fmt.Sprintf("fallback-%x", h.Sum64())
+}
+
 func mergeEngineTags(detected []string, extra ...string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -171,6 +183,7 @@ func parseRSS(body []byte, extraTags string) ([]Entry, error) {
 			Published:    strings.TrimSpace(item.PubDate),
 		}
 		entry.EngineTags = mergeEngineTags(DetectEngineTags(entry.Title, entry.Description), extraTags)
+		ensureEntryID(&entry)
 		entries = append(entries, entry)
 	}
 	return entries, nil
@@ -218,6 +231,7 @@ func parseAtom(body []byte, extraTags string) ([]Entry, error) {
 			Published:    strings.TrimSpace(published),
 		}
 		entry.EngineTags = mergeEngineTags(DetectEngineTags(entry.Title, entry.Description), extraTags)
+		ensureEntryID(&entry)
 		entries = append(entries, entry)
 	}
 	return entries, nil
@@ -254,6 +268,7 @@ func parseJSON(body []byte, extraTags string) ([]Entry, error) {
 			entry.ID = entry.URL
 		}
 		entry.EngineTags = mergeEngineTags(DetectEngineTags(entry.Title, entry.Description, strings.Join(item.Tags, " ")), extraTags)
+		ensureEntryID(&entry)
 		entries = append(entries, entry)
 	}
 	return entries, nil

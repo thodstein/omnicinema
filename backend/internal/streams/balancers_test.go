@@ -24,6 +24,51 @@ func (f *fakeBalancer) Search(ctx context.Context, query string) ([]StreamOption
 	return f.options, f.err
 }
 
+type fakeApplicableBalancer struct {
+	fakeBalancer
+	applies func(ResolveRequest) bool
+}
+
+func (f *fakeApplicableBalancer) AppliesTo(req ResolveRequest) bool {
+	return f.applies == nil || f.applies(req)
+}
+
+func TestResolverSkipsInapplicableBalancersWithoutHealthFailures(t *testing.T) {
+	applicable := &fakeApplicableBalancer{
+		fakeBalancer: fakeBalancer{id: "yts", err: errors.New("upstream down")},
+		applies: func(req ResolveRequest) bool {
+			return req.Category == "movies"
+		},
+	}
+	tracker := health.NewTracker(1, time.Hour)
+	resolver := NewResolver(nil, tracker, time.Second).WithBalancers(applicable)
+
+	// Inapplicable request: balancer is not called and no failure recorded.
+	if _, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Clip", Category: "clips"}); err == nil {
+		t.Fatal("no applicable source must return error")
+	}
+	if applicable.calls != 0 {
+		t.Fatalf("inapplicable balancer was called %d times", applicable.calls)
+	}
+	if _, ok := tracker.Get("balancer:yts"); ok {
+		t.Fatal("inapplicable balancer must not create health state")
+	}
+	// Applicable request fails once -> balancer:* cooldown, not metadata id.
+	if _, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Film", Category: "movies"}); err == nil {
+		t.Fatal("failing balancer must return error")
+	}
+	if applicable.calls != 1 {
+		t.Fatalf("applicable balancer calls = %d, want 1", applicable.calls)
+	}
+	state, ok := tracker.Get("balancer:yts")
+	if !ok || state.Status != health.StatusCooldown {
+		t.Fatalf("balancer failure not tracked under namespaced id: %+v (%v)", state, ok)
+	}
+	if _, ok := tracker.Get("yts"); ok {
+		t.Fatal("balancer failure must not collide with metadata provider id")
+	}
+}
+
 func TestResolverIsolatesVaultTrackersAndRejectsAdultCategory(t *testing.T) {
 	searcher := &fakeSearcher{id: "prowlarr_local", results: []torrents.Result{
 		{Title: "Film.2024.1080p", MagnetURI: "magnet:?xt=urn:btih:aaaa", InfoHash: "aaaa", Seeders: 50, Tracker: "rutracker"},
@@ -145,10 +190,11 @@ func TestResolverBalancerOnlyAndFailureIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("balancer-only resolve: %v", err)
 	}
+	// Balancer-only resolve: inapplicable categories are skipped by ApplicableBalancer.
 	if len(options) != 1 || options[0].SourceType != "hls" || options[0].ProviderName != "collaps_adapter" {
 		t.Fatalf("unexpected balancer-only options: %+v", options)
 	}
-	if state, ok := tracker.Get("rezka_adapter"); !ok || state.ConsecutiveFailures != 1 {
+	if state, ok := tracker.Get("balancer:rezka_adapter"); !ok || state.ConsecutiveFailures != 1 {
 		t.Fatalf("failed balancer must be recorded: %+v", state)
 	}
 	// All balancers failing (no torrents) => honest error.

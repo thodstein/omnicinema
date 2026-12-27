@@ -34,7 +34,7 @@ func newVaultRouter(t *testing.T, vaultToken string) *gin.Engine {
 	raw := []byte(`{
 		"manifest_version":"1.0.0","auto_update_interval_hours":12,
 		"failover_policy":{"healthcheck_interval_minutes":15,"timeout_ms":4500,"max_consecutive_failures_before_demote":3,"use_proxy_for_parsers_only":true,"direct_stream_bypass_proxy":true},
-		"metadata_providers":{"movies_and_series":[{"id":"tmdb","priority":1,"enabled":true}],"doramas":[{"id":"shikimori","priority":1,"enabled":true}],"ai_series":[{"id":"curated","priority":1,"enabled":true}],"kids":[{"id":"tmdb_kids","priority":1,"enabled":true}]},
+		"metadata_providers":{"movies_and_series":[{"id":"tmdb","priority":1,"enabled":true}],"doramas":[{"id":"shikimori","priority":1,"enabled":true}],"ai_series":[{"id":"curated","priority":1,"enabled":true}],"kids":[{"id":"tmdb_kids","priority":1,"enabled":true,"certifications_allowlist":["0+","G"]}]},
 		"torrent_providers":{"aggregators":[{"id":"jacred_local","type":"jacred","priority":1,"enabled":true,"categories":["movies"]},{"id":"prowlarr_local","type":"prowlarr","priority":2,"enabled":true,"categories":["movies","adult"]}],"preconfigured_indexers":[{"id":"pornolab","categories":["adult"],"priority":1,"needs_auth":true,"isolated_vault":true}]},
 		"http_balancers":[{"id":"kodik","priority":1,"categories":["movies"],"enabled":true}],
 		"ai_series_sources":{"adapter":"native_rss_and_oembed_extractor","ai_subtitle_translation":{"enabled":true,"target_language":"ru","provider_mode":"configurable_llm_or_local_endpoint"},"feeds":[]},

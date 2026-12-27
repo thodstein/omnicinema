@@ -160,3 +160,45 @@ func TestServicePartialFailureAndErrors(t *testing.T) {
 		t.Fatalf("no active playlists must fail, got %v", err)
 	}
 }
+
+func TestServiceSetSourcesHotReloadInvalidatesCache(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/a.m3u":
+			_, _ = w.Write([]byte(playlistA))
+		case "/b.m3u":
+			_, _ = w.Write([]byte(playlistB))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	service := NewService([]manifest.IPTVPlaylist{
+		{ID: "primary", Priority: 1, URL: server.URL + "/a.m3u", Enabled: true},
+	}, func(string) *http.Client { return server.Client() }, time.Hour)
+	first, err := service.Channels(context.Background())
+	if err != nil || len(first) != 3 {
+		t.Fatalf("first channels: %d, %v", len(first), err)
+	}
+	before := calls.Load()
+	service.SetSources([]manifest.IPTVPlaylist{
+		{ID: "backup", Priority: 2, URL: server.URL + "/b.m3u", Enabled: true},
+	}, nil, time.Hour)
+	if service.ActivePlaylists() != 1 {
+		t.Fatalf("active playlists after reload = %d, want 1", service.ActivePlaylists())
+	}
+	second, err := service.Channels(context.Background())
+	if err != nil || len(second) != 3 {
+		t.Fatalf("reloaded channels: %d, %v", len(second), err)
+	}
+	if calls.Load() == before {
+		t.Fatal("SetSources must invalidate cached channels and refetch")
+	}
+	for _, ch := range second {
+		if ch.ID == "epg:channel2.ru" {
+			t.Fatalf("stale channel from old playlist after hot reload: %+v", second)
+		}
+	}
+}

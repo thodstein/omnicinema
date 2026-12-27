@@ -47,3 +47,39 @@ func TestResolverPersistentSQLiteCacheAcrossInstances(t *testing.T) {
 		t.Fatalf("cached option fields lost: %+v", cached[0])
 	}
 }
+
+func TestResolverExcludedTrackersBumpPersistentNamespace(t *testing.T) {
+	store, err := cache.Open(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatalf("cache.Open: %v", err)
+	}
+	defer store.Close()
+
+	searcher := &fakeSearcher{id: "prowlarr_local", results: []torrents.Result{
+		{Title: "Film.2024.1080p", MagnetURI: "magnet:?xt=urn:btih:aaaa", InfoHash: "aaaa", Seeders: 50, Tracker: "rutracker"},
+		{Title: "Vault.2024.1080p", MagnetURI: "magnet:?xt=urn:btih:bbbb", InfoHash: "bbbb", Seeders: 500, Tracker: "pornolab"},
+	}}
+	resolver := NewResolver([]torrents.Searcher{searcher}, nil, time.Second).WithCacheStore(store)
+	first, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Film"})
+	if err != nil || len(first) != 2 {
+		t.Fatalf("initial resolve: %+v, %v", first, err)
+	}
+	// Isolation change must invalidate the persistent entry, not serve the
+	// previously cached adult tracker result from SQLite.
+	resolver.SetExcludedTrackers("pornolab")
+	second, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Film"})
+	if err != nil || len(second) != 1 || second[0].PlayURL != "magnet:?xt=urn:btih:aaaa" {
+		t.Fatalf("resolve after SetExcludedTrackers: %+v, %v", second, err)
+	}
+	if searcher.calls.Load() != 2 {
+		t.Fatalf("excluded-tracker change must bypass persistent cache: calls = %d", searcher.calls.Load())
+	}
+	// Namespace change also must not reuse the cached entry.
+	resolver.SetCacheNamespace("manifest-2")
+	if _, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Film"}); err != nil {
+		t.Fatalf("resolve after SetCacheNamespace: %v", err)
+	}
+	if searcher.calls.Load() != 3 {
+		t.Fatalf("namespace change must invalidate cache: calls = %d", searcher.calls.Load())
+	}
+}

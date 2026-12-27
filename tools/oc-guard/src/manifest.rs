@@ -9,6 +9,10 @@ const CATEGORIES: &[&str] = &[
     "movies", "series", "doramas", "kids", "anime", "adult", "concerts", "clips",
 ];
 
+const KIDS_CERTS: &[&str] = &["0+", "6+", "G", "PG", "TV-Y", "TV-Y7", "TV-G"];
+
+const TYPED_PROVIDERS: &[&str] = &["yts", "anilibria", "kitsu", "anilist", "dailymotion"];
+
 fn as_obj<'a>(value: &'a Value) -> Option<&'a Map<String, Value>> {
     value.as_object()
 }
@@ -138,15 +142,26 @@ pub fn run(root: &Path) -> i32 {
         report.err("нет объекта `metadata_providers`");
         return report.finish("manifest");
     };
-    for section in ["movies_and_series", "doramas", "ai_series", "kids"] {
+    for (section, required) in [
+        ("movies_and_series", true),
+        ("doramas", true),
+        ("ai_series", true),
+        ("kids", true),
+        ("concerts", false),
+        ("clips", false),
+    ] {
         let Some(items) = metadata.get(section).and_then(Value::as_array) else {
-            report.err(format!("metadata_providers.{section}: нет массива"));
+            if required {
+                report.err(format!("metadata_providers.{section}: нет массива"));
+            }
             continue;
         };
         if items.is_empty() {
-            report.err(format!(
-                "metadata_providers.{section}: пустой список провайдеров"
-            ));
+            if required {
+                report.err(format!(
+                    "metadata_providers.{section}: пустой список провайдеров"
+                ));
+            }
             continue;
         }
         let mut seen = BTreeSet::new();
@@ -179,7 +194,7 @@ pub fn run(root: &Path) -> i32 {
             if obj.get("enabled").and_then(Value::as_bool).is_none() {
                 report.warn(format!("{who}: нет булева `enabled`"));
             }
-            for key in ["base_url", "url"] {
+            for key in ["base_url", "url", "player_base_url"] {
                 if let Some(url) = str_field(obj, key) {
                     if is_placeholder(url) {
                         if enabled {
@@ -190,6 +205,55 @@ pub fn run(root: &Path) -> i32 {
                     {
                         report.err(format!("{who}: `{key}` должен начинаться с http(s)://"));
                     }
+                }
+            }
+            let kind = str_field(obj, "type").unwrap_or("");
+            if !kind.is_empty() && !TYPED_PROVIDERS.contains(&kind) {
+                if enabled {
+                    report.warn(format!("{who}: неизвестный type `{kind}` будет пропущен"));
+                }
+            }
+            if let Some(certs) = obj
+                .get("certifications_allowlist")
+                .and_then(Value::as_array)
+            {
+                for cert in certs {
+                    match cert.as_str() {
+                        Some(value)
+                            if KIDS_CERTS
+                                .iter()
+                                .any(|allowed| allowed.eq_ignore_ascii_case(value)) => {}
+                        _ => report.err(format!(
+                            "{who}: сертификация вне детского white-list ТЗ (0+,6+,G,PG,TV-Y,TV-Y7,TV-G)"
+                        )),
+                    }
+                }
+            }
+            if enabled && section == "kids" {
+                let has_certs = obj
+                    .get("certifications_allowlist")
+                    .and_then(Value::as_array)
+                    .map(|certs| !certs.is_empty())
+                    .unwrap_or(false);
+                if !has_certs {
+                    report.err(format!(
+                        "{who}: certifications_allowlist обязателен (fail-closed)"
+                    ));
+                }
+            }
+            if enabled && TYPED_PROVIDERS.contains(&kind) {
+                if str_field(obj, "base_url").unwrap_or("").trim().is_empty() {
+                    report.err(format!("{who}: base_url обязателен для типа `{kind}`"));
+                }
+                if kind == "dailymotion"
+                    && str_field(obj, "player_base_url")
+                        .map(|u| {
+                            u.trim().is_empty()
+                                || !(u.starts_with("http://") || u.starts_with("https://"))
+                        })
+                        .unwrap_or(true)
+                {
+                    report.err(format!("{who}: player_base_url обязателен для dailymotion"));
                 }
             }
         }
@@ -437,6 +501,49 @@ pub fn run(root: &Path) -> i32 {
         report.err("iptv_sources.playlists: нет массива");
     }
 
+    // --- media_feeds ---
+    if let Some(media_feeds) = root_obj.get("media_feeds").and_then(as_obj) {
+        for section in ["concerts", "clips"] {
+            let Some(feeds) = media_feeds.get(section).and_then(Value::as_array) else {
+                continue;
+            };
+            let mut seen = BTreeSet::new();
+            for item in feeds {
+                let Some(obj) = as_obj(item) else {
+                    report.err(format!(
+                        "media_feeds.{section}: элемент должен быть объектом"
+                    ));
+                    continue;
+                };
+                let Some(id) = check_unique_id(
+                    &mut report,
+                    &mut seen,
+                    &format!("media_feeds.{section}"),
+                    obj,
+                ) else {
+                    continue;
+                };
+                let who = format!("media_feeds.{section}.{id}");
+                let enabled = obj.get("enabled").and_then(Value::as_bool) == Some(true);
+                for key in ["url", "oembed_url"] {
+                    if let Some(url) = str_field(obj, key) {
+                        if is_placeholder(url) {
+                            if enabled {
+                                report.warn(format!(
+                                    "{who}: `{key}` содержит заглушку `{url}` — будет пропущено"
+                                ));
+                            }
+                        } else if enabled
+                            && !(url.starts_with("http://") || url.starts_with("https://"))
+                        {
+                            report.err(format!("{who}: `{key}` должен начинаться с http(s)://"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // --- adult_vault_sources ---
     let Some(vault) = root_obj.get("adult_vault_sources").and_then(as_obj) else {
         report.err("нет объекта `adult_vault_sources`");
@@ -473,6 +580,7 @@ pub fn run(root: &Path) -> i32 {
         }
         _ => report.err("adult_vault_sources.torrent_indexers должен быть непустым массивом"),
     }
+    let mut http_adapters: BTreeSet<String> = BTreeSet::new();
     match vault.get("http_adapters").and_then(Value::as_array) {
         Some(list) if !list.is_empty() => {
             for item in list {
@@ -480,15 +588,46 @@ pub fn run(root: &Path) -> i32 {
                     report.err("adult_vault_sources.http_adapters: элементы должны быть строками");
                     continue;
                 };
-                let needle = format!("\"{id}\"");
-                if text.matches(&needle).count() <= 1 {
-                    report.warn(format!(
-                        "adult_vault_sources.http_adapters: `{id}` упомянут, но не описан в манифесте (Q3)"
-                    ));
-                }
+                http_adapters.insert(id.to_string());
             }
         }
         _ => report.err("adult_vault_sources.http_adapters должен быть непустым массивом"),
+    }
+    let mut tube_enabled: BTreeSet<String> = BTreeSet::new();
+    if let Some(tube) = vault.get("tube_adapters").and_then(Value::as_array) {
+        let mut seen = BTreeSet::new();
+        for item in tube {
+            let Some(obj) = as_obj(item) else {
+                report.err("adult_vault_sources.tube_adapters: элемент должен быть объектом");
+                continue;
+            };
+            let Some(id) = check_unique_id(
+                &mut report,
+                &mut seen,
+                "adult_vault_sources.tube_adapters",
+                obj,
+            ) else {
+                continue;
+            };
+            let who = format!("adult_vault_sources.tube_adapters.{id}");
+            let enabled = obj.get("enabled").and_then(Value::as_bool) == Some(true);
+            if enabled {
+                tube_enabled.insert(id);
+                match str_field(obj, "base_url") {
+                    Some(url) if url.starts_with("http://") || url.starts_with("https://") => {}
+                    _ => report.err(format!(
+                        "{who}: base_url обязателен и должен быть http(s) URL"
+                    )),
+                }
+            }
+        }
+    }
+    for id in &http_adapters {
+        if !tube_enabled.contains(id) {
+            report.err(format!(
+                "adult_vault_sources.http_adapters: `{id}` не описан среди включённых tube_adapters"
+            ));
+        }
     }
 
     report.notes.push(

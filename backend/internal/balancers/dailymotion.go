@@ -23,7 +23,7 @@ type Dailymotion struct {
 	http       *http.Client
 }
 
-// NewDailymotion creates a Dailymotion balancer adapter.
+// Factory helpers.
 func NewDailymotion(playerBase, id string, httpClient *http.Client) *Dailymotion {
 	if strings.TrimSpace(id) == "" {
 		id = "dailymotion"
@@ -34,8 +34,19 @@ func NewDailymotion(playerBase, id string, httpClient *http.Client) *Dailymotion
 	return &Dailymotion{id: id, playerBase: strings.TrimRight(strings.TrimSpace(playerBase), "/"), http: httpClient}
 }
 
+var (
+	_ streams.Balancer           = (*Dailymotion)(nil)
+	_ streams.RequestBalancer    = (*Dailymotion)(nil)
+	_ streams.ApplicableBalancer = (*Dailymotion)(nil)
+)
+
 // ID implements streams.Balancer.
 func (d *Dailymotion) ID() string { return d.id }
+
+// AppliesTo reports whether the request carries a Dailymotion video id/URL.
+func (d *Dailymotion) AppliesTo(req streams.ResolveRequest) bool {
+	return dailymotion.DailymotionID(req.MediaID, req.SourceURL) != ""
+}
 
 // Search implements streams.Balancer (Dailymotion requires media id/source URL).
 func (d *Dailymotion) Search(ctx context.Context, query string) ([]streams.StreamOption, error) {
@@ -44,12 +55,13 @@ func (d *Dailymotion) Search(ctx context.Context, query string) ([]streams.Strea
 
 // SearchRequest implements streams.RequestBalancer.
 func (d *Dailymotion) SearchRequest(ctx context.Context, req streams.ResolveRequest) ([]streams.StreamOption, error) {
-	videoID := dailymotion.DailymotionID(req.MediaID, req.SourceURL)
-	if videoID == "" {
-		return nil, fmt.Errorf("dailymotion: не указан id видео (media_id=dailymotion:<id> или source_url)")
-	}
 	if d.playerBase == "" {
 		return nil, fmt.Errorf("dailymotion: player_base_url не задан в манифесте")
+	}
+	videoID := dailymotion.DailymotionID(req.MediaID, req.SourceURL)
+	if videoID == "" {
+		// Inapplicable request: not a service failure (no circuit-breaker hit).
+		return nil, nil
 	}
 	endpoint := d.playerBase + "/player/metadata/video/" + url.PathEscape(videoID)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -116,7 +128,7 @@ func (d *Dailymotion) SearchRequest(ctx context.Context, req streams.ResolveRequ
 		}
 	}
 	if len(options) == 0 {
-		return nil, fmt.Errorf("dailymotion: плеер не вернул потоков")
+		return nil, nil
 	}
 	return options, nil
 }
