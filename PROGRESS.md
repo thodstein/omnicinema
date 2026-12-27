@@ -184,6 +184,25 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 8** (push `db9ddf6`, IPTV M3U + `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 8
 (`released_at 2026-12-27T03:11:08Z`).
 
+### 2026-12-27 — Provisioning: PocketBase, коллекция omnicinema_sync, `.env` и секреты
+
+- **PocketBase v0.40.6 (Windows binary)** установлен в `C:\Users\thods\.config\omnicinema\pocketbase\`, запущен локально на
+  `http://127.0.0.1:8095` (данные `pb_data/`, суперпользователь `admin@omnicinema.local` — пароль в
+  `C:\Users\thods\.config\omnicinema\pocketbase-admin.txt`, вне репозитория).
+- **Коллекции (idempotent-скрипт `deploy/pocketbase/provision.mjs`):** правила `users` — публичная регистрация, чтение и
+  изменение только владельцем; создана `omnicinema_sync` (`user` relation → `users` cascade delete, `state` text,
+  `updated_at` number; API-rules `user = @request.auth.id`).
+- **e2e-проверка REST:** регистрация двух пользователей → вход → пользователь A создаёт запись синхронизации → A читает
+  своё состояние (1 запись) → B видит 0 записей, чтение записи A по id → 404, создание записи с `user=A` от имени B →
+  400; тестовые пользователи удалены (каскадом удалены их записи, в коллекции 0 записей).
+- **Секреты:** создан локальный `.env` (gitignored) со случайными `HUB_API_TOKEN` и `VAULT_TOKEN` (значения также в
+  `C:\Users\thods\.config\omnicinema\env-values.txt`); те же `HUB_API_TOKEN` и `VAULT_TOKEN` заданы секретами GitHub
+  репозитория `thodstein/omnicinema`.
+- **Ключи TMDB / Kinopoisk / Trakt:** не заданы — их нельзя сгенерировать, это учётные записи провайдеров с подтверждением
+  e-mail и регистрацией приложения; поля `TMDB_API_KEY`, `KP_API_KEY`, `TRAKT_CLIENT_ID` в `.env` оставлены пустыми и
+  заполняются владельцем (при отсутствии ключей Hub работает без этих провайдеров: IPTV+EPG, TorrServer-потоки, Vault,
+  ИИ-фиды, Shikimori, обновления, VPN, синхронизация аккаунта).
+
 ### 2026-12-27 — Готовность к работе: адрес PocketBase из UI + `VAULT_TOKEN` в compose
 
 - **Flutter:** в карточке «Аккаунт и синхронизация» добавлено поле «Адрес PocketBase» (`account-server-field`) и кнопка
