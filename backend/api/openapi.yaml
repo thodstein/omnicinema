@@ -305,7 +305,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Channel list with backup URLs and EPG entries.
+          description: Channel list with backup URLs, EPG entries and catch-up metadata (catchup.enabled/type/days/source/timeshift_hours).
 
   /subtitles/search:
     get:

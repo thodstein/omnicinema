@@ -1,0 +1,209 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../features/localization/localization_models.dart';
+import 'hub_models.dart';
+
+class HubApiException implements Exception {
+  HubApiException(this.message, {this.statusCode = 0});
+
+  final String message;
+  final int statusCode;
+
+  @override
+  String toString() => message;
+}
+
+String normalizeHubUrl(String raw) {
+  var value = raw.trim();
+  while (value.endsWith('/')) {
+    value = value.substring(0, value.length - 1);
+  }
+  if (value.isEmpty) return '';
+  final parsed = Uri.tryParse(value);
+  if (parsed == null ||
+      !(parsed.scheme == 'http' || parsed.scheme == 'https') ||
+      parsed.host.isEmpty) {
+    return '';
+  }
+  if (parsed.path.endsWith('/api/v1')) {
+    final trimmed = parsed.path.substring(0, parsed.path.length - 7);
+    return parsed
+        .replace(path: trimmed)
+        .toString()
+        .replaceAll(RegExp(r'/$'), '');
+  }
+  return value;
+}
+
+/// Typed HTTP client for the OmniCinema Hub (catalog, streams, torrents).
+class OmniHubClient {
+  OmniHubClient({required this.client});
+
+  final http.Client client;
+  static const Duration _timeout = Duration(seconds: 15);
+
+  Uri _uri(HubSettings settings, String path, [Map<String, String>? query]) {
+    final base = normalizeHubUrl(settings.baseUrl);
+    final uri = Uri.parse('$base$path');
+    return query == null ? uri : uri.replace(queryParameters: query);
+  }
+
+  Map<String, String> _headers(HubSettings settings, {bool json = false}) {
+    final headers = <String, String>{
+      'Authorization': 'Bearer ${settings.token.trim()}',
+      'Accept': 'application/json',
+    };
+    if (json) headers['Content-Type'] = 'application/json';
+    return headers;
+  }
+
+  Never _throwHttp(int status, String body, String fallback) {
+    var message = fallback;
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic> && decoded['error'] is String) {
+        message = decoded['error'] as String;
+      }
+    } catch (_) {
+      // keep fallback
+    }
+    throw HubApiException(message, statusCode: status);
+  }
+
+  Future<Map<String, dynamic>> _decodeJson(
+    http.Response response,
+    String fallback,
+  ) async {
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwHttp(response.statusCode, response.body, fallback);
+    }
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {
+      // fall through
+    }
+    throw HubApiException(
+      'Некорректный ответ сервера',
+      statusCode: response.statusCode,
+    );
+  }
+
+  Future<List<CatalogShelf>> catalogHome(
+    HubSettings settings, {
+    String profileType = 'standard',
+    String? category,
+  }) async {
+    final query = <String, String>{'profile_type': profileType};
+    if (category != null && category.trim().isNotEmpty) {
+      query['category'] = category.trim();
+    }
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/catalog/home', query),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось загрузить витрины каталога',
+    );
+    final raw = (payload['shelves'] as List?) ?? const [];
+    final shelves = raw
+        .whereType<Map<String, dynamic>>()
+        .map(CatalogShelf.fromJson)
+        .toList(growable: false);
+    // Empty shelves on a healthy Hub (no providers configured) is valid.
+    return shelves;
+  }
+
+  Future<List<MediaCard>> catalogSearch(
+    HubSettings settings,
+    String query, {
+    String profileType = 'standard',
+    String? category,
+  }) async {
+    final params = <String, String>{
+      'q': query.trim(),
+      'profile_type': profileType,
+    };
+    if (category != null && category.trim().isNotEmpty) {
+      params['category'] = category.trim();
+    }
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/catalog/search', params),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(response, 'Не удалось выполнить поиск');
+    final raw = (payload['items'] as List?) ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(MediaCard.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<List<StreamOption>> resolveStreams(
+    HubSettings settings,
+    ResolveRequest request,
+  ) async {
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/streams/resolve'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(request.toJson()),
+        )
+        .timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwHttp(
+        response.statusCode,
+        response.body,
+        'Не удалось подобрать потоки',
+      );
+    }
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is List) {
+        return decoded
+            .whereType<Map<String, dynamic>>()
+            .map(StreamOption.fromJson)
+            .toList(growable: false);
+      }
+      if (decoded == null) return const [];
+    } catch (_) {
+      // fall through
+    }
+    throw HubApiException(
+      'Некорректный ответ сервера',
+      statusCode: response.statusCode,
+    );
+  }
+
+  Future<TorrentStreamResult> torrentStream(
+    HubSettings settings, {
+    required String magnetUri,
+    required String deviceClass,
+    int fileIndex = 0,
+  }) async {
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/torrents/stream'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode({
+            'magnet_uri': magnetUri,
+            'device_class': deviceClass,
+            'file_index': fileIndex,
+          }),
+        )
+        .timeout(const Duration(seconds: 30));
+    final payload = await _decodeJson(
+      response,
+      'TorrServer недоступен или не принял торрент',
+    );
+    return TorrentStreamResult.fromJson(payload);
+  }
+}

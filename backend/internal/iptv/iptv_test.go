@@ -33,6 +33,32 @@ rtmp://bad-scheme.example/live
 udp://239.0.0.1:1234
 `
 
+func TestParseM3UCatchupMetadata(t *testing.T) {
+	input := `#EXTM3U
+#EXTINF:-1 tvg-id="arch.ru" catchup="append" catchup-days="7" catchup-source="https://arch.example/ch?start={start}&end={end}" timeshift="3",Архивный канал
+https://stream.example/arch.m3u8
+#EXTINF:-1 tvg-id="plain.ru" catchup="disabled",Обычный канал
+https://stream.example/plain.m3u8
+#EXTINF:-1 tvg-id="days.ru" catchup-days="2" catchup-source="https://arch.example/days?start={utc}",Дни
+https://stream.example/days.m3u8
+`
+	channels, err := ParseM3U(strings.NewReader(input), "test", 1)
+	if err != nil || len(channels) != 3 {
+		t.Fatalf("ParseM3U: %d %v", len(channels), err)
+	}
+	arch := channels[0]
+	if arch.Catchup == nil || !arch.Catchup.Enabled || arch.Catchup.Type != "append" || arch.Catchup.Days != 7 ||
+		arch.Catchup.TimeshiftHours != 3 || !strings.Contains(arch.Catchup.Source, "{start}") {
+		t.Fatalf("catchup metadata not parsed: %+v", arch.Catchup)
+	}
+	if channels[1].Catchup != nil {
+		t.Fatalf("catchup=disabled must disable archive: %+v", channels[1].Catchup)
+	}
+	if channels[2].Catchup == nil || !channels[2].Catchup.Enabled || channels[2].Catchup.Days != 2 || channels[2].Catchup.Source == "" {
+		t.Fatalf("implicit catchup by source/days not enabled: %+v", channels[2].Catchup)
+	}
+}
+
 func TestParseM3UDeduplicatesAndSkipsUnsupportedURLs(t *testing.T) {
 	channels, err := ParseM3U(strings.NewReader("\uFEFF"+playlistA), "primary", 1)
 	if err != nil {

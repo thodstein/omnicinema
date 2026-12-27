@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -94,9 +97,17 @@ func parseXMLTVTime(value string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (s *Service) fetchEPG(ctx context.Context, epgURLs []string) (map[string][]Program, error) {
+func epgCacheKey(rawURL string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(rawURL)))
+	return "iptv:epg:v1:" + hex.EncodeToString(sum[:12])
+}
+
+func (s *Service) fetchEPG(ctx context.Context, epgURLs []string, ttl time.Duration) (map[string][]Program, error) {
 	if len(epgURLs) == 0 {
 		return nil, nil
+	}
+	if ttl <= 0 {
+		ttl = 6 * time.Hour
 	}
 	merged := map[string][]Program{}
 	successes := 0
@@ -104,6 +115,18 @@ func (s *Service) fetchEPG(ctx context.Context, epgURLs []string) (map[string][]
 	for _, rawURL := range epgURLs {
 		if manifest.IsPlaceholder(rawURL) {
 			continue
+		}
+		if s.persistent != nil {
+			if data, found, err := s.persistent.Get(ctx, epgCacheKey(rawURL)); err == nil && found {
+				var cached map[string][]Program
+				if json.Unmarshal(data, &cached) == nil && len(cached) > 0 {
+					successes++
+					for id, programs := range cached {
+						merged[id] = append(merged[id], programs...)
+					}
+					continue
+				}
+			}
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
@@ -148,6 +171,11 @@ func (s *Service) fetchEPG(ctx context.Context, epgURLs []string) (map[string][]
 		successes++
 		for id, programs := range parsed {
 			merged[id] = append(merged[id], programs...)
+		}
+		if s.persistent != nil {
+			if data, err := json.Marshal(parsed); err == nil {
+				_ = s.persistent.Set(ctx, epgCacheKey(rawURL), data, ttl)
+			}
 		}
 	}
 	if successes == 0 && len(merged) == 0 {

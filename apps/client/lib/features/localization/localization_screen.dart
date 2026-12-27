@@ -9,9 +9,22 @@ import 'localization_models.dart';
 /// Hub (OpenSubtitles v3), translates them offline with embedded Bergamot and
 /// optionally synthesizes a Russian voice-over with Piper.
 class LocalizationScreen extends StatefulWidget {
-  const LocalizationScreen({super.key, required this.controller});
+  const LocalizationScreen({
+    super.key,
+    required this.controller,
+    this.initialImdbId = '',
+    this.initialTitle = '',
+    this.initialYear = '',
+    this.initialSeason = '',
+    this.initialEpisode = '',
+  });
 
   final LocalizationController controller;
+  final String initialImdbId;
+  final String initialTitle;
+  final String initialYear;
+  final String initialSeason;
+  final String initialEpisode;
 
   @override
   State<LocalizationScreen> createState() => _LocalizationScreenState();
@@ -33,6 +46,11 @@ class _LocalizationScreenState extends State<LocalizationScreen> {
   @override
   void initState() {
     super.initState();
+    _imdbController.text = widget.initialImdbId;
+    _titleController.text = widget.initialTitle;
+    _yearController.text = widget.initialYear;
+    _seasonController.text = widget.initialSeason;
+    _episodeController.text = widget.initialEpisode;
     widget.controller.addListener(_syncFromController);
     _syncFromController();
   }

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/app_config.dart';
 import '../features/account/account_controller.dart';
+import '../features/catalog/catalog_controller.dart';
 import '../features/localization/localization_controller.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/updates/update_controller.dart';
@@ -18,6 +19,7 @@ class AppShell extends StatefulWidget {
     required this.vpnController,
     required this.accountController,
     this.localizationController,
+    this.catalogController,
     this.isTvOverride,
   });
 
@@ -25,6 +27,7 @@ class AppShell extends StatefulWidget {
   final VpnController vpnController;
   final AccountController accountController;
   final LocalizationController? localizationController;
+  final CatalogController? catalogController;
   final bool? isTvOverride;
 
   @override
@@ -65,7 +68,11 @@ class _AppShellState extends State<AppShell> {
         final body = IndexedStack(
           index: _index,
           children: [
-            HomeScreen(onOpenSettings: () => _select(1)),
+            HomeScreen(
+              onOpenSettings: () => _select(1),
+              catalogController: widget.catalogController,
+              localizationController: widget.localizationController,
+            ),
             SettingsScreen(
               updateController: widget.updateController,
               vpnController: widget.vpnController,

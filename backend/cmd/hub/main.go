@@ -282,6 +282,9 @@ func run() error {
 		},
 		time.Duration(snap.Manifest.IPTVSources.AutoRefreshHours)*time.Hour,
 	).WithEPGURLs(snap.Manifest.IPTVSources.EPGXMLTVURLs)
+	if cacheStore != nil {
+		iptvService.WithCacheStore(cacheStore)
+	}
 
 	// Isolated adult tube adapters from the manifest (Vault-only). Only ids
 	// explicitly listed in adult_vault_sources.http_adapters are registered.

@@ -10,12 +10,25 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/thodstein/omnicinema/backend/internal/cache"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 )
+
+// Catchup describes archive/timeshift metadata advertised by a playlist
+// (catchup="append|shift|flussonic-hls", catchup-days, catchup-source,
+// timeshift). The Hub stores and exposes it; playback uses the template later.
+type Catchup struct {
+	Enabled        bool   `json:"enabled"`
+	Type           string `json:"type,omitempty"`
+	Days           int    `json:"days,omitempty"`
+	Source         string `json:"source,omitempty"`
+	TimeshiftHours int    `json:"timeshift_hours,omitempty"`
+}
 
 // Stream is one mirror URL of a channel.
 type Stream struct {
@@ -31,6 +44,7 @@ type Channel struct {
 	Group          string   `json:"group"`
 	Logo           string   `json:"logo,omitempty"`
 	EPGID          string   `json:"epg_id,omitempty"`
+	Catchup        *Catchup `json:"catchup,omitempty"`
 	Streams        []Stream `json:"streams"`
 	CurrentProgram *Program `json:"current_program,omitempty"`
 	NextProgram    *Program `json:"next_program,omitempty"`
@@ -38,14 +52,21 @@ type Channel struct {
 
 // Service fetches, merges and caches IPTV channels.
 type Service struct {
-	playlists []manifest.IPTVPlaylist
-	epgURLs   []string
-	clientFor func(rawURL string) *http.Client
-	ttl       time.Duration
-	now       func() time.Time
-	mu        sync.Mutex
-	cached    []Channel
-	fetchedAt time.Time
+	playlists  []manifest.IPTVPlaylist
+	epgURLs    []string
+	clientFor  func(rawURL string) *http.Client
+	ttl        time.Duration
+	now        func() time.Time
+	persistent *cache.Store
+	mu         sync.Mutex
+	cached     []Channel
+	fetchedAt  time.Time
+}
+
+// WithCacheStore enables persistent SQLite caching for XMLTV EPG data.
+func (s *Service) WithCacheStore(store *cache.Store) *Service {
+	s.persistent = store
+	return s
 }
 
 func filterPlaylists(playlists []manifest.IPTVPlaylist) []manifest.IPTVPlaylist {
@@ -120,7 +141,7 @@ func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 	if err != nil {
 		return nil, err
 	}
-	if epg, epgErr := s.fetchEPG(ctx, epgURLs); epgErr == nil && len(epg) > 0 {
+	if epg, epgErr := s.fetchEPG(ctx, epgURLs, ttl); epgErr == nil && len(epg) > 0 {
 		applyEPG(channels, epg, s.now())
 	}
 	s.mu.Lock()
@@ -263,10 +284,11 @@ func ParseM3U(r io.Reader, source string, priority int) ([]Channel, error) {
 				continue
 			}
 			pending = &Channel{
-				Name:  name,
-				Group: attrs["group-title"],
-				Logo:  attrs["tvg-logo"],
-				EPGID: attrs["tvg-id"],
+				Name:    name,
+				Group:   attrs["group-title"],
+				Logo:    attrs["tvg-logo"],
+				EPGID:   attrs["tvg-id"],
+				Catchup: parseCatchup(attrs),
 			}
 		case strings.HasPrefix(line, "#"):
 			continue
@@ -294,6 +316,44 @@ func ParseM3U(r io.Reader, source string, priority int) ([]Channel, error) {
 }
 
 // channelKey deduplicates channels by normalized EPG id, then by normalized name.
+func parseCatchup(attrs map[string]string) *Catchup {
+	catchupType := strings.TrimSpace(attrs["catchup"])
+	source := strings.TrimSpace(attrs["catchup-source"])
+	days := parseNonNegativeInt(attrs["catchup-days"])
+	timeshift := parseNonNegativeInt(attrs["timeshift"])
+	// Some playlists use catchup="default" or "true"; treat any non-disabled
+	// value as enabled archive support.
+	enabled := catchupType != "" && !strings.EqualFold(catchupType, "disabled") && !strings.EqualFold(catchupType, "false")
+	if !enabled && (source != "" || days > 0 || timeshift > 0) {
+		enabled = true
+	}
+	if !enabled {
+		return nil
+	}
+	return &Catchup{
+		Enabled:        true,
+		Type:           catchupType,
+		Days:           days,
+		Source:         source,
+		TimeshiftHours: timeshift,
+	}
+}
+
+func parseNonNegativeInt(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0
+	}
+	if v > 100000 {
+		return 100000
+	}
+	return v
+}
+
 func channelKey(ch Channel) string {
 	if id := normalize(ch.EPGID); id != "" {
 		return "epg:" + id
@@ -316,6 +376,23 @@ func mergeInto(existing *Channel, other Channel) {
 	}
 	if existing.EPGID == "" {
 		existing.EPGID = other.EPGID
+	}
+	if existing.Catchup == nil && other.Catchup != nil {
+		copied := *other.Catchup
+		existing.Catchup = &copied
+	} else if existing.Catchup != nil && other.Catchup != nil {
+		if existing.Catchup.Type == "" {
+			existing.Catchup.Type = other.Catchup.Type
+		}
+		if existing.Catchup.Source == "" {
+			existing.Catchup.Source = other.Catchup.Source
+		}
+		if existing.Catchup.Days == 0 {
+			existing.Catchup.Days = other.Catchup.Days
+		}
+		if existing.Catchup.TimeshiftHours == 0 {
+			existing.Catchup.TimeshiftHours = other.Catchup.TimeshiftHours
+		}
 	}
 	seen := make(map[string]bool, len(existing.Streams))
 	for _, stream := range existing.Streams {
