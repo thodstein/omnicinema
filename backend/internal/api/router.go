@@ -13,6 +13,7 @@ import (
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/health"
+	"github.com/thodstein/omnicinema/backend/internal/iptv"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 )
@@ -25,6 +26,7 @@ type Deps struct {
 	Catalog         *catalog.Service
 	Resolver        *streams.Resolver
 	Streamer        *streams.Streamer
+	IPTV            *iptv.Service
 	Logger          *zap.Logger
 	HealthProviders []string
 }
@@ -55,7 +57,31 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.GET("/catalog/search", h.catalogSearch)
 	v1.POST("/streams/resolve", h.streamsResolve)
 	v1.POST("/torrents/stream", h.torrentStream)
+	v1.GET("/iptv/channels", h.iptvChannels)
 	return router
+}
+
+func (h *handlers) iptvChannels(c *gin.Context) {
+	if h.deps.IPTV == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "IPTV-источники не настроены"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 25*time.Second)
+	defer cancel()
+	channels, err := h.deps.IPTV.Channels(ctx)
+	if err != nil {
+		h.deps.Logger.Warn("iptv channels failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "не удалось загрузить IPTV-плейлисты"})
+		return
+	}
+	group := strings.TrimSpace(c.Query("group"))
+	filtered := make([]iptv.Channel, 0, len(channels))
+	for _, ch := range channels {
+		if group == "" || strings.EqualFold(ch.Group, group) {
+			filtered = append(filtered, ch)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"channels": filtered, "total": len(filtered)})
 }
 
 func (h *handlers) streamsResolve(c *gin.Context) {

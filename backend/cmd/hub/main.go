@@ -19,6 +19,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/config"
 	"github.com/thodstein/omnicinema/backend/internal/health"
+	"github.com/thodstein/omnicinema/backend/internal/iptv"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/providers/kinopoisk"
 	"github.com/thodstein/omnicinema/backend/internal/providers/shikimori"
@@ -138,6 +139,17 @@ func run() error {
 	}
 	resolver := streams.NewResolver(searchers, tracker, probeTimeout)
 	streamer := streams.NewStreamer(streams.NewTorrServer(cfg.TorrServerURL, split.Direct()))
+	iptvService := iptv.NewService(
+		snap.Manifest.IPTVSources.Playlists,
+		func(rawURL string) *http.Client {
+			client, err := split.ClientForURL(rawURL)
+			if err != nil {
+				return split.Direct()
+			}
+			return client
+		},
+		time.Duration(snap.Manifest.IPTVSources.AutoRefreshHours)*time.Hour,
+	)
 
 	router := api.NewRouter(api.Deps{
 		Token:    cfg.HubAPIToken,
@@ -146,6 +158,7 @@ func run() error {
 		Catalog:  catalogService,
 		Resolver: resolver,
 		Streamer: streamer,
+		IPTV:     iptvService,
 		Logger:   logger,
 		HealthProviders: []string{
 			"torrserver", "prowlarr", "jacred", "pocketbase", "prowlarr_local", "jacred_local",
