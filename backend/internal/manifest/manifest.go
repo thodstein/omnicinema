@@ -37,6 +37,7 @@ type MetadataProvider struct {
 	GenresInclude       []int    `json:"genres_include,omitempty"`
 	Genre               string   `json:"genre,omitempty"`
 	ShelfTitle          string   `json:"shelf_title,omitempty"`
+	Collections         []string `json:"collections,omitempty"`
 }
 
 // MetadataProviders groups providers by content segment.
@@ -197,18 +198,83 @@ type AdultVaultSources struct {
 	TubeAdapters              []TubeAdapterConfig `json:"tube_adapters,omitempty"`
 }
 
+// SubtitleSource declares a subtitle search provider (Stremio-compatible
+// addon endpoint).
+type SubtitleSource struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	BaseURL  string `json:"base_url"`
+	Priority int    `json:"priority,omitempty"`
+	Enabled  bool   `json:"enabled"`
+}
+
+// LocalizationModel declares a downloadable Bergamot/Marian model pair.
+type LocalizationModel struct {
+	From        string `json:"from"`
+	To          string `json:"to"`
+	ModelURL    string `json:"model_url,omitempty"`
+	LexURL      string `json:"lex_url,omitempty"`
+	VocabURL    string `json:"vocab_url,omitempty"`
+	ModelSHA256 string `json:"model_sha256,omitempty"`
+	LexSHA256   string `json:"lex_sha256,omitempty"`
+	VocabSHA256 string `json:"vocab_sha256,omitempty"`
+}
+
+// LocalizationVoice declares a Piper voice archive (tar.gz with onnx+json).
+type LocalizationVoice struct {
+	ID         string `json:"id"`
+	Language   string `json:"language,omitempty"`
+	ArchiveURL string `json:"archive_url"`
+	SHA256     string `json:"sha256,omitempty"`
+}
+
+// LocalizationTranslation configures the embedded translator.
+type LocalizationTranslation struct {
+	Engine        string              `json:"engine"`
+	Models        []LocalizationModel `json:"models,omitempty"`
+	AllowDownload bool                `json:"allow_download,omitempty"`
+}
+
+// LocalizationTTS configures voice synthesis.
+type LocalizationTTS struct {
+	Engine        string              `json:"engine"`
+	DefaultVoice  string              `json:"default_voice"`
+	Voices        []LocalizationVoice `json:"voices"`
+	AllowDownload bool                `json:"allow_download,omitempty"`
+}
+
+// LocalizationLimits bounds subtitle sizes and job resources.
+type LocalizationLimits struct {
+	MaxCues          int   `json:"max_cues,omitempty"`
+	MaxSubtitleBytes int64 `json:"max_subtitle_bytes,omitempty"`
+	MaxJobs          int   `json:"max_jobs,omitempty"`
+	JobTTLHours      int   `json:"job_ttl_hours,omitempty"`
+}
+
+// LocalizationConfig groups RU-localization settings (subtitles + voice).
+type LocalizationConfig struct {
+	Enabled               bool                    `json:"enabled"`
+	TargetLanguage        string                  `json:"target_language"`
+	DefaultSourceLanguage string                  `json:"default_source_language,omitempty"`
+	Translation           LocalizationTranslation `json:"translation"`
+	TTS                   LocalizationTTS         `json:"tts"`
+	Limits                LocalizationLimits      `json:"limits"`
+}
+
 // Manifest is the typed representation of sources.manifest.json.
 type Manifest struct {
-	ManifestVersion         string            `json:"manifest_version"`
-	AutoUpdateIntervalHours int               `json:"auto_update_interval_hours"`
-	FailoverPolicy          FailoverPolicy    `json:"failover_policy"`
-	MetadataProviders       MetadataProviders `json:"metadata_providers"`
-	TorrentProviders        TorrentProviders  `json:"torrent_providers"`
-	HTTPBalancers           []HTTPBalancer    `json:"http_balancers"`
-	AISeriesSources         AISeriesSources   `json:"ai_series_sources"`
-	IPTVSources             IPTVSources       `json:"iptv_sources"`
-	AdultVaultSources       AdultVaultSources `json:"adult_vault_sources"`
-	MediaFeeds              MediaFeeds        `json:"media_feeds,omitempty"`
+	ManifestVersion         string             `json:"manifest_version"`
+	AutoUpdateIntervalHours int                `json:"auto_update_interval_hours"`
+	FailoverPolicy          FailoverPolicy     `json:"failover_policy"`
+	MetadataProviders       MetadataProviders  `json:"metadata_providers"`
+	TorrentProviders        TorrentProviders   `json:"torrent_providers"`
+	HTTPBalancers           []HTTPBalancer     `json:"http_balancers"`
+	AISeriesSources         AISeriesSources    `json:"ai_series_sources"`
+	IPTVSources             IPTVSources        `json:"iptv_sources"`
+	AdultVaultSources       AdultVaultSources  `json:"adult_vault_sources"`
+	MediaFeeds              MediaFeeds         `json:"media_feeds,omitempty"`
+	SubtitleSources         []SubtitleSource   `json:"subtitle_sources,omitempty"`
+	Localization            LocalizationConfig `json:"localization"`
 }
 
 // MediaFeeds groups declarative RSS/Atom/JSON feeds for non-AI content
@@ -376,7 +442,7 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			}
 			if provider.Type != "" {
 				switch provider.Type {
-				case "yts", "anilibria", "kitsu", "anilist", "dailymotion":
+				case "yts", "anilibria", "kitsu", "anilist", "dailymotion", "internetarchive":
 				default:
 					if provider.Enabled {
 						warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: неизвестный type %q будет пропущен", section.name, provider.ID, provider.Type))
@@ -392,7 +458,7 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("metadata_providers.kids.%s: certifications_allowlist обязателен (fail-closed)", provider.ID)
 			}
 			switch provider.Type {
-			case "yts", "anilibria", "kitsu", "anilist", "dailymotion":
+			case "yts", "anilibria", "kitsu", "anilist", "dailymotion", "internetarchive":
 				if provider.Enabled && strings.TrimSpace(provider.BaseURL) == "" {
 					addErr("metadata_providers.%s.%s: base_url обязателен для типа %q", section.name, provider.ID, provider.Type)
 				}
@@ -569,6 +635,112 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 					addErr("media_feeds.%s.%s: oembed_url должен начинаться с http(s)://", section.name, feed.ID)
 				}
 			}
+		}
+	}
+
+	// Localization: subtitle sources and RU translation/voice settings.
+	seenSubtitleSource := map[string]bool{}
+	for _, src := range m.SubtitleSources {
+		if strings.TrimSpace(src.ID) == "" {
+			addErr("subtitle_sources: элемент без id")
+			continue
+		}
+		if seenSubtitleSource[src.ID] {
+			addErr("subtitle_sources: дублирующийся id %q", src.ID)
+		}
+		seenSubtitleSource[src.ID] = true
+		if !src.Enabled {
+			continue
+		}
+		if src.Type != "stremio_addons" && src.Type != "opensubtitles_v3" {
+			addErr("subtitle_sources.%s: неизвестный type %q (ожидается stremio_addons)", src.ID, src.Type)
+		}
+		if !isHTTPURL(src.BaseURL) {
+			addErr("subtitle_sources.%s: base_url должен быть абсолютным http(s) URL", src.ID)
+		}
+	}
+	loc := m.Localization
+	if loc.Enabled {
+		lang := strings.ToLower(strings.TrimSpace(loc.TargetLanguage))
+		if lang == "" || len(lang) < 2 || len(lang) > 3 {
+			addErr("localization.target_language должен быть кодом языка (например ru)")
+		}
+		if strings.TrimSpace(loc.DefaultSourceLanguage) != "" {
+			dl := strings.ToLower(strings.TrimSpace(loc.DefaultSourceLanguage))
+			if len(dl) < 2 || len(dl) > 3 {
+				addErr("localization.default_source_language должен быть кодом языка")
+			}
+		}
+		engine := strings.ToLower(strings.TrimSpace(loc.Translation.Engine))
+		if engine == "" {
+			engine = "bergamot"
+		}
+		if engine != "bergamot" {
+			addErr("localization.translation.engine: поддерживается только bergamot (получено %q)", loc.Translation.Engine)
+		}
+		if len(loc.Translation.Models) == 0 {
+			addErr("localization.translation.models: нужна хотя бы одна модель перевода (например en->ru)")
+		}
+		seenPair := map[string]bool{}
+		for i, model := range loc.Translation.Models {
+			from := strings.ToLower(strings.TrimSpace(model.From))
+			to := strings.ToLower(strings.TrimSpace(model.To))
+			if len(from) < 2 || len(from) > 3 || len(to) < 2 || len(to) > 3 || from == to {
+				addErr("localization.translation.models[%d]: некорректная пара языков %q->%q", i, model.From, model.To)
+			}
+			pair := from + ">" + to
+			if seenPair[pair] {
+				addErr("localization.translation.models[%d]: дублирующаяся пара %s", i, pair)
+			}
+			seenPair[pair] = true
+			for _, rawURL := range []string{model.ModelURL, model.LexURL, model.VocabURL} {
+				if strings.TrimSpace(rawURL) != "" && !isHTTPURL(rawURL) {
+					addErr("localization.translation.models[%d]: URL модели должен быть http(s)", i)
+				}
+			}
+			allURLEmpty := strings.TrimSpace(model.ModelURL) == "" && strings.TrimSpace(model.LexURL) == "" && strings.TrimSpace(model.VocabURL) == ""
+			if allURLEmpty && !(from == "en" && to == "ru") {
+				addErr("localization.translation.models[%d]: для пары %s->%s нужны model_url/lex_url/vocab_url", i, from, to)
+			}
+			for _, hash := range []string{model.ModelSHA256, model.LexSHA256, model.VocabSHA256} {
+				if strings.TrimSpace(hash) != "" && len(strings.TrimSpace(hash)) != 64 {
+					addErr("localization.translation.models[%d]: SHA-256 должен быть 64 hex-символа", i)
+				}
+			}
+		}
+		ttsEngine := strings.ToLower(strings.TrimSpace(loc.TTS.Engine))
+		if ttsEngine == "" {
+			ttsEngine = "piper"
+		}
+		if ttsEngine != "piper" {
+			addErr("localization.tts.engine: поддерживается только piper (получено %q)", loc.TTS.Engine)
+		}
+		if strings.TrimSpace(loc.TTS.DefaultVoice) == "" {
+			addErr("localization.tts.default_voice обязателен")
+		}
+		seenVoice := map[string]bool{}
+		for i, voice := range loc.TTS.Voices {
+			id := strings.TrimSpace(voice.ID)
+			if id == "" {
+				addErr("localization.tts.voices[%d]: пустой id", i)
+				continue
+			}
+			if seenVoice[id] {
+				addErr("localization.tts.voices: дублирующийся id %q", id)
+			}
+			seenVoice[id] = true
+			if !isHTTPURL(voice.ArchiveURL) {
+				addErr("localization.tts.voices.%s: archive_url должен быть абсолютным http(s) URL", id)
+			}
+			if strings.TrimSpace(voice.SHA256) != "" && len(strings.TrimSpace(voice.SHA256)) != 64 {
+				addErr("localization.tts.voices.%s: sha256 должен быть 64 hex-символа", id)
+			}
+		}
+		if len(seenVoice) > 0 && !seenVoice[strings.TrimSpace(loc.TTS.DefaultVoice)] {
+			addErr("localization.tts.default_voice %q не найден в voices", loc.TTS.DefaultVoice)
+		}
+		if loc.Limits.MaxCues < 0 || loc.Limits.MaxSubtitleBytes < 0 || loc.Limits.MaxJobs < 0 || loc.Limits.JobTTLHours < 0 {
+			addErr("localization.limits: отрицательные значения недопустимы")
 		}
 	}
 

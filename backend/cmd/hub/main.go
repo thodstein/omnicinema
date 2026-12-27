@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,10 +27,12 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/config"
 	"github.com/thodstein/omnicinema/backend/internal/health"
 	"github.com/thodstein/omnicinema/backend/internal/iptv"
+	"github.com/thodstein/omnicinema/backend/internal/localization"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/providers/anilibria"
 	"github.com/thodstein/omnicinema/backend/internal/providers/anilist"
 	"github.com/thodstein/omnicinema/backend/internal/providers/dailymotion"
+	"github.com/thodstein/omnicinema/backend/internal/providers/internetarchive"
 	"github.com/thodstein/omnicinema/backend/internal/providers/itunes"
 	"github.com/thodstein/omnicinema/backend/internal/providers/jikan"
 	"github.com/thodstein/omnicinema/backend/internal/providers/kinopoisk"
@@ -42,8 +45,11 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/providers/tvmaze"
 	"github.com/thodstein/omnicinema/backend/internal/providers/yts"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
+	"github.com/thodstein/omnicinema/backend/internal/subtitles"
+	"github.com/thodstein/omnicinema/backend/internal/subtitles/bergamot"
 	"github.com/thodstein/omnicinema/backend/internal/torrents"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
+	"github.com/thodstein/omnicinema/backend/internal/tts"
 	"github.com/thodstein/omnicinema/backend/internal/vault"
 )
 
@@ -248,6 +254,11 @@ func run() error {
 				ids = append(ids, p.ID)
 				addedBalancers[p.Type] = true
 				logger.Info("HLS-балансер зарегистрирован", zap.String("id", p.ID))
+			case "internetarchive":
+				list = append(list, balancers.NewInternetArchive(p.BaseURL, p.ID, p.Collections, split.Proxied()))
+				ids = append(ids, p.ID)
+				addedBalancers[p.Type] = true
+				logger.Info("балансер прямых MP4 зарегистрирован", zap.String("id", p.ID))
 			}
 		}
 		if dailymotionPlayerBase != "" {
@@ -303,6 +314,29 @@ func run() error {
 		probeTimeout,
 	).WithAdapters(vaultAdapters...)
 
+	// RU localization: subtitle search/download, embedded Bergamot translation
+	// and Piper voice synthesis (components are applied in applyManifestRuntime).
+	localizationService, locErr := localization.NewService(localization.Options{
+		Dir: cfg.LocalizationDir,
+		ClientFor: func(rawURL string) *http.Client {
+			client, err := split.ClientForURL(rawURL)
+			if err != nil {
+				return split.Proxied()
+			}
+			return client
+		},
+		Logger: logger,
+	})
+	if locErr != nil {
+		logger.Warn("сервис RU-локализации недоступен", zap.Error(locErr))
+	} else {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			localizationService.Close(ctx)
+		}()
+	}
+
 	// Cache generation + strict tracker isolation are derived from the active
 	// manifest so hot reloads never serve stale cached responses or leak
 	// isolated Vault trackers into the general resolve pipeline.
@@ -320,6 +354,9 @@ func run() error {
 			m.IPTVSources.EPGXMLTVURLs,
 			time.Duration(m.IPTVSources.AutoRefreshHours)*time.Hour,
 		)
+		if localizationService != nil {
+			localizationService.SetComponents(buildLocalizationComponents(cfg, m, split, logger))
+		}
 		return namespace
 	}
 	applyManifestRuntime(snap.Manifest, snap.Raw)
@@ -366,6 +403,7 @@ func run() error {
 		IPTV:            iptvService,
 		Vault:           vaultService,
 		VaultToken:      cfg.VaultToken,
+		Localization:    localizationService,
 		Logger:          logger,
 		HealthProviders: healthProviders,
 	})
@@ -595,9 +633,104 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 				opts.Category = "kids"
 			}
 			providers = append(providers, anilist.New(p.BaseURL, opts, split.Proxied()))
+		case "internetarchive":
+			providers = append(providers, internetarchive.New(p.BaseURL, internetarchive.Options{
+				ID: p.ID, Category: "movies", MediaType: "movie",
+				ShelfTitle: p.ShelfTitle, Collections: p.Collections,
+			}, split.Proxied()))
 		}
 	}
 	return providers
+}
+
+// buildLocalizationComponents derives subtitle providers, the embedded
+// Bergamot translation engine and Piper TTS configuration from the manifest.
+func buildLocalizationComponents(cfg config.Config, m *manifest.Manifest, split *transport.SplitTunnel, logger *zap.Logger) localization.Components {
+	loc := m.Localization
+	cfgDir := strings.TrimSpace(cfg.LocalizationDir)
+	if cfgDir == "" {
+		cfgDir = "data/localization"
+	}
+	comp := localization.Components{
+		Enabled:          loc.Enabled,
+		TargetLanguage:   loc.TargetLanguage,
+		SourceLanguage:   loc.DefaultSourceLanguage,
+		MaxCues:          loc.Limits.MaxCues,
+		MaxSubtitleBytes: loc.Limits.MaxSubtitleBytes,
+		MaxJobs:          loc.Limits.MaxJobs,
+		JobTTL:           time.Duration(loc.Limits.JobTTLHours) * time.Hour,
+	}
+	if !loc.Enabled {
+		return comp
+	}
+	for _, entry := range m.MetadataProviders.All() {
+		p := entry.Provider
+		if p.Enabled && p.Type == "yts" && comp.YTSBaseURL == "" {
+			comp.YTSBaseURL = p.BaseURL
+		}
+	}
+	for _, src := range m.SubtitleSources {
+		if !src.Enabled {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(src.Type))
+		if kind != "stremio_addons" && kind != "opensubtitles_v3" {
+			logger.Warn("неизвестный источник субтитров пропущен", zap.String("id", src.ID), zap.String("type", src.Type))
+			continue
+		}
+		provider, err := subtitles.NewStremioProvider(subtitles.StremioOptions{
+			ID:           src.ID,
+			BaseURL:      src.BaseURL,
+			HTTPClient:   split.Proxied(),
+			AllowPrivate: false,
+		})
+		if err != nil {
+			logger.Warn("источник субтитров не зарегистрирован", zap.String("id", src.ID), zap.Error(err))
+			continue
+		}
+		comp.Providers = append(comp.Providers, provider)
+	}
+	models := make([]bergamot.ModelSpec, 0, len(loc.Translation.Models))
+	for _, lm := range loc.Translation.Models {
+		from := subtitles.NormalizeLanguage(lm.From)
+		to := subtitles.NormalizeLanguage(lm.To)
+		if from == "" || to == "" {
+			continue
+		}
+		models = append(models, bergamot.ModelSpec{
+			From: lm.From, To: lm.To,
+			ModelURL: lm.ModelURL, LexURL: lm.LexURL, VocabURL: lm.VocabURL,
+			ModelSHA256: lm.ModelSHA256, LexSHA256: lm.LexSHA256, VocabSHA256: lm.VocabSHA256,
+		})
+	}
+	comp.Translator = bergamot.New(bergamot.Options{
+		Models:        models,
+		ModelDir:      filepath.Join(cfgDir, "models"),
+		HTTPClient:    split.Proxied(),
+		AllowDownload: loc.Translation.AllowDownload,
+		PoolSize:      2,
+	})
+	voices := make([]tts.VoiceSpec, 0, len(loc.TTS.Voices))
+	for _, v := range loc.TTS.Voices {
+		voices = append(voices, tts.VoiceSpec{ID: v.ID, Language: v.Language, ArchiveURL: v.ArchiveURL, SHA256: v.SHA256})
+		comp.Voices = append(comp.Voices, v.ID)
+	}
+	comp.DefaultVoice = loc.TTS.DefaultVoice
+	if engine := strings.ToLower(strings.TrimSpace(loc.TTS.Engine)); engine == "" || engine == "piper" {
+		piper, err := tts.NewPiper(tts.PiperOptions{
+			DataDir:       cfgDir,
+			Voices:        voices,
+			DefaultVoice:  comp.DefaultVoice,
+			HTTPClient:    split.Proxied(),
+			AllowDownload: loc.TTS.AllowDownload,
+		})
+		if err != nil {
+			logger.Warn("Piper TTS недоступен — голосовой режим будет деградировать", zap.Error(err))
+		} else {
+			comp.Synthesizer = piper
+		}
+	}
+	return comp
 }
 
 // warmShelves periodically pre-builds home shelves for both profiles so the

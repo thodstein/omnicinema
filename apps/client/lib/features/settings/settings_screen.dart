@@ -4,6 +4,9 @@ import '../../core/app_config.dart';
 import '../../core/app_version.dart';
 import '../account/account_card.dart';
 import '../account/account_controller.dart';
+import '../localization/localization_controller.dart';
+import '../localization/localization_models.dart';
+import '../localization/localization_screen.dart';
 import '../updates/update_controller.dart';
 import '../vpn/vpn_controller.dart';
 import '../vpn/vpn_models.dart';
@@ -15,11 +18,13 @@ class SettingsScreen extends StatelessWidget {
     required this.updateController,
     required this.vpnController,
     required this.accountController,
+    this.localizationController,
   });
 
   final UpdateController updateController;
   final VpnController vpnController;
   final AccountController accountController;
+  final LocalizationController? localizationController;
 
   @override
   Widget build(BuildContext context) {
@@ -28,6 +33,7 @@ class SettingsScreen extends StatelessWidget {
         updateController,
         vpnController,
         accountController,
+        ?localizationController,
       ]),
       builder: (context, _) {
         return ListView(
@@ -43,6 +49,10 @@ class SettingsScreen extends StatelessWidget {
             const SizedBox(height: 16),
             _VpnCard(controller: vpnController),
             const SizedBox(height: 16),
+            if (localizationController != null) ...[
+              _LocalizationCard(controller: localizationController!),
+              const SizedBox(height: 16),
+            ],
             AccountCard(controller: accountController),
             const SizedBox(height: 16),
             _AboutCard(version: updateController.service.currentVersion),
@@ -455,6 +465,48 @@ class _VpnImportDialogState extends State<_VpnImportDialog> {
           child: const Text('Сохранить'),
         ),
       ],
+    );
+  }
+}
+
+class _LocalizationCard extends StatelessWidget {
+  const _LocalizationCard({required this.controller});
+
+  final LocalizationController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final mode = controller.settings.mode;
+    final modeLabel = mode == LocalizationMode.off ? 'выкл' : mode.label;
+    return _SectionCard(
+      title: 'RU-локализация',
+      icon: Icons.translate,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Субтитры и голос на русском для фильмов без ру-локализации: '
+            'поиск субтитров OpenSubtitles, офлайн-перевод Bergamot и синтез голоса Piper.',
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Режим: $modeLabel · Голос: ${controller.settings.voice}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          FilledButton.tonalIcon(
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => LocalizationScreen(controller: controller),
+                ),
+              );
+            },
+            icon: const Icon(Icons.open_in_new),
+            label: const Text('Открыть RU-локализацию'),
+          ),
+        ],
+      ),
     );
   }
 }

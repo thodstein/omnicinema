@@ -18,8 +18,10 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/health"
 	"github.com/thodstein/omnicinema/backend/internal/iptv"
+	"github.com/thodstein/omnicinema/backend/internal/localization"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
+	"github.com/thodstein/omnicinema/backend/internal/subtitles"
 	"github.com/thodstein/omnicinema/backend/internal/vault"
 )
 
@@ -34,6 +36,7 @@ type Deps struct {
 	IPTV            *iptv.Service
 	Vault           *vault.Service
 	VaultToken      string
+	Localization    *localization.Service
 	Logger          *zap.Logger
 	HealthProviders []string
 }
@@ -65,6 +68,12 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.POST("/streams/resolve", h.streamsResolve)
 	v1.POST("/torrents/stream", h.torrentStream)
 	v1.GET("/iptv/channels", h.iptvChannels)
+	v1.GET("/subtitles/search", h.subtitlesSearch)
+	v1.POST("/subtitles/translate", h.subtitlesTranslate)
+	v1.GET("/localization/config", h.localizationConfig)
+	v1.POST("/localization/jobs", h.createLocalizationJob)
+	v1.GET("/localization/jobs/:id", h.getLocalizationJob)
+	v1.GET("/localization/files/:id/:name", h.localizationFile)
 	vaultGroup := v1.Group("/vault", requireVaultToken(deps.VaultToken))
 	vaultGroup.GET("/adult/catalog", h.vaultCatalog)
 	return router
@@ -144,6 +153,170 @@ const maxJSONBodyBytes = 64 << 10
 func isBodyTooLarge(err error) bool {
 	var maxErr *http.MaxBytesError
 	return errors.As(err, &maxErr)
+}
+
+const maxLocalizationBodyBytes = 2 << 20
+
+func writeLocalizationError(c *gin.Context, h *handlers, err error, fallback string) {
+	switch {
+	case errors.Is(err, localization.ErrDisabled):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+	case errors.Is(err, localization.ErrInvalidRequest):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case errors.Is(err, localization.ErrNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	default:
+		h.deps.Logger.Warn("localization request failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": fallback})
+	}
+}
+
+func (h *handlers) subtitlesSearch(c *gin.Context) {
+	if h.deps.Localization == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "RU-локализация не настроена"})
+		return
+	}
+	parseInt := func(name string, max int) (int, bool) {
+		raw := strings.TrimSpace(c.Query(name))
+		if raw == "" {
+			return 0, true
+		}
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 || value > max {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "некорректный параметр " + name})
+			return 0, false
+		}
+		return value, true
+	}
+	year, ok := parseInt("year", 2200)
+	if !ok {
+		return
+	}
+	season, ok := parseInt("season", 1000)
+	if !ok {
+		return
+	}
+	episode, ok := parseInt("episode", 10000)
+	if !ok {
+		return
+	}
+	q := subtitles.Query{
+		IMDBID:  strings.TrimSpace(c.Query("imdb_id")),
+		Title:   strings.TrimSpace(c.Query("title")),
+		Year:    year,
+		Season:  season,
+		Episode: episode,
+	}
+	if q.IMDBID == "" && q.Title == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "укажите imdb_id или title"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 35*time.Second)
+	defer cancel()
+	cands, err := h.deps.Localization.SearchSubtitles(ctx, q)
+	if err != nil {
+		writeLocalizationError(c, h, err, "не удалось получить список субтитров")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": cands, "total": len(cands)})
+}
+
+func (h *handlers) subtitlesTranslate(c *gin.Context) {
+	if h.deps.Localization == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "RU-локализация не настроена"})
+		return
+	}
+	var req struct {
+		Format         string `json:"format"`
+		Content        string `json:"content"`
+		SourceLanguage string `json:"source_language"`
+		TargetLanguage string `json:"target_language"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxLocalizationBodyBytes)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		if isBodyTooLarge(err) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "тело запроса слишком большое"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "некорректное тело запроса"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 120*time.Second)
+	defer cancel()
+	format, content, err := h.deps.Localization.Translate(ctx, req.Format, req.Content, req.SourceLanguage, req.TargetLanguage)
+	if err != nil {
+		writeLocalizationError(c, h, err, "переводчик недоступен")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"format": format, "content": content})
+}
+
+func (h *handlers) localizationConfig(c *gin.Context) {
+	if h.deps.Localization == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "RU-локализация не настроена"})
+		return
+	}
+	c.JSON(http.StatusOK, h.deps.Localization.Info())
+}
+
+func (h *handlers) createLocalizationJob(c *gin.Context) {
+	if h.deps.Localization == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "RU-локализация не настроена"})
+		return
+	}
+	var req localization.JobRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxLocalizationBodyBytes)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		if isBodyTooLarge(err) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "тело запроса слишком большое"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "некорректное тело запроса"})
+		return
+	}
+	job, err := h.deps.Localization.CreateJob(req)
+	if err != nil {
+		writeLocalizationError(c, h, err, "не удалось создать задание локализации")
+		return
+	}
+	c.JSON(http.StatusAccepted, job)
+}
+
+func (h *handlers) getLocalizationJob(c *gin.Context) {
+	if h.deps.Localization == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "RU-локализация не настроена"})
+		return
+	}
+	job, ok := h.deps.Localization.GetJob(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "задание не найдено"})
+		return
+	}
+	c.JSON(http.StatusOK, job)
+}
+
+func (h *handlers) localizationFile(c *gin.Context) {
+	if h.deps.Localization == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "RU-локализация не настроена"})
+		return
+	}
+	file, modTime, contentType, err := h.deps.Localization.OpenArtifact(c.Param("id"), c.Param("name"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "файл не найден"})
+		return
+	}
+	defer file.Close()
+	c.Header("Content-Type", contentType)
+	c.Header("Cache-Control", "private, max-age=3600")
+	c.Header("Content-Disposition", `inline; filename="`+sanitizeFilename(c.Param("name"))+`"`)
+	http.ServeContent(c.Writer, c.Request, c.Param("name"), modTime, file)
+}
+
+func sanitizeFilename(name string) string {
+	name = strings.ReplaceAll(name, `"`, "")
+	name = strings.ReplaceAll(name, "\r", "")
+	name = strings.ReplaceAll(name, "\n", "")
+	return name
 }
 
 func (h *handlers) streamsResolve(c *gin.Context) {

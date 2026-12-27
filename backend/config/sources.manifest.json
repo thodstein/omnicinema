@@ -48,6 +48,19 @@
         "priority": 6,
         "base_url": "https://movies-api.accel.li/api/v2",
         "enabled": true
+      },
+      {
+        "id": "internetarchive",
+        "type": "internetarchive",
+        "priority": 7,
+        "base_url": "https://archive.org",
+        "shelf_title": "Классика и архив",
+        "collections": [
+          "feature_films",
+          "moviesandfilms",
+          "animationandcartoons"
+        ],
+        "enabled": true
       }
     ],
     "doramas": [
@@ -514,6 +527,49 @@
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
       }
     ]
+  },
+  "subtitle_sources": [
+    {
+      "id": "opensubtitles_v3",
+      "type": "stremio_addons",
+      "base_url": "https://opensubtitles-v3.strem.io",
+      "priority": 1,
+      "enabled": true
+    }
+  ],
+  "localization": {
+    "enabled": true,
+    "target_language": "ru",
+    "default_source_language": "en",
+    "translation": {
+      "engine": "bergamot",
+      "allow_download": false,
+      "models": [
+        {
+          "from": "en",
+          "to": "ru"
+        }
+      ]
+    },
+    "tts": {
+      "engine": "piper",
+      "default_voice": "ru-irinia-medium",
+      "allow_download": true,
+      "voices": [
+        {
+          "id": "ru-irinia-medium",
+          "language": "ru",
+          "archive_url": "https://github.com/rhasspy/piper/releases/download/v0.0.2/voice-ru-irinia-medium.tar.gz",
+          "sha256": "897b62f170faee38f21d0bc36411164166ae351977e898b6cf33f6206890b55f"
+        }
+      ]
+    },
+    "limits": {
+      "max_cues": 3000,
+      "max_subtitle_bytes": 1048576,
+      "max_jobs": 2,
+      "job_ttl_hours": 24
+    }
   },
   "adult_vault_sources": {
     "isolated": true,

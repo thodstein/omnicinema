@@ -12,9 +12,9 @@
 | M0   | Инициализация и DevOps-фундамент                      | ✅ завершён | 2026-12-26 | GitHub-репозиторий, CI `build.yml` (кнопка Run workflow + релизы), Go Hub скелет, Flutter-клиент (Android/Windows/Web/Linux), guard CLI. Сборки зелёные в CI (run 1: hub/android/windows/web/tests; guards исправлены в run 2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | M1   | Ядро Go Hub и агрегация метаданных                    | ✅ завершён | 2026-12-28 | Готово: manifest loader (local+remote, hot reload + SQLite namespace), split-tunnel транспорт, HealthChecker+circuit breaker, scoring, release parser, каталог (TMDB, Kinopoisk, Trakt, Shikimori, TMDB Asia — дорамы, MyDramaList, TVMaze, Jikan, AniLibria, Kitsu, AniList, YTS, Dailymotion, TMDB kids, детские YTS/Kitsu, AI RSS/Atom/JSON-фиды + oEmbed, media_feeds concerts/clips, xref-таблица ID, strict Kids allowlist, TTL-кэш in-memory + персистентный SQLite, прогрев витрин), эндпоинты `/health`, `/sources/manifest`, `/catalog/home`, `/catalog/search`, `/streams/resolve` (валидация, изоляция Vault-трекеров), Vault 18+ (`/vault/adult/catalog`, Eporner tube-адаптер). Остаток: live-проверки источников, заблокированных локальной сетью (нужен VPN/PARSER_PROXY_URL) |
 | M2   | Мульти-источники и торрент-стриминг                   | ✅ завершён | 2026-12-28 | Готово: Prowlarr/JacRed, скоринг и release parser, `Resolver` (параллельный errgroup 4.5 с, TTL-кэш 5 мин + SQLite, fallback `healthy torrent → HTTP/HLS/DASH → low-seed`), TorrServer MatriX.153 (`POST /torrents` actions + legacy fallback, auto file_index, RAM-профили), адаптеры Kodik/Rezka/Collaps/Alloha (+ key-free `itunes_preview`) с токенами через env и адресами из манифеста; unit-тесты и живые интеграционные проверки (нативные TorrServer/Prowlarr/JacRed, live Kodik/Collaps/Alloha search). Ограничения: Rezka геоблокирован с машины разработки (нужен VPN), Alloha direct требует `ALLOHA_SECRET_TOKEN` владельца                                                                                                                                                     |
-| M3   | IPTV, AI-субтитры, 18+ Vault                          | 🟡 частично | 2026-12-27 | Готово: `internal/iptv` — парсер M3U/M3U Plus, слияние/дедупликация каналов по `tvg-id`/имени, пул зеркал по приоритету, TTL-кэш 6 ч, пропуск `REPLACE_WITH_*`; `GET /api/v1/iptv/channels?group=`, unit-тесты. Осталось: XMLTV EPG (gzip) в SQLite, catch-up/timeshift, перевод субтитров, Vault API (`/vault/adult/catalog` + `X-Vault-Token`)                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| M4   | Flutter-клиент: каркас и состояние                    | 🟡 частично | 2026-12-26 | Каркас: LayoutDetector, адаптивная оболочка (Mobile/Desktop/TV), тема, главная-основа, настройки (обновления + VPN + о приложении). Drift/PocketBase/каталог — по плану M4                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| M5   | Плеер, офлайн, IPTV-витрина                           | ⬜ не начат | —          | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| M3   | IPTV, AI-субтитры, 18+ Vault                          | 🟡 частично | 2026-12-28 | Готово: `internal/iptv` (M3U/M3U Plus, слияние/дедупликация, пул зеркал, TTL-кэш, XMLTV EPG gzip + `/iptv/channels`), AI RSS/Atom/JSON-фиды + oEmbed, Vault API (`/vault/adult/catalog` + `X-Vault-Token`, Eporner tube, изоляция), **RU-локализация:** встроенный переводчик Bergamot (WASM/wazero, en→ru), субтитры SRT/VTT/ASS + OpenSubtitles v3, голос Piper (`ru-irinia-medium`), API `/subtitles/*` и `/localization/*`, Flutter-экран «RU-локализация», Internet Archive (142 тыс. фильмов, прямые MP4). Осталось: SQLite-кэш EPG, catch-up/timeshift.                                                                                                                                                                                                                                |
+| M4   | Flutter-клиент: каркас и состояние                    | 🟡 частично | 2026-12-28 | Каркас: LayoutDetector, адаптивная оболочка (Mobile/Desktop/TV), тема, главная-основа, настройки (обновления + VPN + RU-локализация + аккаунт). RU-локализация: Hub URL/токен (`flutter_secure_storage`), поиск субтитров, режимы subtitles/voice/both/off, голос/скорость, job-прогресс, превью субтитров. Drift/каталог в UI — впереди.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| M5   | Плеер, офлайн, IPTV-витрина                           | 🟡 частично | 2026-12-28 | Готово: серверная и клиентская RU-локализация (субтитры + голосовая дорожка WAV) как основа M5.7. Плеер media_kit, подключение дорожек/ducking, офлайн-загрузки и EPG-сетка — впереди.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | M6   | Профили, безопасность, релизная сборка                | 🟡 частично | 2026-12-26 | CI уже собирает Android Mobile (3 APK), Android TV (Leanback), Windows x64, Web/PWA, Docker Hub (job `hub`); подпись Android — секреты репозитория. Профили/Vault/полный релиз — по плану                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | M7   | Встроенный VPN (движок) и канал обновлений            | 🟡 частично | 2026-12-27 | Движок sing-box libbox (v1.15 + AmneziaWG/MASQUE/XHTTP, `libbox.aar` + `libgojni.so` arm64-v8a) портирован из NahemVPN: `OmniVpnService` (`VpnService` + `PlatformInterface`), `VpnBridge`, Flutter-модуль VPN (sing-box JSON профили, consent, статусы, «Обновить статус»), UI, тесты 18/18; движок в APK и обновляется с приложением кнопкой «Проверить обновления». Осталось: `flutter_secure_storage` для ключей, Windows/Linux движок, генератор конфигов NahemVPN (WARP/VLESS Worker), проверка на устройстве                                                                                                                                                                                                                                                                           |
 
@@ -522,6 +522,64 @@ all` — 7/7 (manifest warnings: только 3 ожидаемых `REPLACE_WITH
   (BLOCKED, вместо него нативные бинарники M2 и smoke Hub).
 - **Секреты:** новых секретов в репозитории нет; `.env` gitignored; `guard secrets` OK (+1 предупреждение о локальном
   `.env`).
+
+### 2026-12-28 — RU-локализация (субтитры + голос), OpenSubtitles v3, Internet Archive
+
+- **Цель:** для фильмов/сериалов/клипов из источников без русской локализации — автоматический перевод на
+  русский: субтитры и/или озвучка (voice-over) на выбор пользователя (`subtitles` / `voice` / `both` / `off`),
+  с настраиваемым голосом и скоростью. План сохранён в `docs/09_RU_LOCALIZATION.md` (включая будущие шаги P8).
+- **Открытый код переводчика (вшит в Hub):** `internal/subtitles/bergamot` — Bergamot/Marian NMT (MPL-2.0,
+  WebAssembly) через `github.com/KSpaceer/gobergamot` (Apache-2.0) + `wazero`; чистый Go, без CGO/Python.
+  Встроенная en→ru модель в `models/enru/` (`go:embed`, 17.1+3.0+0.9 МБ, SHA-256 в тесте); внешние пары — по
+  URL+SHA-256 из манифеста; in-memory кэш 4000 строк; пул 2 воркера.
+- **Субтитры:** `internal/subtitles` — SRT/VTT/ASS parse/render (ASS сохраняет стили/события/префиксы),
+  кодировки CP1251/CP1252/UTF-8, перевод только текстовых сегментов с сохранением HTML/ASS-тегов, `\N`, таймингов;
+  `StremioProvider` для `subtitle_sources` (OpenSubtitles v3 `https://opensubtitles-v3.strem.io`: movie/series
+  JSON, LIVE 240 субтитров на «Матрицу» (4 rus), 464 на S01E01 «Игры престолов»; ранжирование ru→en→другие,
+  дедупликация, лимит 5 МБ, SSRF-валидация, таймауты 25–35 с).
+- **Голос:** `internal/tts` — Piper TTS (адаптированная MIT-обёртка `amitybell/piper`: встроенные бинарники
+  Windows/Linux через Go-модули `piper-bin-*`, `installArc`; `exec.CommandContext`, `--length_scale`), WAV
+  parse/encode/resample, `BuildVoiceTimeline` (подгонка скорости реплик под окно cue, пропуск музыки/титров,
+  микс в общий WAV, прогресс, лимит длительности), менеджер голосов (архив tar.gz + SHA-256, безопасная
+  распаковка, предустановленный каталог). Русский голос `ru-irinia-medium` (LIVE: 22 050 Гц, 308 744 байт = 7 с;
+  `length_scale=0.7` ускоряет; новые HF-голоса несовместимы со старым бинарником — P8).
+- **Оркестратор/API:** `internal/localization` — очередь job'ов (max_jobs), персистентные `job.json` и артефакты
+  в `LOCALIZATION_DIR`, `OpenArtifact` с allowlist/`http.ServeContent` (Range 206), деградация (без переводчика —
+  оригинальные субтитры в `subtitles/both`; без TTS — субтитры в `both`, ошибка в `voice`), IMDB lookup через YTS
+  при поиске по названию. Маршруты: `GET /localization/config`, `GET /subtitles/search`,
+  `POST /subtitles/translate`, `POST /localization/jobs`, `GET /localization/jobs/{id}`,
+  `GET /localization/files/{id}/{name}`; Bearer-auth; лимит JSON 2 МБ; openapi-схемы и пути добавлены.
+- **Internet Archive (крупный источник без ру-локализации):** `providers/internetarchive` +
+  `balancers/internetarchive` — `advancedsearch.php` по коллекциям `feature_films` (30 775),
+  `moviesandfilms` (114 709), `animationandcartoons` (16 698); карточки `ia:<id>`; `/metadata/{id}` → прямые MP4
+  (`source_type=mp4`, качество по height); `AppliesTo` только фильмы; добавлен в манифест/guard. LIVE:
+  поиск `dracula` → 40 карточек, resolve `ia:ninja-connection` → `https://archive.org/download/ninja-connection/Ninja-Connection.mp4`.
+- **Манифест/конфиг/hot reload:** `subtitle_sources` + `localization` (target ru, translation engine bergamot,
+  tts piper, голос `ru-irinia-medium` с SHA-256, лимиты max_cues 3000 / 1 МиБ / max_jobs 2 / TTL 24 ч);
+  `LOCALIZATION_DIR` (env, по умолчанию `data/localization`); Go-валидация и Rust guard; hot reload пересобирает
+  провайдеры субтитров/переводчик/TTS; открытый `/localization/config`.
+- **Flutter:** `features/localization/*` — модели, API-клиент, `SharedPreferencesHubSettingsStore`
+  (`flutter_secure_storage` для токена), `LocalizationController` (настройки, поиск, запуск job, опрос,
+  превью субтитров), экран «RU-локализация» (Hub URL/токен, IMDb/название/сезон/серия, выбор субтитра, режимы
+  `Выкл/Субтитры/Голос/Субтитры+голос`, голос, скорость, прогресс, ссылки/копирование), карточка в настройках;
+  тесты 26/26.
+- **Проверки:** backend `gofmt -l .` чисто, `go vet ./...` PASS, `go test ./...` PASS (все пакеты, включая
+  `subtitles`, `subtitles/bergamot` с реальным WASM-переводом, `tts`, `localization`, `providers/internetarchive`,
+  `balancers`); Linux cross-build `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...` PASS; Flutter
+  `dart format` 0 changed, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` 26/26; `oc-guard all` 7/7
+  (13 путей openapi), plugin syntax 3/3, prettier PASS.
+- **Live-smoke Hub (порт 18093):** `/localization/config` → enabled, голос `ru-irinia-medium`;
+  `/subtitles/search?imdb_id=tt0133093` → 80 кандидатов за 0.9 с (русские первыми); `/subtitles/translate`
+  → русский текст за 2.5 с; job `mode=both` (SRT en → голос, 7 с) → `done` за 2.7 с, `subs.ru.srt` с сохранёнными
+  таймингами и `voice.ru.wav` 308 744 байт (RIFF, 206 на Range); Internet Archive search/resolve LIVE.
+- **Ограничения/BLOCKED:** голосовой режим — voice-over (без микса с оригиналом и без интеграции в плеер до M5);
+  голос 58 МБ скачивается при первом использовании (в рабочем окружении предустановлен в
+  `data/localization/voices/ru-irinia-medium`, каталог gitignored); OpenSubtitles v3 иногда отвечает медленно
+  (входит в таймауты/деградацию); Docker локально отсутствует (compose — BLOCKED; CI docker build проверит).
+- **Секреты/лицензии:** новых секретов нет; вендоренные/скопированные компоненты с открытыми лицензиями:
+  gobergamot (Apache-2.0), Bergamot (MPL-2.0), wazero (Apache-2.0), Piper/amitybell/piper (MIT,
+  `internal/tts/LICENSE-piper-mit.txt`), модель en→ru (Mozilla/Marian), Piper voice `ru-irinia-medium` (rhasspy
+  piper release). Модель en→ru лежит в репозитории (~21 МБ), голос — скачивается/кэшируется.
 
 ## Шаблон записи о закрытии этапа
 

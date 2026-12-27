@@ -22,6 +22,7 @@ type Config struct {
 	ManifestPath      string
 	ManifestRemoteURL string
 	CacheDBPath       string
+	LocalizationDir   string
 	VaultToken        string
 	KodikToken        string
 	RezkaCookie       string
@@ -54,6 +55,7 @@ func FromLookup(get func(string) string) Config {
 		ManifestPath:      valueOr(get("MANIFEST_PATH"), "backend/config/sources.manifest.json"),
 		ManifestRemoteURL: strings.TrimSpace(get("MANIFEST_REMOTE_URL")),
 		CacheDBPath:       valueOr(get("CACHE_DB_PATH"), "data/cache.db"),
+		LocalizationDir:   valueOr(get("LOCALIZATION_DIR"), "data/localization"),
 		VaultToken:        strings.TrimSpace(get("VAULT_TOKEN")),
 		KodikToken:        strings.TrimSpace(get("KODIK_TOKEN")),
 		RezkaCookie:       strings.TrimSpace(get("REZKA_COOKIE")),

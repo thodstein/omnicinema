@@ -11,7 +11,14 @@ const CATEGORIES: &[&str] = &[
 
 const KIDS_CERTS: &[&str] = &["0+", "6+", "G", "PG", "TV-Y", "TV-Y7", "TV-G"];
 
-const TYPED_PROVIDERS: &[&str] = &["yts", "anilibria", "kitsu", "anilist", "dailymotion"];
+const TYPED_PROVIDERS: &[&str] = &[
+    "yts",
+    "anilibria",
+    "kitsu",
+    "anilist",
+    "dailymotion",
+    "internetarchive",
+];
 
 fn as_obj<'a>(value: &'a Value) -> Option<&'a Map<String, Value>> {
     value.as_object()
@@ -540,6 +547,131 @@ pub fn run(root: &Path) -> i32 {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // --- subtitle_sources & localization (RU subtitles + voice) ---
+    if let Some(sources) = root_obj.get("subtitle_sources").and_then(Value::as_array) {
+        let mut seen = BTreeSet::new();
+        for item in sources {
+            let Some(obj) = as_obj(item) else {
+                report.err("subtitle_sources: элемент должен быть объектом");
+                continue;
+            };
+            let Some(id) = check_unique_id(&mut report, &mut seen, "subtitle_sources", obj) else {
+                continue;
+            };
+            let who = format!("subtitle_sources.{id}");
+            let enabled = obj.get("enabled").and_then(Value::as_bool) == Some(true);
+            if !enabled {
+                continue;
+            }
+            match str_field(obj, "type") {
+                Some("stremio_addons") | Some("opensubtitles_v3") | None => {}
+                Some(other) => report.err(format!(
+                    "{who}: неизвестный type `{other}` (ожидается stremio_addons)"
+                )),
+            }
+            match str_field(obj, "base_url") {
+                Some(url) if url.starts_with("http://") || url.starts_with("https://") => {}
+                _ => report.err(format!("{who}: base_url должен начинаться с http(s)://")),
+            }
+        }
+    }
+    if let Some(localization) = root_obj.get("localization").and_then(as_obj) {
+        let enabled = localization
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if enabled {
+            let lang = str_field(localization, "target_language").unwrap_or("");
+            if lang.len() < 2 || lang.len() > 3 {
+                report.err("localization.target_language должен быть кодом языка (например ru)");
+            }
+            if let Some(translation) = localization.get("translation").and_then(as_obj) {
+                let engine = str_field(translation, "engine").unwrap_or("");
+                if !engine.is_empty() && engine != "bergamot" {
+                    report.err(format!(
+                        "localization.translation.engine: поддерживается только bergamot (получено `{engine}`)"
+                    ));
+                }
+                match translation.get("models").and_then(Value::as_array) {
+                    Some(models) if !models.is_empty() => {
+                        for model in models {
+                            let Some(m) = as_obj(model) else {
+                                report.err(
+                                    "localization.translation.models: элемент должен быть объектом",
+                                );
+                                continue;
+                            };
+                            let from = str_field(m, "from").unwrap_or("");
+                            let to = str_field(m, "to").unwrap_or("");
+                            if from.len() < 2
+                                || from.len() > 3
+                                || to.len() < 2
+                                || to.len() > 3
+                                || from == to
+                            {
+                                report.err(
+                                    "localization.translation.models: некорректная пара языков",
+                                );
+                            }
+                            for key in ["model_url", "lex_url", "vocab_url"] {
+                                if let Some(url) = str_field(m, key) {
+                                    if !url.is_empty()
+                                        && !(url.starts_with("http://")
+                                            || url.starts_with("https://"))
+                                    {
+                                        report.err(format!(
+                                            "localization.translation.models: `{key}` должен быть http(s) URL"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => report.err("localization.translation.models: нужна хотя бы одна модель"),
+                }
+            } else {
+                report.err("localization.translation отсутствует");
+            }
+            if let Some(tts) = localization.get("tts").and_then(as_obj) {
+                let engine = str_field(tts, "engine").unwrap_or("");
+                if !engine.is_empty() && engine != "piper" {
+                    report.err(format!(
+                        "localization.tts.engine: поддерживается только piper (получено `{engine}`)"
+                    ));
+                }
+                if str_field(tts, "default_voice")
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                {
+                    report.err("localization.tts.default_voice обязателен");
+                }
+                if let Some(voices) = tts.get("voices").and_then(Value::as_array) {
+                    let mut seen = BTreeSet::new();
+                    for item in voices {
+                        let Some(obj) = as_obj(item) else {
+                            report.err("localization.tts.voices: элемент должен быть объектом");
+                            continue;
+                        };
+                        let Some(id) =
+                            check_unique_id(&mut report, &mut seen, "localization.tts.voices", obj)
+                        else {
+                            continue;
+                        };
+                        let who = format!("localization.tts.voices.{id}");
+                        match str_field(obj, "archive_url") {
+                            Some(url)
+                                if url.starts_with("http://") || url.starts_with("https://") => {}
+                            _ => report.err(format!("{who}: archive_url должен быть http(s) URL")),
+                        }
+                    }
+                }
+            } else {
+                report.err("localization.tts отсутствует");
             }
         }
     }

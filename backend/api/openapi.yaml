@@ -99,6 +99,90 @@ components:
         embed_url: { type: string }
         duration_seconds: { type: integer }
 
+    SubtitleCandidate:
+      type: object
+      required: [id, source, language, download_url]
+      properties:
+        id: { type: string }
+        source: { type: string }
+        language: { type: string }
+        language_raw: { type: string }
+        language_label: { type: string }
+        release_name: { type: string }
+        file_name: { type: string }
+        release_group: { type: string }
+        release_format: { type: string }
+        encoding: { type: string }
+        download_url: { type: string, format: uri }
+        season: { type: integer }
+        episode: { type: integer }
+
+    LocalizationJobRequest:
+      type: object
+      properties:
+        imdb_id: { type: string }
+        title: { type: string, maxLength: 300 }
+        year: { type: integer, minimum: 1800, maximum: 2200 }
+        season: { type: integer, minimum: 0 }
+        episode: { type: integer, minimum: 0 }
+        subtitle_url: { type: string, format: uri, maxLength: 500 }
+        subtitle_text: { type: string }
+        subtitle_format: { type: string, enum: [srt, vtt, ass] }
+        source_language: { type: string }
+        target_language: { type: string, default: ru }
+        mode:
+          { type: string, enum: [subtitles, voice, both], default: subtitles }
+        voice: { type: string }
+        speed: { type: number, minimum: 0.5, maximum: 2, default: 1 }
+        duration_seconds: { type: number, minimum: 0 }
+
+    LocalizationResult:
+      type: object
+      required: [mode, target_language, source_language, cues, translated]
+      properties:
+        mode: { type: string, enum: [subtitles, voice, both] }
+        target_language: { type: string }
+        source_language: { type: string }
+        subtitle_format: { type: string }
+        subtitle_url: { type: string }
+        audio_url: { type: string }
+        audio_format: { type: string }
+        voice: { type: string }
+        speed: { type: number }
+        cues: { type: integer }
+        duration_seconds: { type: number }
+        translated: { type: boolean }
+        degraded: { type: boolean }
+        degraded_reason: { type: string }
+        selected_subtitle: { $ref: "#/components/schemas/SubtitleCandidate" }
+
+    LocalizationJob:
+      type: object
+      required: [id, status, progress, stage, created_at, updated_at]
+      properties:
+        id: { type: string }
+        status:
+          {
+            type: string,
+            enum:
+              [
+                queued,
+                searching,
+                downloading,
+                translating,
+                synthesizing,
+                done,
+                error,
+              ],
+          }
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        stage: { type: string }
+        error: { type: string }
+        request: { $ref: "#/components/schemas/LocalizationJobRequest" }
+        result: { $ref: "#/components/schemas/LocalizationResult" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
 paths:
   /health:
     get:
@@ -222,6 +306,172 @@ paths:
       responses:
         "200":
           description: Channel list with backup URLs and EPG entries.
+
+  /subtitles/search:
+    get:
+      summary: Search subtitles across configured providers (OpenSubtitles v3 / Stremio addons)
+      parameters:
+        - name: imdb_id
+          in: query
+          schema: { type: string, pattern: "^tt[0-9]{5,12}$" }
+        - name: title
+          in: query
+          schema: { type: string }
+        - name: year
+          in: query
+          schema: { type: integer }
+        - name: season
+          in: query
+          schema: { type: integer }
+        - name: episode
+          in: query
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Ranked subtitle candidates (Russian first, then English)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/SubtitleCandidate" }
+                  total: { type: integer }
+        "400":
+          description: Missing imdb_id/title or invalid parameters.
+        "502":
+          description: Subtitle providers unavailable.
+        "503":
+          description: RU localization is disabled or not configured.
+
+  /subtitles/translate:
+    post:
+      summary: Synchronously translate text or a subtitle document into Russian
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                format:
+                  { type: string, enum: [text, srt, vtt, ass], default: text }
+                content: { type: string }
+                source_language: { type: string }
+                target_language: { type: string, default: ru }
+      responses:
+        "200":
+          description: Translated content
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [format, content]
+                properties:
+                  format: { type: string }
+                  content: { type: string }
+        "400":
+          description: Invalid request.
+        "413":
+          description: Body too large.
+        "503":
+          description: RU localization is disabled.
+
+  /localization/config:
+    get:
+      summary: RU-localization capabilities (enabled, target language, voices, modes)
+      responses:
+        "200":
+          description: Localization configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [
+                    enabled,
+                    target_language,
+                    modes,
+                    voices,
+                    max_cues,
+                    max_subtitle_bytes,
+                  ]
+                properties:
+                  enabled: { type: boolean }
+                  target_language: { type: string }
+                  default_voice: { type: string }
+                  voices:
+                    type: array
+                    items: { type: string }
+                  modes:
+                    type: array
+                    items: { type: string, enum: [subtitles, voice, both] }
+                  max_cues: { type: integer }
+                  max_subtitle_bytes: { type: integer }
+        "503":
+          description: RU localization is not configured.
+
+  /localization/jobs:
+    post:
+      summary: Create an asynchronous RU-localization job (subtitles and/or voice)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LocalizationJobRequest" }
+      responses:
+        "202":
+          description: Job accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalizationJob" }
+        "400":
+          description: Invalid request.
+        "413":
+          description: Body too large.
+        "503":
+          description: RU localization is disabled.
+
+  /localization/jobs/{id}:
+    get:
+      summary: Get RU-localization job status and result
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Job status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalizationJob" }
+        "404":
+          description: Job not found.
+
+  /localization/files/{id}/{name}:
+    get:
+      summary: Download translated subtitles or synthesized voice track
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Artifact file (VTT/SRT/ASS subtitles or WAV audio)
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404":
+          description: Artifact not found.
 
   /vault/adult/catalog:
     get:

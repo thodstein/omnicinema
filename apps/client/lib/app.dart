@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'features/account/account_controller.dart';
+import 'features/localization/localization_controller.dart';
 import 'features/updates/update_controller.dart';
 import 'features/vpn/vpn_controller.dart';
 import 'ui/app_shell.dart';
@@ -12,12 +13,14 @@ class OmniCinemaApp extends StatelessWidget {
     required this.updateController,
     required this.vpnController,
     required this.accountController,
+    this.localizationController,
     this.isTvOverride,
   });
 
   final UpdateController updateController;
   final VpnController vpnController;
   final AccountController accountController;
+  final LocalizationController? localizationController;
   final bool? isTvOverride;
 
   @override
@@ -32,6 +35,7 @@ class OmniCinemaApp extends StatelessWidget {
         updateController: updateController,
         vpnController: vpnController,
         accountController: accountController,
+        localizationController: localizationController,
         isTvOverride: isTvOverride,
       ),
     );

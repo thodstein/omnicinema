@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/app_config.dart';
 import '../features/account/account_controller.dart';
+import '../features/localization/localization_controller.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/updates/update_controller.dart';
 import '../features/vpn/vpn_controller.dart';
@@ -16,12 +17,14 @@ class AppShell extends StatefulWidget {
     required this.updateController,
     required this.vpnController,
     required this.accountController,
+    this.localizationController,
     this.isTvOverride,
   });
 
   final UpdateController updateController;
   final VpnController vpnController;
   final AccountController accountController;
+  final LocalizationController? localizationController;
   final bool? isTvOverride;
 
   @override
@@ -67,6 +70,7 @@ class _AppShellState extends State<AppShell> {
               updateController: widget.updateController,
               vpnController: widget.vpnController,
               accountController: widget.accountController,
+              localizationController: widget.localizationController,
             ),
           ],
         );

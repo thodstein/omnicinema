@@ -7,6 +7,9 @@ import 'app.dart';
 import 'core/app_version.dart';
 import 'features/account/account_controller.dart';
 import 'features/account/pocketbase_client.dart';
+import 'features/localization/hub_settings_store.dart';
+import 'features/localization/localization_api.dart';
+import 'features/localization/localization_controller.dart';
 import 'features/updates/update_controller.dart';
 import 'features/updates/update_service.dart';
 import 'features/vpn/vpn_controller.dart';
@@ -40,11 +43,18 @@ Future<void> main() async {
   );
   await accountController.init();
 
+  final localizationController = LocalizationController(
+    api: LocalizationApi(client: http.Client()),
+    store: SharedPreferencesHubSettingsStore(preferences: preferences),
+  );
+  await localizationController.init();
+
   runApp(
     OmniCinemaApp(
       updateController: updateController,
       vpnController: vpnController,
       accountController: accountController,
+      localizationController: localizationController,
     ),
   );
 }
