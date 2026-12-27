@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/thodstein/omnicinema/backend/internal/cache"
 	"github.com/thodstein/omnicinema/backend/internal/health"
 	"github.com/thodstein/omnicinema/backend/internal/release"
 	"github.com/thodstein/omnicinema/backend/internal/scoring"
@@ -64,14 +65,21 @@ type resolveCacheEntry struct {
 // Resolver performs parallel multi-source lookup with a hard timeout and a
 // short dynamic TTL cache (TZ §2.1: 5 minutes for dynamic data).
 type Resolver struct {
-	searchers []torrents.Searcher
-	balancers []Balancer
-	tracker   *health.Tracker
-	timeout   time.Duration
-	ttl       time.Duration
-	now       func() time.Time
-	mu        sync.Mutex
-	cache     map[string]resolveCacheEntry
+	searchers  []torrents.Searcher
+	balancers  []Balancer
+	tracker    *health.Tracker
+	timeout    time.Duration
+	ttl        time.Duration
+	now        func() time.Time
+	mu         sync.Mutex
+	cache      map[string]resolveCacheEntry
+	persistent *cache.Store
+}
+
+// WithCacheStore enables the persistent SQLite write-through cache (survives restarts).
+func (r *Resolver) WithCacheStore(store *cache.Store) *Resolver {
+	r.persistent = store
+	return r
 }
 
 // Balancer is implemented by HTTP/HLS balancer adapters (Kodik, Rezka, Collaps, Alloha).
@@ -109,12 +117,20 @@ func (r *Resolver) cached(key string) ([]StreamOption, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entry, ok := r.cache[key]
-	if !ok || !r.now().Before(entry.expires) {
-		return nil, false
+	if ok && r.now().Before(entry.expires) {
+		out := make([]StreamOption, len(entry.options))
+		copy(out, entry.options)
+		return out, true
 	}
-	out := make([]StreamOption, len(entry.options))
-	copy(out, entry.options)
-	return out, true
+	if r.persistent != nil {
+		if data, found, err := r.persistent.Get(context.Background(), "resolve:"+key); err == nil && found {
+			var options []StreamOption
+			if json.Unmarshal(data, &options) == nil {
+				return options, true
+			}
+		}
+	}
+	return nil, false
 }
 
 func (r *Resolver) store(key string, options []StreamOption) {
@@ -124,6 +140,11 @@ func (r *Resolver) store(key string, options []StreamOption) {
 		stored := make([]StreamOption, len(options))
 		copy(stored, options)
 		r.cache[key] = resolveCacheEntry{options: stored, expires: r.now().Add(r.ttl)}
+		if r.persistent != nil {
+			if data, err := json.Marshal(options); err == nil {
+				_ = r.persistent.Set(context.Background(), "resolve:"+key, data, r.ttl)
+			}
+		}
 	}
 }
 

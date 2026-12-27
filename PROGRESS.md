@@ -335,6 +335,24 @@ build 14.
 **Run 17** (push `5ae6423`, key-free MP4-балансер `itunes_preview`): все job'ы `success`, `auto-latest` и ветка `updates` —
 build 17 (`released_at 2026-12-27T13:41:24Z`).
 
+### 2026-12-27 — M2: персистентный SQLite-кэш (ModernC, без CGO)
+
+- **`internal/cache`:** `Store` на `modernc.org/sqlite` (v1.64, чистый Go, CGO_ENABLED=0 совместим): таблица
+  `kv_cache(key TEXT PK, value BLOB, expires_at INTEGER)`, WAL + `busy_timeout(5000)`, `Open/Get/Set/DeleteExpired/Close`,
+  ленивое удаление истёкших записей, `ttl <= 0` удаляет ключ, автосоздание каталога, `ErrEmptyPath`; тесты (upsert,
+  истечение по часам, персистентность после reopen, очистка, валидация).
+- **`internal/streams`:** `Resolver.WithCacheStore(*cache.Store)` — write-through/read-through второго уровня поверх
+  5-минутного in-memory TTL: результаты `/streams/resolve` переживают перезапуск Hub (JSON-сериализация `StreamOption`,
+  ключ `resolve:<запрос>|<озвучка>`); тест `sqlite_cache_test.go` (новый экземпляр `Resolver` с тем же файлом БД
+  отдаёт кэш без вызова провайдеров, все поля `StreamOption` сохраняются).
+- **`cmd/hub/main.go`:** при старте открывается `CACHE_DB_PATH` (`cache.Open`), передаётся в `Resolver.WithCacheStore`,
+  фоновая очистка `DeleteExpired` раз в час, закрытие по сигналу; при ошибке открытия — предупреждение и работа на
+  in-memory кэше (без падения Hub).
+- **Проверки:** `gofmt` чисто, `go vet ./...` PASS, `go test ./...` PASS (19 пакетов), guard `all` — 7/7.
+- **Остаток M2:** сетевые адаптеры Kodik/Rezka/Collaps/Alloha (нужна сверка актуальных API источников и `base_url` в
+  манифесте; key-free `itunes_preview` уже подключён), живые интеграционные проверки Prowlarr/JacRed/TorrServer
+  (Docker на машине отсутствует — BLOCKED локально, контракты покрыты httptest-тестами).
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown

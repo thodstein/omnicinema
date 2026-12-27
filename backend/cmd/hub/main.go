@@ -17,6 +17,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/ai"
 	"github.com/thodstein/omnicinema/backend/internal/api"
 	"github.com/thodstein/omnicinema/backend/internal/balancers"
+	"github.com/thodstein/omnicinema/backend/internal/cache"
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/config"
 	"github.com/thodstein/omnicinema/backend/internal/health"
@@ -141,6 +142,26 @@ func run() error {
 		torrents.NewJacRed(cfg.JacRedURL, split.Direct()),
 	}
 	resolver := streams.NewResolver(searchers, tracker, probeTimeout)
+	// Persistent SQLite cache (ModernC, no CGO): resolve results survive restarts.
+	cacheStore, cacheErr := cache.Open(cfg.CacheDBPath)
+	if cacheErr != nil {
+		logger.Warn("SQLite-кэш недоступен, используется только in-memory кэш", zap.Error(cacheErr))
+	} else {
+		resolver.WithCacheStore(cacheStore)
+		go func() {
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-rootCtx.Done():
+					_ = cacheStore.Close()
+					return
+				case <-ticker.C:
+					_, _ = cacheStore.DeleteExpired(rootCtx)
+				}
+			}
+		}()
+	}
 	// Key-free HTTP/MP4 fallback balancer: official iTunes preview streams (works without TMDB/KP keys).
 	if p, ok := snap.Manifest.MetadataProviderByID("itunes_fallback"); ok && p.Enabled {
 		resolver.WithBalancers(balancers.NewITunesPreview(p.BaseURL, split.Proxied()))
