@@ -88,6 +88,13 @@ type Balancer interface {
 	Search(ctx context.Context, query string) ([]StreamOption, error)
 }
 
+// RequestBalancer is an optional richer contract: adapters that can use
+// original title, IMDB id, year, season and episode receive the full request.
+type RequestBalancer interface {
+	ID() string
+	SearchRequest(ctx context.Context, req ResolveRequest) ([]StreamOption, error)
+}
+
 // WithBalancers registers HTTP/HLS fallback balancers queried in parallel with torrent aggregators.
 func (r *Resolver) WithBalancers(balancers ...Balancer) *Resolver {
 	r.balancers = append(r.balancers, balancers...)
@@ -109,8 +116,15 @@ func NewResolver(searchers []torrents.Searcher, tracker *health.Tracker, timeout
 	}
 }
 
-func (r *Resolver) cacheKey(query, preferred string) string {
-	return strings.ToLower(query) + "|" + strings.ToLower(preferred)
+func (r *Resolver) cacheKey(req ResolveRequest, preferred string) string {
+	query := strings.ToLower(strings.Join(nonEmpty(req.Title, req.OriginalTitle), " "))
+	return strings.Join([]string{
+		query,
+		preferred,
+		strings.ToLower(strings.TrimSpace(req.IMDBID)),
+		fmt.Sprintf("%d|%d|%d", req.Year, req.Season, req.Episode),
+		strings.ToLower(strings.TrimSpace(req.Category)),
+	}, "|")
 }
 
 func (r *Resolver) cached(key string) ([]StreamOption, bool) {
@@ -160,7 +174,7 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		return nil, errors.New("не настроены торрент-агрегаторы и балансеры")
 	}
 	preferred := release.NormalizeStudio(req.PreferredStudio)
-	key := r.cacheKey(query, preferred)
+	key := r.cacheKey(req, preferred)
 	if cached, ok := r.cached(key); ok {
 		return cached, nil
 	}
@@ -173,7 +187,14 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		latency  int
 		ok       bool
 	}
+	type balHit struct {
+		id      string
+		options []StreamOption
+		latency int
+		ok      bool
+	}
 	hits := make([]hit, len(r.searchers))
+	bhits := make([]balHit, len(r.balancers))
 	for i, searcher := range r.searchers {
 		i, searcher := i, searcher
 		if r.tracker != nil && !r.tracker.IsAvailable(searcher.ID()) {
@@ -193,6 +214,37 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 				r.tracker.RecordSuccess(searcher.ID(), time.Since(started))
 			}
 			hits[i] = hit{searcher: searcher.ID(), results: results, latency: latency, ok: true}
+			return nil
+		})
+	}
+	// HTTP/HLS balancers run in parallel with torrent aggregators in the same hard deadline.
+	for i, balancer := range r.balancers {
+		i, balancer := i, balancer
+		if r.tracker != nil && !r.tracker.IsAvailable(balancer.ID()) {
+			continue
+		}
+		group.Go(func() error {
+			started := time.Now()
+			var (
+				found []StreamOption
+				err   error
+			)
+			if rich, ok := balancer.(RequestBalancer); ok {
+				found, err = rich.SearchRequest(groupCtx, req)
+			} else {
+				found, err = balancer.Search(groupCtx, query)
+			}
+			latency := int(time.Since(started).Milliseconds())
+			if err != nil {
+				if r.tracker != nil {
+					r.tracker.RecordFailure(balancer.ID(), err)
+				}
+				return nil
+			}
+			if r.tracker != nil {
+				r.tracker.RecordSuccess(balancer.ID(), time.Since(started))
+			}
+			bhits[i] = balHit{id: balancer.ID(), options: found, latency: latency, ok: true}
 			return nil
 		})
 	}
@@ -243,62 +295,28 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 			options = append(options, option)
 		}
 	}
-	// HTTP/HLS balancers run in parallel within the same hard deadline.
-	if len(r.balancers) > 0 {
-		var bg errgroup.Group
-		type balHit struct {
-			id      string
-			options []StreamOption
-			latency int
-			ok      bool
+	for _, bh := range bhits {
+		if !bh.ok {
+			continue
 		}
-		bhits := make([]balHit, len(r.balancers))
-		for i, balancer := range r.balancers {
-			i, balancer := i, balancer
-			if r.tracker != nil && !r.tracker.IsAvailable(balancer.ID()) {
+		successes++
+		for _, opt := range bh.options {
+			if opt.SourceType == "" {
+				opt.SourceType = "hls"
+			}
+			if opt.ProviderName == "" {
+				opt.ProviderName = bh.id
+			}
+			if opt.SourceID == "" {
+				opt.SourceID = bh.id + ":" + opt.Title
+			}
+			opt.PlayURL = strings.TrimSpace(opt.PlayURL)
+			if opt.PlayURL == "" || !(strings.HasPrefix(opt.PlayURL, "http://") || strings.HasPrefix(opt.PlayURL, "https://")) {
 				continue
 			}
-			bg.Go(func() error {
-				started := time.Now()
-				found, err := balancer.Search(groupCtx, query)
-				latency := int(time.Since(started).Milliseconds())
-				if err != nil {
-					if r.tracker != nil {
-						r.tracker.RecordFailure(balancer.ID(), err)
-					}
-					return nil
-				}
-				if r.tracker != nil {
-					r.tracker.RecordSuccess(balancer.ID(), time.Since(started))
-				}
-				bhits[i] = balHit{id: balancer.ID(), options: found, latency: latency, ok: true}
-				return nil
-			})
-		}
-		_ = bg.Wait()
-		for _, bh := range bhits {
-			if !bh.ok {
-				continue
-			}
-			successes++
-			for _, opt := range bh.options {
-				if opt.SourceType == "" {
-					opt.SourceType = "hls"
-				}
-				if opt.ProviderName == "" {
-					opt.ProviderName = bh.id
-				}
-				if opt.SourceID == "" {
-					opt.SourceID = bh.id + ":" + opt.Title
-				}
-				opt.PlayURL = strings.TrimSpace(opt.PlayURL)
-				if opt.PlayURL == "" || !(strings.HasPrefix(opt.PlayURL, "http://") || strings.HasPrefix(opt.PlayURL, "https://")) {
-					continue
-				}
-				opt.LowSeeders = false
-				opt.HealthScore = scoring.Score(0, opt.Quality, false, bh.latency)
-				options = append(options, opt)
-			}
+			opt.LowSeeders = false
+			opt.HealthScore = scoring.Score(0, opt.Quality, false, bh.latency)
+			options = append(options, opt)
 		}
 	}
 	if successes == 0 {
@@ -393,18 +411,54 @@ func TorrentInfoHash(magnet string) (string, error) {
 	return "", ErrInvalidMagnet
 }
 
-// TorrentStatus is a TorrServer /torrents entry.
+// TorrentStatus is a TorrServer /torrents entry. It accepts both MatriX.153
+// (POST /torrents action=list with numeric stat / peer fields) and legacy
+// responses (GET /torrents at /torrent/add).
 type TorrentStatus struct {
-	Title          string `json:"title"`
-	Hash           string `json:"hash"`
-	Stat           string `json:"stat"`
-	StatString     string `json:"stat_string"`
-	Seeders        int    `json:"seeders"`
-	Peers          int    `json:"peers"`
-	DownloadSpeed  int64  `json:"download_speed"`
-	UploadSpeed    int64  `json:"upload_speed"`
-	PreloadedBytes int64  `json:"preloaded_bytes"`
-	PreloadSize    int64  `json:"preload_size"`
+	Title          string        `json:"title"`
+	Name           string        `json:"name"`
+	Hash           string        `json:"hash"`
+	Stat           flexString    `json:"stat"`
+	StatString     string        `json:"stat_string"`
+	Seeders        int           `json:"seeders"`
+	Peers          int           `json:"peers"`
+	ConnectedSeed  int           `json:"connected_seeders"`
+	TotalPeers     int           `json:"total_peers"`
+	ActivePeers    int           `json:"active_peers"`
+	DownloadSpeed  float64       `json:"download_speed"`
+	UploadSpeed    float64       `json:"upload_speed"`
+	PreloadedBytes int64         `json:"preloaded_bytes"`
+	PreloadSize    int64         `json:"preload_size"`
+	TorrentSize    int64         `json:"torrent_size"`
+	FileStats      []TorrentFile `json:"file_stats"`
+}
+
+// TorrentFile is a file entry returned by MatriX.153 /torrents action=get/list.
+type TorrentFile struct {
+	ID     int    `json:"id"`
+	Path   string `json:"path"`
+	Length int64  `json:"length"`
+}
+
+type flexString string
+
+// UnmarshalJSON accepts both JSON strings ("3") and numbers (3).
+func (f *flexString) UnmarshalJSON(data []byte) error {
+	value := strings.TrimSpace(string(data))
+	if value == "" || value == "null" {
+		*f = ""
+		return nil
+	}
+	if strings.HasPrefix(value, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*f = flexString(s)
+		return nil
+	}
+	*f = flexString(value)
+	return nil
 }
 
 // TorrServerClient talks to the TorrServer MatriX HTTP API.
@@ -421,38 +475,86 @@ func NewTorrServer(baseURL string, httpClient *http.Client) *TorrServerClient {
 	return &TorrServerClient{baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), http: httpClient}
 }
 
-func (c *TorrServerClient) postJSON(ctx context.Context, path string, payload any) error {
+func (c *TorrServerClient) postRaw(ctx context.Context, path string, payload any) (int, []byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, data, nil
+}
+
+func (c *TorrServerClient) postJSON(ctx context.Context, path string, payload any) error {
+	status, _, err := c.postRaw(ctx, path, payload)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("TorrServer %s: HTTP %d", path, resp.StatusCode)
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("TorrServer %s: HTTP %d", path, status)
 	}
 	return nil
 }
 
-// Add registers a magnet/torrent link in TorrServer (in-memory, not saved to DB).
+func isJSONArray(body []byte) bool {
+	return len(bytes.TrimSpace(body)) > 0 && bytes.TrimSpace(body)[0] == '['
+}
+
+// Add registers a magnet/torrent link in TorrServer (in-memory, not saved to
+// DB). MatriX.153 uses POST /torrents {"action":"add"}; older servers use
+// POST /torrent/add and are detected automatically.
 func (c *TorrServerClient) Add(ctx context.Context, link, title string) error {
 	if c.baseURL == "" {
 		return fmt.Errorf("TORRSERVER_URL не задан")
 	}
+	status, body, err := c.postRaw(ctx, "/torrents", map[string]any{
+		"action": "add", "link": link, "title": title, "save_to_db": false,
+	})
+	if err == nil && status >= 200 && status < 300 && !isJSONArray(body) {
+		return nil
+	}
+	if err == nil && !(status == http.StatusNotFound || status == http.StatusMethodNotAllowed || (status >= 200 && status < 300 && isJSONArray(body))) {
+		return fmt.Errorf("TorrServer /torrents add: HTTP %d", status)
+	}
+	if err != nil && status == 0 {
+		return err
+	}
 	return c.postJSON(ctx, "/torrent/add", map[string]any{"link": link, "title": title, "save_to_db": false})
 }
 
-// List returns current TorrServer torrents.
+// List returns current TorrServer torrents (MatriX POST /torrents action=list,
+// falling back to legacy GET /torrents).
 func (c *TorrServerClient) List(ctx context.Context) ([]TorrentStatus, error) {
+	if c.baseURL == "" {
+		return nil, fmt.Errorf("TORRSERVER_URL не задан")
+	}
+	status, body, err := c.postRaw(ctx, "/torrents", map[string]any{"action": "list"})
+	if err == nil && status >= 200 && status < 300 {
+		var list []TorrentStatus
+		if err := json.Unmarshal(body, &list); err != nil {
+			return nil, fmt.Errorf("TorrServer /torrents: %w", err)
+		}
+		return list, nil
+	}
+	if err != nil && status == 0 {
+		return nil, err
+	}
+	if err == nil && !(status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusBadRequest) {
+		return nil, fmt.Errorf("TorrServer /torrents list: HTTP %d", status)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/torrents", nil)
 	if err != nil {
 		return nil, err
@@ -482,8 +584,22 @@ func (c *TorrServerClient) StreamURL(hash string, fileIndex int) string {
 	return c.baseURL + "/stream?" + params.Encode()
 }
 
-// Remove stops and removes a torrent from TorrServer.
+// Remove stops and removes a torrent from TorrServer (MatriX action=drop,
+// falling back to legacy POST /torrent/remove).
 func (c *TorrServerClient) Remove(ctx context.Context, hash string) error {
+	if c.baseURL == "" {
+		return fmt.Errorf("TORRSERVER_URL не задан")
+	}
+	status, body, err := c.postRaw(ctx, "/torrents", map[string]any{"action": "drop", "hash": hash})
+	if err == nil && status >= 200 && status < 300 && !isJSONArray(body) {
+		return nil
+	}
+	if err == nil && !(status == http.StatusNotFound || status == http.StatusMethodNotAllowed || (status >= 200 && status < 300 && isJSONArray(body))) {
+		return fmt.Errorf("TorrServer /torrents drop: HTTP %d", status)
+	}
+	if err != nil && status == 0 {
+		return err
+	}
 	return c.postJSON(ctx, "/torrent/remove", map[string]any{"hash": hash})
 }
 
@@ -498,12 +614,13 @@ type StreamRequest struct {
 
 // TorrentStream is the response of POST /api/v1/torrents/stream.
 type TorrentStream struct {
-	StreamURL string       `json:"stream_url"`
-	Hash      string       `json:"hash"`
-	Title     string       `json:"title"`
-	FileIndex int          `json:"file_index"`
-	Profile   RAMProfile   `json:"cache_profile"`
-	Stats     TorrentStats `json:"cache_stats"`
+	StreamURL string        `json:"stream_url"`
+	Hash      string        `json:"hash"`
+	Title     string        `json:"title"`
+	FileIndex int           `json:"file_index"`
+	Files     []TorrentFile `json:"files,omitempty"`
+	Profile   RAMProfile    `json:"cache_profile"`
+	Stats     TorrentStats  `json:"cache_stats"`
 }
 
 // TorrentStats is the active TorrServer cache state.
@@ -556,11 +673,12 @@ func (s *Streamer) Stream(ctx context.Context, req StreamRequest) (TorrentStream
 		return TorrentStream{}, err
 	}
 	var found *TorrentStatus
-	for attempt := 0; attempt < 8; attempt++ {
+	for attempt := 0; attempt < 12; attempt++ {
 		list, err := s.client.List(ctx)
 		if err != nil {
 			return TorrentStream{}, err
 		}
+		found = nil
 		for i := range list {
 			if strings.EqualFold(list[i].Hash, hash) {
 				item := list[i]
@@ -568,36 +686,92 @@ func (s *Streamer) Stream(ctx context.Context, req StreamRequest) (TorrentStream
 				break
 			}
 		}
-		if found != nil && found.StatString != "Torrent adding download..." && found.Stat != "0" {
-			break
+		if found != nil {
+			statString := found.StatString
+			ready := statString != "Torrent getting info" && statString != "Torrent adding download..." && string(found.Stat) != "0" && string(found.Stat) != ""
+			if req.FileIndex == 0 {
+				if len(found.FileStats) > 0 {
+					break
+				}
+			} else if ready {
+				break
+			}
+			if attempt >= 5 {
+				break
+			}
 		}
-		if found != nil && attempt >= 2 {
-			break
-		}
-		if err := s.sleep(ctx, 250*time.Millisecond); err != nil {
+		if err := s.sleep(ctx, 300*time.Millisecond); err != nil {
 			return TorrentStream{}, err
 		}
 	}
 	if found == nil {
 		return TorrentStream{}, errors.New("TorrServer не зарегистрировал торрент вовремя")
 	}
+	fileIndex := req.FileIndex
+	if fileIndex == 0 && len(found.FileStats) > 0 {
+		fileIndex = pickTorrentFileIndex(found.FileStats)
+	}
+	title := found.Title
+	if strings.TrimSpace(title) == "" {
+		title = found.Name
+	}
+	seeders := found.Seeders
+	if seeders == 0 {
+		seeders = found.ConnectedSeed
+	}
+	peers := found.Peers
+	if peers == 0 {
+		peers = found.TotalPeers
+	}
+	if peers == 0 {
+		peers = found.ActivePeers
+	}
 	return TorrentStream{
-		StreamURL: s.client.StreamURL(hash, req.FileIndex),
+		StreamURL: s.client.StreamURL(hash, fileIndex),
 		Hash:      hash,
-		Title:     found.Title,
-		FileIndex: req.FileIndex,
+		Title:     title,
+		FileIndex: fileIndex,
+		Files:     found.FileStats,
 		Profile:   profile,
 		Stats: TorrentStats{
-			Stat:           found.Stat,
+			Stat:           string(found.Stat),
 			StatString:     found.StatString,
-			Seeders:        found.Seeders,
-			Peers:          found.Peers,
-			DownloadSpeed:  found.DownloadSpeed,
-			UploadSpeed:    found.UploadSpeed,
+			Seeders:        seeders,
+			Peers:          peers,
+			DownloadSpeed:  int64(found.DownloadSpeed + 0.5),
+			UploadSpeed:    int64(found.UploadSpeed + 0.5),
 			PreloadedBytes: found.PreloadedBytes,
 			PreloadSize:    found.PreloadSize,
 		},
 	}, nil
+}
+
+func pickTorrentFileIndex(files []TorrentFile) int {
+	bestVideoID, bestVideoSize := 0, int64(-1)
+	bestAnyID, bestAnySize := 0, int64(-1)
+	for _, file := range files {
+		if file.ID <= 0 {
+			continue
+		}
+		if file.Length > bestAnySize {
+			bestAnyID, bestAnySize = file.ID, file.Length
+		}
+		lower := strings.ToLower(file.Path)
+		video := false
+		for _, ext := range []string{".mp4", ".mkv", ".avi", ".webm", ".mov", ".m4v", ".ts", ".m2ts"} {
+			if strings.HasSuffix(lower, ext) {
+				video = true
+				break
+			}
+		}
+		if video && file.Length > bestVideoSize {
+			bestVideoID, bestVideoSize = file.ID, file.Length
+		}
+	}
+	if bestVideoID > 0 {
+		return bestVideoID
+	}
+	return bestAnyID
 }
 
 // Stop removes a torrent from TorrServer and frees its RAM buffer.

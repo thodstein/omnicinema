@@ -68,12 +68,16 @@
 
 ### 1.4 `http_balancers`
 
-| ID                | Приоритет | Категории                     | Возможности                                     |
-| ----------------- | --------- | ----------------------------- | ----------------------------------------------- |
-| `kodik`           | 1         | doramas, series, movies, kids | `supports_dub_selection`, `supports_subtitles`  |
-| `rezka_adapter`   | 2         | movies, series, doramas, kids | `supports_dub_selection`, `mirror_auto_resolve` |
-| `collaps_adapter` | 3         | movies, series, kids          | `supports_hls`                                  |
-| `alloha_adapter`  | 4         | movies, series                | `supports_hls`                                  |
+| ID                | Приоритет | Категории                     | Возможности                                     | base_url (манифест)                     | env                                   |
+| ----------------- | --------- | ----------------------------- | ----------------------------------------------- | --------------------------------------- | ------------------------------------- |
+| `kodik`           | 1         | doramas, series, movies, kids | `supports_dub_selection`, `supports_subtitles`  | `https://kodik-api.com`                 | `KODIK_TOKEN`                         |
+| `rezka_adapter`   | 2         | movies, series, doramas, kids | `supports_dub_selection`, `mirror_auto_resolve` | `https://rezka.ag` + `mirrors`          | `REZKA_COOKIE` (опционально)          |
+| `collaps_adapter` | 3         | movies, series, kids          | `supports_hls`                                  | `https://api.bhcesh.me` + `embed_host`  | `COLLAPS_TOKEN`                       |
+| `alloha_adapter`  | 4         | movies, series                | `supports_hls`                                  | `https://apbugall.org/v2` + `link_host` | `ALLOHA_TOKEN`, `ALLOHA_SECRET_TOKEN` |
+
+Все внешние адреса (`base_url`, `mirrors`, `player_host`, `link_host`, `embed_host`, `origin`) задаются в манифесте;
+токены/секреты — только через env (имена переменных указаны в манифесте как `token_env`, `secret_token_env`, `cookie_env`).
+Без токена адаптер не регистрируется (в лог пишется предупреждение), остальные источники продолжают работать.
 
 ### 1.5 `ai_series_sources`
 
@@ -197,27 +201,41 @@ Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS /
 - Hub вызывает API TorrServer для: добавления magnet/торрента, получения списка файлов, выбора файла (`file_index`),
   получения прямого HTTP-URL последовательного потока, статистики (скорость, сиды, буфер) и остановки/очистки
   (`StopStream`).
-- Точные пути/формат запросов TorrServer API сверить с актуальной документацией/исходниками (websearch/Context7) перед
-  реализацией; зафиксировать в `backend/internal/torrserver` и тестах.
+- Актуальный TorrServer (MatriX.153, образ `ghcr.io/yourok/torrserver:latest`) использует **POST `/torrents`** с JSON-действиями:
+  `{"action":"list"}`, `{"action":"add","link":...,"title":...,"save_to_db":false}`, `{"action":"drop","hash":...}`;
+  список содержит `stat` (число), `stat_string`, `connected_seeders`, `total_peers`, `download_speed`, `upload_speed`,
+  `file_stats[{id,path,length}]` (id файлов с 1). Поток — `/stream?link=<hash>&index=<file_id>&play`; `preload` — тот же URL
+  без `play`. Hub поддерживает оба протокола: сначала MatriX (`POST /torrents`), при 404/405 — старые
+  `/torrent/add`, `GET /torrents`, `/torrent/remove`. При `file_index = 0` Hub автоматически выбирает самый крупный
+  видеофайл из `file_stats` (например, id 2 для mp4 вместо субтитров/постера).
+- Остановка (`StopStream`) удаляет торрент из TorrServer (`action=drop` / `/torrent/remove`), освобождая RAM-буфер.
+- Проверено живой интеграцией с нативным `TorrServer-windows-amd64.exe` MatriX.153 (Docker на машине разработки
+  отсутствует; см. `PROGRESS.md`): add → list → stream URL HTTP 200 → drop.
 - Профили RAM (`tv` 64–128 МБ, `mobile` 96–128 МБ, `desktop` 512 МБ) применяются Hub'ом при регистрации потока;
   клиент передаёт `device_class`.
 
 ## 8. HTTP-адаптеры балансеров (M2)
 
-| Адаптер           | Приоритет | Что делает                                                                            |
-| ----------------- | --------- | ------------------------------------------------------------------------------------- |
-| `kodik`           | 1         | Поиск по названию/ID, выбор озвучки и субтитров (приоритет для дорам), извлечение HLS |
-| `rezka_adapter`   | 2         | Поиск, выбор озвучки/дубляжа, авто-резолв зеркал, извлечение HLS/MP4                  |
-| `collaps_adapter` | 3         | Поиск, HLS                                                                            |
-| `alloha_adapter`  | 4         | Поиск, HLS                                                                            |
+Актуальные эндпоинты и форматы (сверено с живыми ответами и текущими `lampac-nextgen`/`alpac_source`):
+
+| Адаптер           | Приоритет | Что делает и какие запросы использует                                                                                                                                                                                                                                          |
+| ----------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `kodik`           | 1         | `GET {base_url}/search?token=&with_episodes=true&title=/imdb_id=` → iframe плеера → `app.player_single.<hash>.js` → `POST {player_host}/ftor`; декодирование rot18+base64, выбор серии/озвучки; живьём проверено                                                               |
+| `rezka_adapter`   | 2         | `GET /search/?do=search&subaction=search&q=` → карточка `/{id}-slug.html` → `POST /ajax/get_cdn_series/` (`action=get_movie`/`get_stream`), base64-декодирование с мусорными маркерами (`#` + APK-алгоритм 21 символов), авто-перебор `mirrors` при 403/429/5xx/сетевой ошибке |
+| `collaps_adapter` | 3         | `GET {base_url}/list?token=&name=` → `iframe_url` (или `embed_host/embed/movie/{id}`) → разбор `makePlayer({...})`/`seasons: [...]`; `hls`/`dash`, озвучки, субтитры; живьём проверено                                                                                         |
+| `alloha_adapter`  | 4         | `GET {base_url}/movies/name/list?name=` / `/movies/search?imdb=` с `Authorization: Bearer` → `GET {link_host}/direct?secret_token=&token_movie=&translation=&season=&episode=` (`hlsSource[].quality`, `tracks`); поиск проверен живьём, direct требует `ALLOHA_SECRET_TOKEN`  |
 
 Общие правила:
 
-- Все запросы парсинга/метаданных — через прокси-контур; клиент получает прямой URL потока.
-- Ответы нормализуются в `StreamOption` (`source_type: hls|mp4`, `voice_studio`, `has_ru_subs`, `quality`).
-- Каждый адаптер изолирован интерфейсом; ошибки/таймауты не должны ломать общий resolve (частичный результат — норма).
-- При недоступности/капче адаптер помечается деградировавшим; учитывается circuit breaker.
-- Конкретные эндпоинты/форматы — только после проверки актуальных источников; не хардкодить зеркала вне манифеста.
+- Все запросы парсинга/метаданных — через прокси-контур (`split.Proxied()`); клиент получает прямой URL потока.
+- Ответы нормализуются в `StreamOption` (`source_type: hls|mp4|dash`, `voice_studio`, `has_ru_subs`, `quality` из enum
+  `4K/1080p/720p/SD/Auto`); контракт `openapi.yaml` расширен значением `dash` для DASH-потоков Collaps.
+- Каждый адаптер изолирован интерфейсом `streams.Balancer` (и опциональным `RequestBalancer` с полным
+  `ResolveRequest`: `title`, `original_title`, `imdb_id`, `year`, `season`, `episode`); ошибки/таймауты не ломают общий
+  resolve (частичный результат — норма, все источники опрашиваются параллельно в одном errgroup с дедлайном 4.5 с).
+- При недоступности/капче адаптер помечается деградировавшим; учитывается circuit breaker; пустой токен = адаптер не
+  регистрируется с предупреждением в лог.
+- Конкретные эндпоинты/зеркала — только из манифеста; никаких захардкоженных доменов в коде.
 
 ## 9. Каскадный failover и матрица переключения
 

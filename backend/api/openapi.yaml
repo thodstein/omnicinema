@@ -30,7 +30,11 @@ components:
         tmdb_id: { type: integer, nullable: true }
         kp_id: { type: integer, nullable: true }
         imdb_id: { type: string, nullable: true }
-        media_type: { type: string, enum: [movie, series, dorama, ai_series, kids, adult, tv_channel] }
+        media_type:
+          {
+            type: string,
+            enum: [movie, series, dorama, ai_series, kids, adult, tv_channel],
+          }
         category: { type: string }
         title: { type: string }
         original_title: { type: string }
@@ -50,9 +54,11 @@ components:
       properties:
         source_id: { type: string }
         provider_name: { type: string }
-        source_type: { type: string, enum: [torrent, hls, mp4, iptv, acestream] }
+        source_type:
+          { type: string, enum: [torrent, hls, mp4, dash, iptv, acestream] }
         title: { type: string }
-        quality: { type: string, enum: [4K_DV, 4K_HDR, 4K, 1080p, 720p, SD, Auto] }
+        quality:
+          { type: string, enum: [4K_DV, 4K_HDR, 4K, 1080p, 720p, SD, Auto] }
         size_bytes: { type: integer }
         seeders: { type: integer, nullable: true }
         voice_studio: { type: string, nullable: true }
@@ -79,7 +85,11 @@ paths:
           schema: { type: string, enum: [standard, kids] }
         - name: category
           in: query
-          schema: { type: string, enum: [all, movies, series, doramas, ai_series, kids] }
+          schema:
+            {
+              type: string,
+              enum: [all, movies, series, doramas, ai_series, kids],
+            }
       responses:
         "200":
           description: Ordered list of shelves containing MediaCard items.

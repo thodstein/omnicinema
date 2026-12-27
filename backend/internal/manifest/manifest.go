@@ -105,6 +105,15 @@ type HTTPBalancer struct {
 	SupportsHLS          bool     `json:"supports_hls,omitempty"`
 	MirrorAutoResolve    bool     `json:"mirror_auto_resolve,omitempty"`
 	Enabled              bool     `json:"enabled"`
+	BaseURL              string   `json:"base_url,omitempty"`
+	Mirrors              []string `json:"mirrors,omitempty"`
+	PlayerHost           string   `json:"player_host,omitempty"`
+	LinkHost             string   `json:"link_host,omitempty"`
+	EmbedHost            string   `json:"embed_host,omitempty"`
+	Origin               string   `json:"origin,omitempty"`
+	TokenEnv             string   `json:"token_env,omitempty"`
+	SecretTokenEnv       string   `json:"secret_token_env,omitempty"`
+	CookieEnv            string   `json:"cookie_env,omitempty"`
 }
 
 // AIFeed is a curated AI-series feed entry.
@@ -361,6 +370,20 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		for _, category := range bal.Categories {
 			if !validCategories[category] {
 				addErr("http_balancers.%s: неизвестная категория %q", bal.ID, category)
+			}
+		}
+		for _, endpoint := range append([]string{bal.BaseURL, bal.PlayerHost, bal.LinkHost, bal.EmbedHost, bal.Origin}, bal.Mirrors...) {
+			if strings.TrimSpace(endpoint) == "" {
+				continue
+			}
+			if IsPlaceholder(endpoint) {
+				if bal.Enabled {
+					warnings = append(warnings, fmt.Sprintf("http_balancers.%s: заглушка %q", bal.ID, endpoint))
+				}
+				continue
+			}
+			if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
+				addErr("http_balancers.%s: endpoint %q должен начинаться с http(s)://", bal.ID, endpoint)
 			}
 		}
 	}

@@ -199,6 +199,9 @@
       "categories": ["doramas", "series", "movies", "kids"],
       "supports_dub_selection": true,
       "supports_subtitles": true,
+      "base_url": "https://kodik-api.com",
+      "player_host": "https://kodikplayer.com",
+      "token_env": "KODIK_TOKEN",
       "enabled": true
     },
     {
@@ -207,6 +210,9 @@
       "categories": ["movies", "series", "doramas", "kids"],
       "supports_dub_selection": true,
       "mirror_auto_resolve": true,
+      "base_url": "https://rezka.ag",
+      "mirrors": ["https://hdrezka.ag"],
+      "cookie_env": "REZKA_COOKIE",
       "enabled": true
     },
     {
@@ -214,6 +220,10 @@
       "priority": 3,
       "categories": ["movies", "series", "kids"],
       "supports_hls": true,
+      "base_url": "https://api.bhcesh.me",
+      "embed_host": "https://api.luxembd.ws",
+      "origin": "https://kinokrad.my",
+      "token_env": "COLLAPS_TOKEN",
       "enabled": true
     },
     {
@@ -221,6 +231,10 @@
       "priority": 4,
       "categories": ["movies", "series"],
       "supports_hls": true,
+      "base_url": "https://apbugall.org/v2",
+      "link_host": "https://torso-as.stloadi.live",
+      "token_env": "ALLOHA_TOKEN",
+      "secret_token_env": "ALLOHA_SECRET_TOKEN",
       "enabled": true
     }
   ],

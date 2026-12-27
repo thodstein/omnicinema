@@ -164,8 +164,51 @@ func run() error {
 		}()
 	}
 	// Key-free HTTP/MP4 fallback balancer: official iTunes preview streams (works without TMDB/KP keys).
+	var balancerIDs []string
 	if p, ok := snap.Manifest.MetadataProviderByID("itunes_fallback"); ok && p.Enabled {
 		resolver.WithBalancers(balancers.NewITunesPreview(p.BaseURL, split.Proxied()))
+		balancerIDs = append(balancerIDs, "itunes_preview")
+	}
+	// Declarative HTTP/HLS balancers (Kodik, Rezka, Collaps, Alloha) from the manifest.
+	for _, b := range snap.Manifest.HTTPBalancers {
+		if !b.Enabled {
+			continue
+		}
+		var adapter streams.Balancer
+		switch b.ID {
+		case "kodik":
+			token := envValue(b.TokenEnv, cfg.KodikToken)
+			if token == "" {
+				logger.Warn("балансер kodik не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "KODIK_TOKEN")))
+				continue
+			}
+			adapter = balancers.NewKodik(b.BaseURL, b.PlayerHost, token, b.ID, split.Proxied())
+		case "rezka_adapter":
+			adapter = balancers.NewRezka(b.BaseURL, b.Mirrors, envValue(b.CookieEnv, cfg.RezkaCookie), b.ID, split.Proxied())
+		case "collaps_adapter":
+			token := envValue(b.TokenEnv, cfg.CollapsToken)
+			if token == "" {
+				logger.Warn("балансер collaps_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "COLLAPS_TOKEN")))
+				continue
+			}
+			adapter = balancers.NewCollaps(b.BaseURL, b.EmbedHost, b.Origin, token, b.ID, split.Proxied())
+		case "alloha_adapter":
+			token := envValue(b.TokenEnv, cfg.AllohaToken)
+			if token == "" {
+				logger.Warn("балансер alloha_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "ALLOHA_TOKEN")))
+				continue
+			}
+			secret := envValue(b.SecretTokenEnv, cfg.AllohaSecretToken)
+			adapter = balancers.NewAlloha(b.BaseURL, b.LinkHost, token, secret, cfg.AllohaPublicIP, b.ID, split.Proxied())
+		default:
+			logger.Warn("неизвестный балансер в манифесте", zap.String("id", b.ID))
+		}
+		if adapter == nil {
+			continue
+		}
+		resolver.WithBalancers(adapter)
+		balancerIDs = append(balancerIDs, adapter.ID())
+		logger.Info("балансер зарегистрирован", zap.String("id", adapter.ID()))
 	}
 	streamer := streams.NewStreamer(streams.NewTorrServer(cfg.TorrServerURL, split.Direct()))
 	iptvService := iptv.NewService(
@@ -197,9 +240,9 @@ func run() error {
 		Vault:      vaultService,
 		VaultToken: cfg.VaultToken,
 		Logger:     logger,
-		HealthProviders: []string{
+		HealthProviders: append([]string{
 			"torrserver", "prowlarr", "jacred", "pocketbase", "prowlarr_local", "jacred_local",
-		},
+		}, balancerIDs...),
 	})
 	if cfg.HubAPIToken == "" {
 		logger.Warn("HUB_API_TOKEN не задан — API будет отвечать 503 до настройки токена")
@@ -335,4 +378,13 @@ func defaultString(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+func envValue(envName, fallback string) string {
+	if name := strings.TrimSpace(envName); name != "" {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value
+		}
+	}
+	return strings.TrimSpace(fallback)
 }

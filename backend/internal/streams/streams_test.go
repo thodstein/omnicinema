@@ -220,6 +220,71 @@ func TestStreamerWithFakeTorrServer(t *testing.T) {
 	}
 }
 
+func TestStreamerWithMatrixAPI(t *testing.T) {
+	var actions []string
+	hash := "abcdef0123456789abcdef0123456789abcdef01"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/torrents" || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		action, _ := payload["action"].(string)
+		actions = append(actions, action)
+		switch action {
+		case "add":
+			if payload["link"] == "" || payload["save_to_db"] != false {
+				t.Errorf("unexpected add payload: %v", payload)
+			}
+			_, _ = w.Write([]byte(`{"title":"Dune","hash":"` + hash + `","stat":1,"stat_string":"Torrent getting info"}`))
+		case "list":
+			_, _ = w.Write([]byte(`[{
+				"title":"Dune 2021","name":"Dune.2021.mkv","hash":"` + hash + `","stat":3,"stat_string":"Torrent working",
+				"torrent_size":5000000000,"download_speed":1048576.5,"upload_speed":2048,
+				"total_peers":120,"active_peers":15,"connected_seeders":77,
+				"file_stats":[
+					{"id":1,"path":"Dune.2021.srt","length":1000},
+					{"id":2,"path":"Dune.2021.1080p.mkv","length":4500000000},
+					{"id":3,"path":"cover.jpg","length":50000}
+				]
+			}]`))
+		case "drop":
+			if payload["hash"] != hash {
+				t.Errorf("unexpected drop payload: %v", payload)
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unknown action"}`))
+		}
+	}))
+	defer server.Close()
+
+	streamer := NewStreamer(NewTorrServer(server.URL, server.Client()))
+	streamer.sleep = func(context.Context, time.Duration) error { return nil }
+	magnet := "magnet:?xt=urn:btih:" + hash + "&dn=Dune"
+	result, err := streamer.Stream(context.Background(), StreamRequest{MagnetURI: magnet, DeviceClass: "desktop"})
+	if err != nil {
+		t.Fatalf("Stream with MatriX API: %v", err)
+	}
+	if result.FileIndex != 2 || len(result.Files) != 3 {
+		t.Fatalf("auto file selection failed: file_index=%d files=%+v", result.FileIndex, result.Files)
+	}
+	if result.Title != "Dune 2021" || result.Stats.Seeders != 77 || result.Stats.Peers != 120 || result.Stats.DownloadSpeed != 1048577 || result.Stats.Stat != "3" {
+		t.Fatalf("MatriX stats mapping wrong: %+v", result)
+	}
+	if !strings.Contains(result.StreamURL, "index=2") {
+		t.Fatalf("stream URL must use selected file index: %s", result.StreamURL)
+	}
+	if err := streamer.Stop(context.Background(), hash); err != nil {
+		t.Fatalf("Stop with MatriX API: %v", err)
+	}
+	if len(actions) != 3 || actions[0] != "add" || actions[1] != "list" || actions[2] != "drop" {
+		t.Fatalf("unexpected MatriX actions: %v", actions)
+	}
+}
+
 func TestStreamerFailsWhenTorrentNeverAppears(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/torrents" {

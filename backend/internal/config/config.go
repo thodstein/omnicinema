@@ -23,6 +23,12 @@ type Config struct {
 	ManifestRemoteURL string
 	CacheDBPath       string
 	VaultToken        string
+	KodikToken        string
+	RezkaCookie       string
+	CollapsToken      string
+	AllohaToken       string
+	AllohaSecretToken string
+	AllohaPublicIP    string
 }
 
 // Load reads configuration from the process environment and applies defaults
@@ -49,6 +55,12 @@ func FromLookup(get func(string) string) Config {
 		ManifestRemoteURL: strings.TrimSpace(get("MANIFEST_REMOTE_URL")),
 		CacheDBPath:       valueOr(get("CACHE_DB_PATH"), "data/cache.db"),
 		VaultToken:        strings.TrimSpace(get("VAULT_TOKEN")),
+		KodikToken:        strings.TrimSpace(get("KODIK_TOKEN")),
+		RezkaCookie:       strings.TrimSpace(get("REZKA_COOKIE")),
+		CollapsToken:      strings.TrimSpace(get("COLLAPS_TOKEN")),
+		AllohaToken:       strings.TrimSpace(get("ALLOHA_TOKEN")),
+		AllohaSecretToken: strings.TrimSpace(get("ALLOHA_SECRET_TOKEN")),
+		AllohaPublicIP:    strings.TrimSpace(get("ALLOHA_PUBLIC_IP")),
 	}
 }
 

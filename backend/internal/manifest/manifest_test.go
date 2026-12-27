@@ -59,6 +59,24 @@ func TestParseRepositoryManifest(t *testing.T) {
 	if !IsPlaceholder("REPLACE_WITH_CUSTOM_JSON_FEED") || IsPlaceholder("https://example.org/feed") {
 		t.Fatal("IsPlaceholder mismatch")
 	}
+	balancersByID := map[string]HTTPBalancer{}
+	for _, b := range m.HTTPBalancers {
+		balancersByID[b.ID] = b
+	}
+	for id, wantURL := range map[string]string{
+		"kodik":           "https://kodik-api.com",
+		"rezka_adapter":   "https://rezka.ag",
+		"collaps_adapter": "https://api.bhcesh.me",
+		"alloha_adapter":  "https://apbugall.org/v2",
+	} {
+		b, ok := balancersByID[id]
+		if !ok || b.BaseURL != wantURL || !b.Enabled {
+			t.Fatalf("balancer %s not configured: %+v", id, b)
+		}
+	}
+	if len(balancersByID["rezka_adapter"].Mirrors) == 0 || balancersByID["collaps_adapter"].Origin == "" {
+		t.Fatal("mirrors/origin must be declarative in manifest")
+	}
 }
 
 func syntheticManifest() map[string]any {
