@@ -301,6 +301,8 @@ build 14.
 - **Остаток M2:** HTTP/HLS-адаптеры Kodik/Rezka/Collaps/Alloha и реальный fallback-поток при `seeders < 5` (сейчас
   торренты с малым числом сидов корректно демотируются, но HTTP-кандидатов пока нет), живые интеграционные проверки.
 
+**Run 15** (push `cf2e84b`, TTL-кэш `Resolver` 5 минут): все job'ы `success`, `auto-latest` и ветка `updates` — build 15.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
