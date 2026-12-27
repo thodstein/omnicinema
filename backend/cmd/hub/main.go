@@ -24,6 +24,8 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/providers/shikimori"
 	"github.com/thodstein/omnicinema/backend/internal/providers/tmdb"
 	"github.com/thodstein/omnicinema/backend/internal/providers/trakt"
+	"github.com/thodstein/omnicinema/backend/internal/streams"
+	"github.com/thodstein/omnicinema/backend/internal/torrents"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
 )
 
@@ -129,12 +131,25 @@ func run() error {
 	logger.Info("catalog providers registered", zap.Int("count", len(providers)))
 	go warmShelves(rootCtx, catalogService, logger)
 
+	// Torrent aggregators (local services => direct transport) + stream pipeline.
+	searchers := []torrents.Searcher{
+		torrents.NewProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey, split.Direct()),
+		torrents.NewJacRed(cfg.JacRedURL, split.Direct()),
+	}
+	resolver := streams.NewResolver(searchers, tracker, probeTimeout)
+	streamer := streams.NewStreamer(streams.NewTorrServer(cfg.TorrServerURL, split.Direct()))
+
 	router := api.NewRouter(api.Deps{
 		Token:    cfg.HubAPIToken,
 		Manifest: loader,
 		Health:   tracker,
 		Catalog:  catalogService,
+		Resolver: resolver,
+		Streamer: streamer,
 		Logger:   logger,
+		HealthProviders: []string{
+			"torrserver", "prowlarr", "jacred", "pocketbase", "prowlarr_local", "jacred_local",
+		},
 	})
 	if cfg.HubAPIToken == "" {
 		logger.Warn("HUB_API_TOKEN не задан — API будет отвечать 503 до настройки токена")

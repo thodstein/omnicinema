@@ -3,6 +3,7 @@ package api
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/health"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
+	"github.com/thodstein/omnicinema/backend/internal/streams"
 )
 
 // Deps are the dependencies of the HTTP API.
@@ -21,6 +23,8 @@ type Deps struct {
 	Manifest        *manifest.Loader
 	Health          *health.Tracker
 	Catalog         *catalog.Service
+	Resolver        *streams.Resolver
+	Streamer        *streams.Streamer
 	Logger          *zap.Logger
 	HealthProviders []string
 }
@@ -49,7 +53,62 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.GET("/sources/manifest", h.sourcesManifest)
 	v1.GET("/catalog/home", h.catalogHome)
 	v1.GET("/catalog/search", h.catalogSearch)
+	v1.POST("/streams/resolve", h.streamsResolve)
+	v1.POST("/torrents/stream", h.torrentStream)
 	return router
+}
+
+func (h *handlers) streamsResolve(c *gin.Context) {
+	var req streams.ResolveRequest
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Title) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "тело запроса должно содержать title"})
+		return
+	}
+	if len([]rune(req.Title)) > 300 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "слишком длинное название"})
+		return
+	}
+	if h.deps.Resolver == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "резолвер потоков не настроен"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 6*time.Second)
+	defer cancel()
+	options, err := h.deps.Resolver.Resolve(ctx, req)
+	if err != nil {
+		h.deps.Logger.Warn("streams resolve failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "не удалось получить потоки"})
+		return
+	}
+	c.JSON(http.StatusOK, options)
+}
+
+func (h *handlers) torrentStream(c *gin.Context) {
+	var req streams.StreamRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "некорректное тело запроса"})
+		return
+	}
+	if h.deps.Streamer == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "TorrServer не настроен"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 10*time.Second)
+	defer cancel()
+	result, err := h.deps.Streamer.Stream(ctx, req)
+	if err != nil {
+		switch {
+		case errors.Is(err, streams.ErrInvalidMagnet),
+			errors.Is(err, streams.ErrInvalidDeviceClass),
+			strings.Contains(err.Error(), "file_index"):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		default:
+			h.deps.Logger.Warn("torrent stream failed", zap.Error(err))
+			c.JSON(http.StatusBadGateway, gin.H{"error": "TorrServer недоступен или не принял торрент"})
+		}
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func requireBearer(token string) gin.HandlerFunc {
