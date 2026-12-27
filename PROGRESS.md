@@ -243,6 +243,9 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 11** (push `9347fd9`, Vault API): все job'ы `success`, `auto-latest` и ветка `updates` — build 11
 (`released_at 2026-12-27T11:38:56Z`).
 
+**Run 12** (push `32fe6b4`, VPN-профиль в `flutter_secure_storage`): все job'ы `success`, `auto-latest` и ветка
+`updates` — build 12.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
