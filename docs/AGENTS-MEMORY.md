@@ -23,6 +23,7 @@
 ## streams
 
 - 2026-12-26 · **streams** — Формула скоринга из ТЗ: `Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS / 100)`; веса `Resolution_Weight` в ТЗ не заданы, предложение зафиксировано в `docs/03_SOURCES_AND_PARSERS.md` §2 (Q5)
+- 2026-12-27 · **streams** — M2-конвейер потоков OmniCinema: POST /api/v1/streams/resolve (тело ResolveRequest -> массив StreamOption; Prowlarr GET /api/v1/search с X-Api-Key, JacRed GET /api/v1.0/torrents?search=; errgroup + таймаут манифеста + скоринг + demote seeders<5) и POST /api/v1/torrents/stream (magnet_uri/file_index/device_class -> TorrServer /torrent/add save_to_db=false, /torrents, /stream?link=<hash>&index=<n>&play; RAM-профили tv 64–128, mobile 96–128, desktop 512 МБ). (backend/internal/streams/streams.go, backend/internal/torrents/torrents.go, backend/internal/api/router.go)
 
 ## client
 

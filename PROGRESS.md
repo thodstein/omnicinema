@@ -164,6 +164,9 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 - **Остаток M2:** адаптеры HTTP/HLS-балансеров (Kodik, Rezka, Collaps, Alloha) и fallback на них при `seeders < 5`,
   проверка на живых сервисах, персистентный SQLite-кэш. Остальные этапы (M3–M7-хвосты) — см. сводку выше.
 
+**Run 7** (push `2c87834`, M2-часть: агрегаторы/TorrServer/resolve): все 8 job'ов `success`; `auto-latest` и ветка
+`updates` — build 7 (raw-манифест — build 7, `released_at 2026-12-27T02:42:05Z`).
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
