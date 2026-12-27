@@ -355,6 +355,18 @@ build 17 (`released_at 2026-12-27T13:41:24Z`).
 
 ## Шаблон записи о закрытии этапа
 
+### 2026-12-27 — M2/M1: SQLite-кэш каталога (поиск и витрины переживают перезапуск)
+
+- **`internal/catalog`:** `Service.WithCacheStore(*cache.Store)` — второй (persistent) уровень поверх in-memory TTL-кэша:
+  результаты `Search` (ключ `catalog:search:<profile>:<category>:<query>`, TTL 5 мин) и `Home`
+  (`catalog:home:<profile>:<category>`, TTL 1 ч) пишутся/читаются через ModernC SQLite; при попадании согревается и
+  in-memory слой, возвращаются клоны карточек (мутации не портят кэш). `cmd/hub/main.go` подключает тот же
+  `cache.Store`, что и `Resolver`, с фоновой очисткой истёкших записей раз в час; при недоступности файла Hub работает на
+  in-memory кэше.
+- **Тест:** `persistent_test.go` — новый экземпляр `Service` с тем же файлом БД отдаёт search и home без вызовов
+  провайдеров, поля карточек (`tmdb_id`, рейтинг) и полки сохраняются.
+- **Проверки:** `gofmt` чисто, `go vet ./...` PASS, `go test ./...` PASS (19 пакетов), guard `all` — 7/7.
+
 ```markdown
 ### YYYY-MM-DD — M<N>: <краткое название>
 

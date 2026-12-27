@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/thodstein/omnicinema/backend/internal/cache"
 	"github.com/thodstein/omnicinema/backend/internal/health"
 )
 
@@ -23,12 +25,19 @@ const (
 
 // Service aggregates metadata providers.
 type Service struct {
-	providers []Provider
-	cache     *Cache
-	allowlist map[string]bool
-	timeout   time.Duration
-	tracker   *health.Tracker
-	logger    *zap.Logger
+	providers  []Provider
+	cache      *Cache
+	allowlist  map[string]bool
+	timeout    time.Duration
+	tracker    *health.Tracker
+	logger     *zap.Logger
+	persistent *cache.Store
+}
+
+// WithCacheStore enables the persistent SQLite second-level cache for shelves and search.
+func (s *Service) WithCacheStore(store *cache.Store) *Service {
+	s.persistent = store
+	return s
 }
 
 // Options configures a Service.
@@ -101,6 +110,15 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 	if cached, ok := s.cache.Get(cacheKey); ok {
 		return cloneCards(cached.([]MediaCard)), nil
 	}
+	if s.persistent != nil {
+		if data, found, err := s.persistent.Get(ctx, "catalog:"+cacheKey); err == nil && found {
+			var cards []MediaCard
+			if json.Unmarshal(data, &cards) == nil {
+				s.cache.Set(cacheKey, cards, DynamicTTL)
+				return cloneCards(cards), nil
+			}
+		}
+	}
 
 	groupCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
@@ -153,6 +171,11 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 	}
 	merged = s.finalize(filterByCategory(merged, category), profileType)
 	s.cache.Set(cacheKey, merged, DynamicTTL)
+	if s.persistent != nil {
+		if data, err := json.Marshal(merged); err == nil {
+			_ = s.persistent.Set(ctx, "catalog:"+cacheKey, data, DynamicTTL)
+		}
+	}
 	return cloneCards(merged), nil
 }
 
@@ -177,6 +200,15 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 	cacheKey := fmt.Sprintf("home:%s:%s", profileType, category)
 	if cached, ok := s.cache.Get(cacheKey); ok {
 		return cloneShelves(cached.([]Shelf)), nil
+	}
+	if s.persistent != nil {
+		if data, found, err := s.persistent.Get(ctx, "catalog:"+cacheKey); err == nil && found {
+			var shelves []Shelf
+			if json.Unmarshal(data, &shelves) == nil {
+				s.cache.Set(cacheKey, shelves, CatalogTTL)
+				return cloneShelves(shelves), nil
+			}
+		}
 	}
 
 	groupCtx, cancel := context.WithTimeout(ctx, s.timeout)
@@ -231,6 +263,11 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 		shelves = []Shelf{}
 	}
 	s.cache.Set(cacheKey, shelves, CatalogTTL)
+	if s.persistent != nil {
+		if data, err := json.Marshal(shelves); err == nil {
+			_ = s.persistent.Set(ctx, "catalog:"+cacheKey, data, CatalogTTL)
+		}
+	}
 	return cloneShelves(shelves), nil
 }
 

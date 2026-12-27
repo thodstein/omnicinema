@@ -148,6 +148,7 @@ func run() error {
 		logger.Warn("SQLite-кэш недоступен, используется только in-memory кэш", zap.Error(cacheErr))
 	} else {
 		resolver.WithCacheStore(cacheStore)
+		catalogService.WithCacheStore(cacheStore)
 		go func() {
 			ticker := time.NewTicker(time.Hour)
 			defer ticker.Stop()
