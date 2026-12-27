@@ -24,25 +24,34 @@ type Stream struct {
 	Priority int    `json:"priority"`
 }
 
-// Channel is a deduplicated IPTV channel with its failover mirrors.
+// Channel is a deduplicated IPTV channel with its failover mirrors and EPG.
 type Channel struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Group   string   `json:"group"`
-	Logo    string   `json:"logo,omitempty"`
-	EPGID   string   `json:"epg_id,omitempty"`
-	Streams []Stream `json:"streams"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Group          string   `json:"group"`
+	Logo           string   `json:"logo,omitempty"`
+	EPGID          string   `json:"epg_id,omitempty"`
+	Streams        []Stream `json:"streams"`
+	CurrentProgram *Program `json:"current_program,omitempty"`
+	NextProgram    *Program `json:"next_program,omitempty"`
 }
 
 // Service fetches, merges and caches IPTV channels.
 type Service struct {
 	playlists []manifest.IPTVPlaylist
+	epgURLs   []string
 	clientFor func(rawURL string) *http.Client
 	ttl       time.Duration
 	now       func() time.Time
 	mu        sync.Mutex
 	cached    []Channel
 	fetchedAt time.Time
+}
+
+// WithEPGURLs configures XMLTV (gzip) EPG sources used to enrich channels.
+func (s *Service) WithEPGURLs(urls []string) *Service {
+	s.epgURLs = append([]string(nil), urls...)
+	return s
 }
 
 // NewService creates an IPTV service. Placeholder and disabled playlists are ignored.
@@ -81,6 +90,9 @@ func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 	channels, err := s.fetchAll(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if epg, epgErr := s.fetchEPG(ctx); epgErr == nil && len(epg) > 0 {
+		applyEPG(channels, epg, s.now())
 	}
 	s.mu.Lock()
 	s.cached = channels

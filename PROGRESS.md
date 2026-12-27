@@ -184,6 +184,18 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 8** (push `db9ddf6`, IPTV M3U + `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 8
 (`released_at 2026-12-27T03:11:08Z`).
 
+### 2026-12-27 — M3 (часть 2): XMLTV EPG (gzip) в `/iptv/channels`
+
+- **`internal/iptv/epg.go`:** `ParseXMLTV` (auto-gzip по magic-байтам, XMLTV `start/stop` с таймзонами `+0300/-0700`,
+  пропуск битых записей, сортировка по времени), `Service.WithEPGURLs` + `fetchEPG` (частичные отказы допустимы,
+  заглушки `REPLACE_WITH_*` пропускаются, лимит 48 МБ на файл), `applyEPG` — заполняет `current_program` и
+  `next_program` у каналов по `tvg-id`; EPG-запросы идут через тот же split-tunnel клиент.
+- **`cmd/hub/main.go`:** `iptv.NewService(...).WithEPGURLs(snap.Manifest.IPTVSources.EPGXMLTVURLs)`.
+- **Тесты:** `epg_test.go` (gzip и plain XMLTV, таймзоны, битый XML, обогащение каналов current/next, канал без EPG).
+- **Проверки:** `go vet ./...` PASS, `go test ./...` PASS (15 пакетов), guard `all` — 7/7.
+- **Осталось по M3:** кэш EPG в SQLite (сейчас in-memory в TTL-кэше каналов), catch-up/timeshift, перевод субтитров,
+  Vault API (`/vault/adult/catalog` + `X-Vault-Token`).
+
 ### 2026-12-27 — Лёгкая авторизация и синхронизация между устройствами (M4-часть)
 
 - **Flutter:** `features/account/` — `PocketBaseClient`, `SyncSnapshot` (LWW, tombstone-удаления), `AccountController`

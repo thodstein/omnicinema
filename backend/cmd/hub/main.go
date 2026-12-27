@@ -149,7 +149,7 @@ func run() error {
 			return client
 		},
 		time.Duration(snap.Manifest.IPTVSources.AutoRefreshHours)*time.Hour,
-	)
+	).WithEPGURLs(snap.Manifest.IPTVSources.EPGXMLTVURLs)
 
 	router := api.NewRouter(api.Deps{
 		Token:    cfg.HubAPIToken,
