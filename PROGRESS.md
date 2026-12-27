@@ -317,6 +317,8 @@ build 14.
 - **Остаток M2:** конкретные сетевые адаптеры Kodik/Rezka/Collaps/Alloha (парсеры внешних API после сверки актуальных
   эндпоинтов; требуют `base_url` в манифесте) — подключаются через `WithBalancers` без изменения ядра; SQLite-кэш.
 
+**Run 16** (push `70999a0`, матрица fallback с `Balancer`): все job'ы `success`, `auto-latest` и ветка `updates` — build 16.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
