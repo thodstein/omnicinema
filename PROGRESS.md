@@ -576,6 +576,8 @@ all` — 7/7 (manifest warnings: только 3 ожидаемых `REPLACE_WITH
   голос 58 МБ скачивается при первом использовании (в рабочем окружении предустановлен в
   `data/localization/voices/ru-irinia-medium`, каталог gitignored); OpenSubtitles v3 иногда отвечает медленно
   (входит в таймауты/деградацию); Docker локально отсутствует (compose — BLOCKED; CI docker build проверит).
+- **CI:** run `52186509852` (push `0422b42`): все job'ы `success` (guards, hub/Docker, client-test, Android APK, Windows,
+  Web/PWA, publish), `auto-latest`/`updates` — build 24 (`released_at 2026-12-27T23:20:32Z`).
 - **Секреты/лицензии:** новых секретов нет; вендоренные/скопированные компоненты с открытыми лицензиями:
   gobergamot (Apache-2.0), Bergamot (MPL-2.0), wazero (Apache-2.0), Piper/amitybell/piper (MIT,
   `internal/tts/LICENSE-piper-mit.txt`), модель en→ru (Mozilla/Marian), Piper voice `ru-irinia-medium` (rhasspy
