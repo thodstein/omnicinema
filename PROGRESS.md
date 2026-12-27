@@ -256,6 +256,9 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 12** (push `32fe6b4`, VPN-профиль в `flutter_secure_storage`): все job'ы `success`, `auto-latest` и ветка
 `updates` — build 12.
 
+**Run 13** (push `1782bf7`, адрес PocketBase из UI + `VAULT_TOKEN` в compose): все job'ы `success`, `auto-latest` и ветка
+`updates` — build 13.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
