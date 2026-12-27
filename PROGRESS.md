@@ -530,6 +530,11 @@ all` — 7/7 (manifest warnings: только 3 ожидаемых `REPLACE_WITH
 **Run 20** (`be594c3`, адаптеры Kodik/Rezka/Collaps/Alloha + параллельный resolve + TorrServer MatriX.153 + live-тесты):
 все job'ы `success` (guards, hub, client-test, android, windows, web, publish), `auto-latest` и ветка `updates` — build 20
 (`released_at 2026-12-27T14:48:06Z`).
+**Run 21** (`33c80a8`, M1 завершён + YTS/AniLibria/Kitsu/AniList/Dailymotion/YouTube/Eporner + hot reload + security):
+все job'ы `success`, `auto-latest`/`updates` — build 21.
+**Run 22** (`c01a4f8`, hardening по ревью: балансеры/circuit breaker, YTS year/imdb, атомарный hot reload, TMDB kids,
+guard Rust, лимит тела, IPTV reload): все job'ы `success`, `auto-latest`/`updates` — build 22
+(`released_at 2026-12-27T16:48:04Z`).
 
 ### 2026-12-27 — M2/M1: SQLite-кэш каталога (поиск и витрины переживают перезапуск)
 
