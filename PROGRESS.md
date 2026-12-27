@@ -288,6 +288,9 @@ Windows/Linux движок, генератор конфигов NahemVPN).
   сериалы **без API-ключей** TMDB/KP/Trakt; при появлении ключей провайдеры работают вместе (приоритеты 1–4).
 - **Проверки:** `go vet ./...` PASS, `go test ./...` PASS (17 пакетов), guard `all` — 7/7.
 
+**Run 14** (push `1f63ad5`, key-free `itunes_fallback` провайдер): все job'ы `success`, `auto-latest` и ветка `updates` —
+build 14.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
