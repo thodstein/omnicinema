@@ -319,6 +319,19 @@ build 14.
 
 **Run 16** (push `70999a0`, матрица fallback с `Balancer`): все job'ы `success`, `auto-latest` и ветка `updates` — build 16.
 
+### 2026-12-27 — M2: рабочий key-free MP4-балансер `itunes_preview`
+
+- **`internal/balancers`:** `ITunesPreview` реализует `streams.Balancer` поверх публичного iTunes Search API
+  (`/search?term=&media=movie&entity=movie&country=RU`, endpoint из манифеста `itunes_fallback`, без ключей): возвращает
+  официальные трейлеры/превью-потоки `mp4` (`play_url` только http(s), `Quality=SD`, `provider_name=itunes_preview`,
+  `source_id=itunes_preview:<trackId>`), пустой запрос и HTTP-ошибки — с понятными ошибками; тесты.
+- **Интеграция:** в `cmd/hub/main.go` балансер подключён к `Resolver.WithBalancers(...)` при включённом
+  `itunes_fallback` — `POST /api/v1/streams/resolve` теперь реально отдаёт HTTP/MP4-кандидатов без ключей и ставит их
+  между здоровыми торрентами и торрентами с `seeders < 5` по матрице fallback.
+- **Проверки:** `gofmt` чисто, `go vet ./...` PASS, `go test ./...` PASS (18 пакетов), guard `all` — 7/7.
+- **Остаток M2:** адаптеры Kodik/Rezka/Collaps/Alloha (нужна сверка актуальных API источников + `base_url` в манифесте),
+  SQLite-кэш.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown

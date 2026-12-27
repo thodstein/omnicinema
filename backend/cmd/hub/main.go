@@ -16,6 +16,7 @@ import (
 
 	"github.com/thodstein/omnicinema/backend/internal/ai"
 	"github.com/thodstein/omnicinema/backend/internal/api"
+	"github.com/thodstein/omnicinema/backend/internal/balancers"
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/config"
 	"github.com/thodstein/omnicinema/backend/internal/health"
@@ -140,6 +141,10 @@ func run() error {
 		torrents.NewJacRed(cfg.JacRedURL, split.Direct()),
 	}
 	resolver := streams.NewResolver(searchers, tracker, probeTimeout)
+	// Key-free HTTP/MP4 fallback balancer: official iTunes preview streams (works without TMDB/KP keys).
+	if p, ok := snap.Manifest.MetadataProviderByID("itunes_fallback"); ok && p.Enabled {
+		resolver.WithBalancers(balancers.NewITunesPreview(p.BaseURL, split.Proxied()))
+	}
 	streamer := streams.NewStreamer(streams.NewTorrServer(cfg.TorrServerURL, split.Direct()))
 	iptvService := iptv.NewService(
 		snap.Manifest.IPTVSources.Playlists,
