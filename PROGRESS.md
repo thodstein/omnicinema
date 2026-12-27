@@ -211,6 +211,9 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 9** (push `e348e05`, лёгкая авторизация PocketBase + синхронизация): все 8 job'ов `success`; `auto-latest` и
 ветка `updates` — build 9 (`released_at 2026-12-27T11:03:08Z`, raw-манифест — build 9).
 
+**Run 10** (push `d821df1`, XMLTV EPG в `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 10
+(`released_at 2026-12-27T11:15:53Z`).
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
