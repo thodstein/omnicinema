@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
 import 'core/app_version.dart';
+import 'features/account/account_controller.dart';
+import 'features/account/pocketbase_client.dart';
 import 'features/updates/update_controller.dart';
 import 'features/updates/update_service.dart';
 import 'features/vpn/vpn_controller.dart';
@@ -32,10 +34,20 @@ Future<void> main() async {
   );
   await vpnController.init();
 
+  final accountController = AccountController(
+    client: PocketBaseClient(
+      client: http.Client(),
+      baseUrl: AccountController.defaultBaseUrl,
+    ),
+    preferences: preferences,
+  );
+  await accountController.init();
+
   runApp(
     OmniCinemaApp(
       updateController: updateController,
       vpnController: vpnController,
+      accountController: accountController,
     ),
   );
 }

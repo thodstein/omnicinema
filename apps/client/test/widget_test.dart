@@ -8,6 +8,8 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:omnicinema/app.dart';
 import 'package:omnicinema/core/app_version.dart';
+import 'package:omnicinema/features/account/account_controller.dart';
+import 'package:omnicinema/features/account/pocketbase_client.dart';
 import 'package:omnicinema/features/settings/settings_screen.dart';
 import 'package:omnicinema/features/updates/update_controller.dart';
 import 'package:omnicinema/features/updates/update_installer.dart';
@@ -98,13 +100,48 @@ String _manifest(Uint8List bytes) => jsonEncode({
 });
 
 Future<
-  ({UpdateController updates, VpnController vpn, _FakeInstaller installer})
+  ({
+    UpdateController updates,
+    VpnController vpn,
+    AccountController account,
+    _FakeInstaller installer,
+  })
 >
 _controllers() async {
   SharedPreferences.setMockInitialValues({});
   final prefs = await SharedPreferences.getInstance();
   final vpn = VpnController(platform: _FakeVpnPlatform(), preferences: prefs);
   await vpn.init();
+  final accountClient = MockClient((request) async {
+    final path = request.url.path;
+    if (path.contains('auth-with-password')) {
+      return http.Response(
+        '{"token":"pb-token","record":{"id":"u1","email":"user@example.com"}}',
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
+    if (request.method == 'GET' && path.contains('omnicinema_sync')) {
+      return http.Response(
+        '{"items":[]}',
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
+    return http.Response(
+      '{"id":"rec1"}',
+      201,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
+  });
+  final account = AccountController(
+    client: PocketBaseClient(
+      client: accountClient,
+      baseUrl: 'https://pb.example',
+    ),
+    preferences: prefs,
+  );
+  await account.init();
   final bytes = Uint8List.fromList(List<int>.generate(32, (index) => index));
   final installer = _FakeInstaller();
   final service = UpdateService(
@@ -127,12 +164,18 @@ _controllers() async {
   return (
     updates: UpdateController(service: service),
     vpn: vpn,
+    account: account,
     installer: installer,
   );
 }
 
 Future<
-  ({UpdateController updates, VpnController vpn, _FakeInstaller installer})
+  ({
+    UpdateController updates,
+    VpnController vpn,
+    AccountController account,
+    _FakeInstaller installer,
+  })
 >
 _pumpSettings(WidgetTester tester) async {
   final controllers = await _controllers();
@@ -142,6 +185,7 @@ _pumpSettings(WidgetTester tester) async {
       home: SettingsScreen(
         updateController: controllers.updates,
         vpnController: controllers.vpn,
+        accountController: controllers.account,
       ),
     ),
   );
@@ -252,6 +296,51 @@ void main() {
     },
   );
 
+  testWidgets('account card logs in and syncs library across devices', (
+    tester,
+  ) async {
+    final controllers = await _pumpSettings(tester);
+    await tester.dragUntilVisible(
+      find.byKey(const Key('account-login-button')),
+      find.byType(ListView),
+      const Offset(0, -300),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Вход не выполнен'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const Key('account-email-field')),
+      'user@example.com',
+    );
+    await tester.enterText(
+      find.byKey(const Key('account-password-field')),
+      'secret123',
+    );
+    await tester.ensureVisible(find.byKey(const Key('account-login-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('account-login-button')));
+    await tester.pumpAndSettle();
+
+    expect(controllers.account.signedIn, isTrue);
+    expect(
+      find.textContaining('Вход выполнен: user@example.com'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('account-sync-button')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('account-sync-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('account-sync-button')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Синхронизация завершена'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('account-logout-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('account-logout-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Вход не выполнен'), findsOneWidget);
+  });
+
   testWidgets('AppShell switches between mobile, desktop and TV layouts', (
     tester,
   ) async {
@@ -265,6 +354,7 @@ void main() {
       OmniCinemaApp(
         updateController: controllers.updates,
         vpnController: controllers.vpn,
+        accountController: controllers.account,
         isTvOverride: false,
       ),
     );
@@ -277,6 +367,7 @@ void main() {
       OmniCinemaApp(
         updateController: controllers.updates,
         vpnController: controllers.vpn,
+        accountController: controllers.account,
         isTvOverride: false,
       ),
     );
@@ -290,6 +381,7 @@ void main() {
       OmniCinemaApp(
         updateController: controllers.updates,
         vpnController: controllers.vpn,
+        accountController: controllers.account,
         isTvOverride: true,
       ),
     );

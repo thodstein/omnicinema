@@ -184,6 +184,18 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 8** (push `db9ddf6`, IPTV M3U + `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 8
 (`released_at 2026-12-27T03:11:08Z`).
 
+### 2026-12-27 — Лёгкая авторизация и синхронизация между устройствами (M4-часть)
+
+- **Flutter:** `features/account/` — `PocketBaseClient`, `SyncSnapshot` (LWW, tombstone-удаления), `AccountController`
+  (`SharedPreferences` + сессия, регистрация/вход/выход, `syncNow` pull→merge→push, `saveProgress`, `toggleFavorite`,
+  `toggleWatchlist`, `setSetting`), карточка «Аккаунт и синхронизация» в настройках; `AppShell`/`OmniCinemaApp`/`main`
+  прокидывают контроллер; `deploy/pocketbase/README.md` (коллекция `omnicinema_sync`), `docs/08_UPDATES_AND_VPN.md` §3.
+- **Тесты:** `test/account_sync_test.dart` (LWW-слияние, логин/регистрация/ошибки, pull→merge→push, персистентность),
+  widget-тест «account card logs in and syncs library across devices»; локально `flutter analyze --no-pub` — 0 issues,
+  `flutter test --no-pub` — 22/22.
+- **Ограничения:** запись прогресса/избранного из UI каталога/плеера появится вместе с M4/M5-экранами; сейчас API
+  контроллера готов для них; коллекцию `omnicinema_sync` нужно создать в PocketBase (инструкция в deploy/pocketbase).
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown

@@ -2,25 +2,33 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_config.dart';
 import '../../core/app_version.dart';
+import '../account/account_card.dart';
+import '../account/account_controller.dart';
 import '../updates/update_controller.dart';
 import '../vpn/vpn_controller.dart';
 import '../vpn/vpn_models.dart';
 
-/// Settings hub: explicit-button updates, built-in VPN foundation and app info.
+/// Settings hub: explicit-button updates, built-in VPN, account/sync and app info.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
     super.key,
     required this.updateController,
     required this.vpnController,
+    required this.accountController,
   });
 
   final UpdateController updateController;
   final VpnController vpnController;
+  final AccountController accountController;
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([updateController, vpnController]),
+      animation: Listenable.merge([
+        updateController,
+        vpnController,
+        accountController,
+      ]),
       builder: (context, _) {
         return ListView(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
@@ -34,6 +42,8 @@ class SettingsScreen extends StatelessWidget {
             _UpdatesCard(controller: updateController),
             const SizedBox(height: 16),
             _VpnCard(controller: vpnController),
+            const SizedBox(height: 16),
+            AccountCard(controller: accountController),
             const SizedBox(height: 16),
             _AboutCard(version: updateController.service.currentVersion),
           ],
