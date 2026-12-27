@@ -22,6 +22,7 @@ type Config struct {
 	ManifestPath      string
 	ManifestRemoteURL string
 	CacheDBPath       string
+	VaultToken        string
 }
 
 // Load reads configuration from the process environment and applies defaults
@@ -47,6 +48,7 @@ func FromLookup(get func(string) string) Config {
 		ManifestPath:      valueOr(get("MANIFEST_PATH"), "backend/config/sources.manifest.json"),
 		ManifestRemoteURL: strings.TrimSpace(get("MANIFEST_REMOTE_URL")),
 		CacheDBPath:       valueOr(get("CACHE_DB_PATH"), "data/cache.db"),
+		VaultToken:        strings.TrimSpace(get("VAULT_TOKEN")),
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 	"github.com/thodstein/omnicinema/backend/internal/torrents"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
+	"github.com/thodstein/omnicinema/backend/internal/vault"
 )
 
 func main() {
@@ -151,15 +152,23 @@ func run() error {
 		time.Duration(snap.Manifest.IPTVSources.AutoRefreshHours)*time.Hour,
 	).WithEPGURLs(snap.Manifest.IPTVSources.EPGXMLTVURLs)
 
+	vaultService := vault.NewService(
+		torrents.NewProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey, split.Direct()),
+		snap.Manifest.AdultVaultSources.TorrentIndexers,
+		probeTimeout,
+	)
+
 	router := api.NewRouter(api.Deps{
-		Token:    cfg.HubAPIToken,
-		Manifest: loader,
-		Health:   tracker,
-		Catalog:  catalogService,
-		Resolver: resolver,
-		Streamer: streamer,
-		IPTV:     iptvService,
-		Logger:   logger,
+		Token:      cfg.HubAPIToken,
+		Manifest:   loader,
+		Health:     tracker,
+		Catalog:    catalogService,
+		Resolver:   resolver,
+		Streamer:   streamer,
+		IPTV:       iptvService,
+		Vault:      vaultService,
+		VaultToken: cfg.VaultToken,
+		Logger:     logger,
 		HealthProviders: []string{
 			"torrserver", "prowlarr", "jacred", "pocketbase", "prowlarr_local", "jacred_local",
 		},

@@ -184,6 +184,22 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 8** (push `db9ddf6`, IPTV M3U + `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 8
 (`released_at 2026-12-27T03:11:08Z`).
 
+### 2026-12-27 — M3 (часть 3): изолированный Vault API (`/vault/adult/catalog`)
+
+- **`internal/vault`:** `Service` — поиск только по изолированным индексерам из
+  `adult_vault_sources.torrent_indexers` (`pornolab`, `sukebei_nyaa`; сравнение без учёта регистра), жёсткое отсечение
+  результатов с других трекеров и дублей magnet, `ErrEmptyQuery`, таймаут из манифеста; `Item` (`media_type=adult`,
+  `category=adult`, `magnet_uri`, `tracker`, `seeders`, `size_bytes`) — никогда не попадает в общие `/catalog/*`.
+- **API:** `GET /api/v1/vault/adult/catalog?q=&page=` — группа `/api/v1/vault` под `requireVaultToken`
+  (`X-Vault-Token` сравнивается constant-time; пустой `VAULT_TOKEN` → 403, неверный/отсутствующий → 403, Bearer вместо
+  Vault-токена не принимается; токен не логируется); 400 на пустой `q`/неверный `page`, 503 если Vault не настроен,
+  200 → `{"items":[…],"page":N,"total":N}`. Конфиг: `VAULT_TOKEN` (env, `.env.example`), подключено в `cmd/hub/main.go`.
+- **Тесты:** `internal/vault/vault_test.go` (изоляция индексеров, дубли, ошибки, пустой список индексеров),
+  `internal/api/vault_test.go` (403 без/с неверным/несконфигурированным токеном, Bearer не открывает Vault, 200 с
+  изолированным item, 400 на q/page).
+- **Проверки:** `go vet ./...` PASS, `go test ./...` PASS (16 пакетов), guard `all` — 7/7.
+- **Осталось по M3:** SQLite-кэш EPG, catch-up/timeshift, перевод субтитров, tube-адаптеры Vault (Q3).
+
 ### 2026-12-27 — M3 (часть 2): XMLTV EPG (gzip) в `/iptv/channels`
 
 - **`internal/iptv/epg.go`:** `ParseXMLTV` (auto-gzip по magic-байтам, XMLTV `start/stop` с таймзонами `+0300/-0700`,

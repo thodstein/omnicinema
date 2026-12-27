@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/iptv"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
+	"github.com/thodstein/omnicinema/backend/internal/vault"
 )
 
 // Deps are the dependencies of the HTTP API.
@@ -27,6 +29,8 @@ type Deps struct {
 	Resolver        *streams.Resolver
 	Streamer        *streams.Streamer
 	IPTV            *iptv.Service
+	Vault           *vault.Service
+	VaultToken      string
 	Logger          *zap.Logger
 	HealthProviders []string
 }
@@ -58,7 +62,55 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.POST("/streams/resolve", h.streamsResolve)
 	v1.POST("/torrents/stream", h.torrentStream)
 	v1.GET("/iptv/channels", h.iptvChannels)
+	vaultGroup := v1.Group("/vault", requireVaultToken(deps.VaultToken))
+	vaultGroup.GET("/adult/catalog", h.vaultCatalog)
 	return router
+}
+
+// requireVaultToken guards every /api/v1/vault/* route with X-Vault-Token.
+func requireVaultToken(token string) gin.HandlerFunc {
+	expected := strings.TrimSpace(token)
+	return func(c *gin.Context) {
+		if expected == "" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Vault не настроен: задайте VAULT_TOKEN"})
+			return
+		}
+		provided := strings.TrimSpace(c.GetHeader("X-Vault-Token"))
+		if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "требуется действующий X-Vault-Token"})
+			return
+		}
+		c.Next()
+	}
+}
+
+func (h *handlers) vaultCatalog(c *gin.Context) {
+	page := 1
+	if raw := strings.TrimSpace(c.Query("page")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 1000 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "page должен быть положительным числом"})
+			return
+		}
+		page = parsed
+	}
+	if h.deps.Vault == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Vault-каталог не настроен"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 6*time.Second)
+	defer cancel()
+	items, err := h.deps.Vault.Catalog(ctx, c.Query("q"))
+	if err != nil {
+		if errors.Is(err, vault.ErrEmptyQuery) || strings.Contains(err.Error(), "слишком длинный") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		h.deps.Logger.Warn("vault catalog failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Vault-каталог временно недоступен"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "page": page, "total": len(items)})
 }
 
 func (h *handlers) iptvChannels(c *gin.Context) {
