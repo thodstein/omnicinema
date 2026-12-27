@@ -230,6 +230,9 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 10** (push `d821df1`, XMLTV EPG в `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 10
 (`released_at 2026-12-27T11:15:53Z`).
 
+**Run 11** (push `9347fd9`, Vault API): все job'ы `success`, `auto-latest` и ветка `updates` — build 11
+(`released_at 2026-12-27T11:38:56Z`).
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
