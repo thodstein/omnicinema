@@ -181,6 +181,9 @@ Windows/Linux движок, генератор конфигов NahemVPN).
   `.env`/GitHub secrets владельцем (без ключей Hub работает: IPTV, TorrServer-потоки, VPN, обновления; метаданные —
   только ИИ-фиды/Shikimori). Хардкод ключей запрещён guard'ом `secrets`.
 
+**Run 8** (push `db9ddf6`, IPTV M3U + `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 8
+(`released_at 2026-12-27T03:11:08Z`).
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
