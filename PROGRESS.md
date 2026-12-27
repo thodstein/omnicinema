@@ -184,6 +184,16 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 8** (push `db9ddf6`, IPTV M3U + `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 8
 (`released_at 2026-12-27T03:11:08Z`).
 
+### 2026-12-27 — M7.2: защищённое хранение VPN-профиля (`flutter_secure_storage`)
+
+- **Flutter:** добавлена зависимость `flutter_secure_storage ^11.2.0`; `VpnController` хранит sing-box JSON (ключи/UUID)
+  не в `SharedPreferences`, а через `VpnConfigStore` → `SecureVpnConfigStore` (ОС-хранилище: Android Keystore /
+  Windows DPAPI), ключ `vpn.singbox_config`; в тестах — `MemoryVpnConfigStore`. `main.dart` создаёт контроллер с
+  безопасным хранилищем по умолчанию.
+- **Проверки:** `dart format` — 2 файла; `flutter analyze --no-pub` — 0 issues; `flutter test --no-pub` — 22/22; guard
+  `all` — 7/7.
+- **Остаток M7:** Windows/Linux VPN-движок, генератор конфигов NahemVPN (WARP/VLESS Worker), проверка на arm64-устройстве.
+
 ### 2026-12-27 — M3 (часть 3): изолированный Vault API (`/vault/adult/catalog`)
 
 - **`internal/vault`:** `Service` — поиск только по изолированным индексерам из

@@ -34,6 +34,21 @@ class _FakeInstaller implements UpdateInstaller {
   }
 }
 
+class _MemoryVpnStore implements VpnConfigStore {
+  String? value;
+  @override
+  Future<String?> read() async => value;
+  @override
+  Future<void> write(String v) async {
+    value = v;
+  }
+
+  @override
+  Future<void> delete() async {
+    value = null;
+  }
+}
+
 class _FakeVpnPlatform implements VpnPlatform {
   VpnState _state = VpnState.disconnected;
 
@@ -110,7 +125,10 @@ Future<
 _controllers() async {
   SharedPreferences.setMockInitialValues({});
   final prefs = await SharedPreferences.getInstance();
-  final vpn = VpnController(platform: _FakeVpnPlatform(), preferences: prefs);
+  final vpn = VpnController(
+    platform: _FakeVpnPlatform(),
+    store: _MemoryVpnStore(),
+  );
   await vpn.init();
   final accountClient = MockClient((request) async {
     final path = request.url.path;

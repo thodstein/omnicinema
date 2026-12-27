@@ -1,10 +1,35 @@
 ﻿import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'vpn_models.dart';
 import 'vpn_platform.dart';
+
+/// Storage for the VPN profile. The profile contains keys/UUIDs, so the default
+/// implementation keeps it in the OS secure storage (Android Keystore / DPAPI).
+abstract class VpnConfigStore {
+  Future<String?> read();
+  Future<void> write(String value);
+  Future<void> delete();
+}
+
+class SecureVpnConfigStore implements VpnConfigStore {
+  SecureVpnConfigStore({FlutterSecureStorage? storage})
+    : _storage = storage ?? const FlutterSecureStorage();
+
+  static const String _key = 'vpn.singbox_config';
+  final FlutterSecureStorage _storage;
+
+  @override
+  Future<String?> read() => _storage.read(key: _key);
+
+  @override
+  Future<void> write(String value) => _storage.write(key: _key, value: value);
+
+  @override
+  Future<void> delete() => _storage.delete(key: _key);
+}
 
 /// State holder of the built-in VPN screen.
 ///
@@ -13,12 +38,13 @@ import 'vpn_platform.dart';
 /// together with the application through the explicit "Проверить обновления"
 /// button. Profiles are sing-box JSON configurations.
 class VpnController extends ChangeNotifier {
-  VpnController({required this.platform, required this.preferences});
+  VpnController({required this.platform, VpnConfigStore? store})
+    : store = store ?? SecureVpnConfigStore();
 
   static const String configKey = 'vpn.singbox_config';
 
   final VpnPlatform platform;
-  final SharedPreferences preferences;
+  final VpnConfigStore store;
 
   VpnCapabilities capabilities = const VpnCapabilities.unsupported();
   VpnState state = VpnState.notConfigured;
@@ -29,7 +55,7 @@ class VpnController extends ChangeNotifier {
 
   Future<void> init() async {
     capabilities = await platform.capabilities();
-    final raw = preferences.getString(configKey);
+    final raw = await store.read();
     if (raw != null && raw.trim().isNotEmpty) {
       try {
         config = SingBoxConfigParser.parse(raw);
@@ -48,7 +74,7 @@ class VpnController extends ChangeNotifier {
   Future<bool> saveConfigText(String text, {String name = 'sing-box'}) async {
     try {
       final parsed = SingBoxConfigParser.parse(text, name: name);
-      await preferences.setString(configKey, parsed.rawJson);
+      await store.write(parsed.rawJson);
       config = parsed;
       message = null;
       state = capabilities.supported
@@ -64,7 +90,7 @@ class VpnController extends ChangeNotifier {
   }
 
   Future<void> removeConfig() async {
-    await preferences.remove(configKey);
+    await store.delete();
     config = null;
     message = null;
     state = capabilities.supported

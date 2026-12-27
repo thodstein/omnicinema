@@ -131,9 +131,10 @@ libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиоте�
   NahemVPN); Android Mobile/TV устройства актуальны с arm64.
 - **Платформы:** Windows/Linux/Web пока возвращают `unsupported` (движок libbox в этих сборках не поставляется;
   возможно подключение `sing-box.exe`/WireGuard-сервиса на этапе M7).
-- **Безопасность:** профиль sing-box содержит ключи/UUID и сейчас хранится в `SharedPreferences` — заменить на
-  `flutter_secure_storage` (M7.2); не логировать конфигурацию; при необходимости — kill-switch/только-туннель через
-  `disallow`/`includePackage`.
+- **Безопасность (M7.2 — сделано):** профиль sing-box содержит ключи/UUID и хранится в защищённом хранилище ОС
+  (`flutter_secure_storage`: Android Keystore / Windows DPAPI, ключ `vpn.singbox_config`, `SecureVpnConfigStore`);
+  конфигурация не логируется; в `summary` попадают только теги outbounds; при необходимости — kill-switch/только-туннель
+  через `disallow`/`includePackage`.
 - **Генератор конфигураций NahemVPN** (WARP-регистрация, `SingboxConfigGenerator`, Cloudflare Worker, PAC,
   failover-движок) в OmniCinema не переносился: пользователь импортирует готовый sing-box JSON (например, собранный
   RoadShield/вручную). Это отдельный возможный этап M7.6.

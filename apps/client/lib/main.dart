@@ -28,10 +28,7 @@ Future<void> main() async {
   );
   final updateController = UpdateController(service: updateService);
 
-  final vpnController = VpnController(
-    platform: MethodChannelVpnPlatform(),
-    preferences: preferences,
-  );
+  final vpnController = VpnController(platform: MethodChannelVpnPlatform());
   await vpnController.init();
 
   final accountController = AccountController(

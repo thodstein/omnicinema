@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:omnicinema/features/vpn/vpn_controller.dart';
 import 'package:omnicinema/features/vpn/vpn_models.dart';
 import 'package:omnicinema/features/vpn/vpn_platform.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 const sampleConfig = '''
 {
@@ -79,13 +78,30 @@ class FakeVpnPlatform implements VpnPlatform {
   }
 }
 
+class MemoryVpnConfigStore implements VpnConfigStore {
+  MemoryVpnConfigStore([this.value]);
+  String? value;
+  @override
+  Future<String?> read() async => value;
+  @override
+  Future<void> write(String v) async {
+    value = v;
+  }
+
+  @override
+  Future<void> delete() async {
+    value = null;
+  }
+}
+
 Future<VpnController> makeController(
   VpnPlatform platform, [
-  Map<String, Object> initial = const {},
+  String? initial,
 ]) async {
-  SharedPreferences.setMockInitialValues(initial);
-  final prefs = await SharedPreferences.getInstance();
-  final controller = VpnController(platform: platform, preferences: prefs);
+  final controller = VpnController(
+    platform: platform,
+    store: MemoryVpnConfigStore(initial),
+  );
   await controller.init();
   return controller;
 }
@@ -255,9 +271,7 @@ void main() {
     expect(engine.state, VpnState.error);
     expect(engine.message, 'sing-box: invalid config');
 
-    final restored = await makeController(FakeVpnPlatform(), {
-      VpnController.configKey: sampleConfig,
-    });
+    final restored = await makeController(FakeVpnPlatform(), sampleConfig);
     expect(restored.config, isNotNull);
     expect(restored.config!.outboundTags, contains('proxy'));
     expect(restored.state, VpnState.disconnected);
