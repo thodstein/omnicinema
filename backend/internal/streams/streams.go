@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -55,11 +56,21 @@ type ResolveRequest struct {
 	Episode         int    `json:"episode"`
 }
 
-// Resolver performs parallel multi-source lookup with a hard timeout.
+type resolveCacheEntry struct {
+	options []StreamOption
+	expires time.Time
+}
+
+// Resolver performs parallel multi-source lookup with a hard timeout and a
+// short dynamic TTL cache (TZ §2.1: 5 minutes for dynamic data).
 type Resolver struct {
 	searchers []torrents.Searcher
 	tracker   *health.Tracker
 	timeout   time.Duration
+	ttl       time.Duration
+	now       func() time.Time
+	mu        sync.Mutex
+	cache     map[string]resolveCacheEntry
 }
 
 // NewResolver creates a stream resolver.
@@ -67,7 +78,40 @@ func NewResolver(searchers []torrents.Searcher, tracker *health.Tracker, timeout
 	if timeout <= 0 {
 		timeout = 4500 * time.Millisecond
 	}
-	return &Resolver{searchers: searchers, tracker: tracker, timeout: timeout}
+	return &Resolver{
+		searchers: searchers,
+		tracker:   tracker,
+		timeout:   timeout,
+		ttl:       5 * time.Minute,
+		now:       time.Now,
+		cache:     make(map[string]resolveCacheEntry),
+	}
+}
+
+func (r *Resolver) cacheKey(query, preferred string) string {
+	return strings.ToLower(query) + "|" + strings.ToLower(preferred)
+}
+
+func (r *Resolver) cached(key string) ([]StreamOption, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry, ok := r.cache[key]
+	if !ok || !r.now().Before(entry.expires) {
+		return nil, false
+	}
+	out := make([]StreamOption, len(entry.options))
+	copy(out, entry.options)
+	return out, true
+}
+
+func (r *Resolver) store(key string, options []StreamOption) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ttl > 0 {
+		stored := make([]StreamOption, len(options))
+		copy(stored, options)
+		r.cache[key] = resolveCacheEntry{options: stored, expires: r.now().Add(r.ttl)}
+	}
 }
 
 // Resolve queries all searchers concurrently and returns ranked StreamOptions.
@@ -80,6 +124,11 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 	}
 	if len(r.searchers) == 0 {
 		return nil, errors.New("не настроены торрент-агрегаторы")
+	}
+	preferred := release.NormalizeStudio(req.PreferredStudio)
+	key := r.cacheKey(query, preferred)
+	if cached, ok := r.cached(key); ok {
+		return cached, nil
 	}
 	groupCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
@@ -115,7 +164,6 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 	}
 	_ = group.Wait()
 
-	preferred := release.NormalizeStudio(req.PreferredStudio)
 	seen := map[string]bool{}
 	options := make([]StreamOption, 0)
 	successes := 0
@@ -175,7 +223,10 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 	if len(options) > 60 {
 		options = options[:60]
 	}
-	return options, nil
+	r.store(key, options)
+	result := make([]StreamOption, len(options))
+	copy(result, options)
+	return result, nil
 }
 
 func nonEmpty(values ...string) []string {
