@@ -21,6 +21,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/health"
 	"github.com/thodstein/omnicinema/backend/internal/iptv"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
+	"github.com/thodstein/omnicinema/backend/internal/providers/itunes"
 	"github.com/thodstein/omnicinema/backend/internal/providers/kinopoisk"
 	"github.com/thodstein/omnicinema/backend/internal/providers/shikimori"
 	"github.com/thodstein/omnicinema/backend/internal/providers/tmdb"
@@ -254,6 +255,11 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 
 	if p, ok := m.MetadataProviderByID("shikimori"); ok && p.Enabled {
 		providers = append(providers, shikimori.New(p.BaseURL, "ru-RU", split.Proxied()))
+	}
+
+	// Key-free fallback metadata (iTunes Search API): keeps search working without TMDB/KP/Trakt keys.
+	if p, ok := m.MetadataProviderByID("itunes_fallback"); ok && p.Enabled {
+		providers = append(providers, itunes.New(p.BaseURL, p.Language, p.ID, split.Proxied()))
 	}
 
 	aiProvider := ai.NewProvider(m.AISeriesSources.Feeds, func(rawURL string) *http.Client {

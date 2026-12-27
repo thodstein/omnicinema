@@ -28,19 +28,20 @@
         "priority": 3,
         "base_url": "https://api.trakt.tv",
         "enabled": true
+      },
+      {
+        "id": "itunes_fallback",
+        "priority": 4,
+        "base_url": "https://itunes.apple.com",
+        "language": "ru_ru",
+        "enabled": true
       }
     ],
     "doramas": [
       {
         "id": "tmdb_asia",
         "priority": 1,
-        "origin_countries": [
-          "KR",
-          "JP",
-          "CN",
-          "TW",
-          "TH"
-        ],
+        "origin_countries": ["KR", "JP", "CN", "TW", "TH"],
         "enabled": true
       },
       {
@@ -76,10 +77,7 @@
           "TV-Y7",
           "TV-G"
         ],
-        "genres_include": [
-          16,
-          10751
-        ],
+        "genres_include": [16, 10751],
         "enabled": true
       }
     ]
@@ -91,36 +89,20 @@
         "type": "jacred",
         "priority": 1,
         "enabled": true,
-        "categories": [
-          "movies",
-          "series",
-          "doramas",
-          "kids"
-        ]
+        "categories": ["movies", "series", "doramas", "kids"]
       },
       {
         "id": "prowlarr_local",
         "type": "prowlarr",
         "priority": 2,
         "enabled": true,
-        "categories": [
-          "movies",
-          "series",
-          "doramas",
-          "kids",
-          "adult"
-        ]
+        "categories": ["movies", "series", "doramas", "kids", "adult"]
       }
     ],
     "preconfigured_indexers": [
       {
         "id": "rutracker",
-        "categories": [
-          "movies",
-          "series",
-          "doramas",
-          "kids"
-        ],
+        "categories": ["movies", "series", "doramas", "kids"],
         "lang": "ru",
         "priority": 1,
         "needs_auth": false,
@@ -128,11 +110,7 @@
       },
       {
         "id": "rutor",
-        "categories": [
-          "movies",
-          "series",
-          "kids"
-        ],
+        "categories": ["movies", "series", "kids"],
         "lang": "ru",
         "priority": 1,
         "needs_auth": false,
@@ -140,12 +118,7 @@
       },
       {
         "id": "kinozal",
-        "categories": [
-          "movies",
-          "series",
-          "doramas",
-          "kids"
-        ],
+        "categories": ["movies", "series", "doramas", "kids"],
         "lang": "ru",
         "priority": 2,
         "needs_auth": true,
@@ -153,11 +126,7 @@
       },
       {
         "id": "nnmclub",
-        "categories": [
-          "movies",
-          "series",
-          "kids"
-        ],
+        "categories": ["movies", "series", "kids"],
         "lang": "ru",
         "priority": 2,
         "needs_auth": false,
@@ -165,10 +134,7 @@
       },
       {
         "id": "megapeer",
-        "categories": [
-          "movies",
-          "series"
-        ],
+        "categories": ["movies", "series"],
         "lang": "ru",
         "priority": 3,
         "needs_auth": false,
@@ -176,10 +142,7 @@
       },
       {
         "id": "nyaa",
-        "categories": [
-          "doramas",
-          "anime"
-        ],
+        "categories": ["doramas", "anime"],
         "lang": "multi",
         "priority": 1,
         "needs_auth": false,
@@ -187,10 +150,7 @@
       },
       {
         "id": "1337x",
-        "categories": [
-          "movies",
-          "series"
-        ],
+        "categories": ["movies", "series"],
         "lang": "en",
         "priority": 3,
         "needs_auth": false,
@@ -198,9 +158,7 @@
       },
       {
         "id": "yts",
-        "categories": [
-          "movies"
-        ],
+        "categories": ["movies"],
         "lang": "en",
         "priority": 4,
         "needs_auth": false,
@@ -208,10 +166,7 @@
       },
       {
         "id": "torrentgalaxy",
-        "categories": [
-          "movies",
-          "series"
-        ],
+        "categories": ["movies", "series"],
         "lang": "en",
         "priority": 4,
         "needs_auth": false,
@@ -219,9 +174,7 @@
       },
       {
         "id": "pornolab",
-        "categories": [
-          "adult"
-        ],
+        "categories": ["adult"],
         "lang": "ru",
         "priority": 1,
         "isolated_vault": true,
@@ -230,9 +183,7 @@
       },
       {
         "id": "sukebei_nyaa",
-        "categories": [
-          "adult"
-        ],
+        "categories": ["adult"],
         "lang": "multi",
         "priority": 2,
         "isolated_vault": true,
@@ -245,12 +196,7 @@
     {
       "id": "kodik",
       "priority": 1,
-      "categories": [
-        "doramas",
-        "series",
-        "movies",
-        "kids"
-      ],
+      "categories": ["doramas", "series", "movies", "kids"],
       "supports_dub_selection": true,
       "supports_subtitles": true,
       "enabled": true
@@ -258,12 +204,7 @@
     {
       "id": "rezka_adapter",
       "priority": 2,
-      "categories": [
-        "movies",
-        "series",
-        "doramas",
-        "kids"
-      ],
+      "categories": ["movies", "series", "doramas", "kids"],
       "supports_dub_selection": true,
       "mirror_auto_resolve": true,
       "enabled": true
@@ -271,21 +212,14 @@
     {
       "id": "collaps_adapter",
       "priority": 3,
-      "categories": [
-        "movies",
-        "series",
-        "kids"
-      ],
+      "categories": ["movies", "series", "kids"],
       "supports_hls": true,
       "enabled": true
     },
     {
       "id": "alloha_adapter",
       "priority": 4,
-      "categories": [
-        "movies",
-        "series"
-      ],
+      "categories": ["movies", "series"],
       "supports_hls": true,
       "enabled": true
     }
@@ -302,12 +236,7 @@
         "id": "ai_cinema_rss_1",
         "name": "AI Cinema & Short Series Hub",
         "type": "youtube_channel_rss",
-        "tags": [
-          "Sora",
-          "Runway",
-          "Kling",
-          "Sci-Fi"
-        ],
+        "tags": ["Sora", "Runway", "Kling", "Sci-Fi"],
         "enabled": true,
         "url": "REPLACE_WITH_CURATED_RSS_1"
       },
@@ -315,10 +244,7 @@
         "id": "ai_series_playlist_1",
         "name": "Episodic AI Web Series",
         "type": "youtube_playlist_rss",
-        "tags": [
-          "AI-Series",
-          "Episodes"
-        ],
+        "tags": ["AI-Series", "Episodes"],
         "enabled": true,
         "url": "REPLACE_WITH_CURATED_RSS_2"
       },
@@ -326,10 +252,7 @@
         "id": "ai_independent_json",
         "name": "Community AI Series JSON Feed",
         "type": "json_feed",
-        "tags": [
-          "Independent",
-          "4K"
-        ],
+        "tags": ["Independent", "4K"],
         "enabled": true,
         "url": "REPLACE_WITH_CUSTOM_JSON_FEED"
       }
@@ -378,13 +301,7 @@
     "require_vault_token": true,
     "disable_disk_thumbnail_cache": true,
     "disable_global_history": true,
-    "torrent_indexers": [
-      "pornolab",
-      "sukebei_nyaa"
-    ],
-    "http_adapters": [
-      "tube_adapter_1",
-      "tube_adapter_2"
-    ]
+    "torrent_indexers": ["pornolab", "sukebei_nyaa"],
+    "http_adapters": ["tube_adapter_1", "tube_adapter_2"]
   }
 }

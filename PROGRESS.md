@@ -278,6 +278,16 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 13** (push `1782bf7`, адрес PocketBase из UI + `VAULT_TOKEN` в compose): все job'ы `success`, `auto-latest` и ветка
 `updates` — build 13.
 
+### 2026-12-27 — Key-free fallback-провайдер метаданных `itunes_fallback`
+
+- **`internal/providers/itunes`:** публичный iTunes Search API без ключей (`/search?term=&media=movie|tvShow&country=RU`,
+  параллельные запросы) — фильмы (`itunes:movie:<trackId>`) и сериалы (`itunes:series:<collectionId>`), постеры
+  апскейлятся `100x100bb → 600x600bb`, год из `releaseDate`, дедупликация, частичные отказы допустимы; тесты.
+- **Манифест/провайдеры:** в `metadata_providers.movies_and_series` добавлен `itunes_fallback` (priority 4, enabled),
+  зарегистрирован в `cmd/hub/main.go` (через split-tunnel клиент) — поиск `/catalog/search` отдаёт реальные фильмы и
+  сериалы **без API-ключей** TMDB/KP/Trakt; при появлении ключей провайдеры работают вместе (приоритеты 1–4).
+- **Проверки:** `go vet ./...` PASS, `go test ./...` PASS (17 пакетов), guard `all` — 7/7.
+
 ## Шаблон записи о закрытии этапа
 
 ```markdown
