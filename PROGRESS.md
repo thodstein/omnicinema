@@ -184,6 +184,16 @@ Windows/Linux движок, генератор конфигов NahemVPN).
 **Run 8** (push `db9ddf6`, IPTV M3U + `/iptv/channels`): все job'ы `success`, `auto-latest` и ветка `updates` — build 8
 (`released_at 2026-12-27T03:11:08Z`).
 
+### 2026-12-27 — Готовность к работе: адрес PocketBase из UI + `VAULT_TOKEN` в compose
+
+- **Flutter:** в карточке «Аккаунт и синхронизация» добавлено поле «Адрес PocketBase» (`account-server-field`) и кнопка
+  «Сохранить адрес» (`account-server-save-button`): валидация схемы http/https, нормализация слэшей, сохранение в
+  `SharedPreferences` (`account.pocketbase_url`) и в `PocketBaseClient` — сервер синхронизации можно указать без
+  пересборки APK; widget-тест дополнен проверкой смены адреса.
+- **Инфраструктура:** в `docker-compose.yml` для `omnicinema-hub` добавлен проброс `VAULT_TOKEN=${VAULT_TOKEN:-}` рядом с
+  `HUB_API_TOKEN`.
+- **Проверки:** `flutter analyze --no-pub` — 0 issues, `flutter test --no-pub` — 22/22, guard `all` — 7/7.
+
 ### 2026-12-27 — M7.2: защищённое хранение VPN-профиля (`flutter_secure_storage`)
 
 - **Flutter:** добавлена зависимость `flutter_secure_storage ^11.2.0`; `VpnController` хранит sing-box JSON (ключи/UUID)

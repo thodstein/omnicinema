@@ -15,12 +15,30 @@ class AccountCard extends StatefulWidget {
 class _AccountCardState extends State<AccountCard> {
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
+  late final TextEditingController _serverController = TextEditingController(
+    text: widget.controller.baseUrl,
+  );
 
   @override
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
+    _serverController.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveServerUrl() async {
+    final value = _serverController.text.trim();
+    if (!value.startsWith('http://') && !value.startsWith('https://')) {
+      widget.controller.setMessage(
+        'Адрес сервера должен начинаться с http:// или https://',
+      );
+      return;
+    }
+    await widget.controller.setBaseUrl(value);
+    widget.controller.setMessage(
+      'Адрес сервера сохранён: ${widget.controller.baseUrl}',
+    );
   }
 
   Future<void> _run(
@@ -96,6 +114,29 @@ class _AccountCardState extends State<AccountCard> {
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('account-server-field'),
+                    controller: _serverController,
+                    decoration: const InputDecoration(
+                      labelText: 'Адрес PocketBase',
+                      hintText: 'http://192.168.1.10:8095',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  key: const Key('account-server-save-button'),
+                  onPressed: controller.busy ? null : _saveServerUrl,
+                  child: const Text('Сохранить адрес'),
+                ),
+              ],
             ),
             if (!controller.signedIn) ...[
               const SizedBox(height: 12),

@@ -319,6 +319,21 @@ void main() {
   ) async {
     final controllers = await _pumpSettings(tester);
     await tester.dragUntilVisible(
+      find.byKey(const Key('account-server-save-button')),
+      find.byType(ListView),
+      const Offset(0, -200),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('account-server-field')),
+      'https://sync.example.org:8095/',
+    );
+    await tester.tap(find.byKey(const Key('account-server-save-button')));
+    await tester.pumpAndSettle();
+    expect(controllers.account.baseUrl, 'https://sync.example.org:8095');
+    expect(find.textContaining('Адрес сервера сохранён'), findsOneWidget);
+
+    await tester.dragUntilVisible(
       find.byKey(const Key('account-login-button')),
       find.byType(ListView),
       const Offset(0, -300),

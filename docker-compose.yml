@@ -28,6 +28,7 @@ services:
     environment:
       - HUB_PORT=8080
       - HUB_API_TOKEN=${HUB_API_TOKEN:-change_me_personal_secret}
+      - VAULT_TOKEN=${VAULT_TOKEN:-}
       - TORRSERVER_URL=http://torrserver:8090
       - PROWLARR_URL=http://prowlarr:9696
       - PROWLARR_API_KEY=${PROWLARR_API_KEY:-}
