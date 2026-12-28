@@ -25,7 +25,8 @@ import 'features/updates/update_service.dart';
 import 'features/vault/vault_api.dart';
 import 'features/vault/vault_controller.dart';
 import 'features/vpn/vpn_controller.dart';
-import 'features/vpn/vpn_platform.dart';
+import 'features/vpn/vpn_hub_probe.dart';
+import 'features/vpn/vpn_platform_factory.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -49,10 +50,11 @@ Future<void> main() async {
     client: http.Client(),
     currentVersion: currentVersion,
   );
-  final updateController = UpdateController(service: updateService);
-
-  final vpnController = VpnController(platform: MethodChannelVpnPlatform());
-  await vpnController.init();
+  final updateController = UpdateController(
+    service: updateService,
+    channelStore: SharedPreferencesUpdateChannelStore(preferences: preferences),
+  );
+  await updateController.init();
 
   final accountController = AccountController(
     client: PocketBaseClient(
@@ -69,6 +71,14 @@ Future<void> main() async {
     store: SharedPreferencesHubSettingsStore(preferences: preferences),
   );
   await localizationController.init();
+  final vpnController = VpnController(
+    platform: createDefaultVpnPlatform(),
+    hubProbe: createHubProbe(
+      client: http.Client(),
+      settings: () => localizationController.settings,
+    ),
+  );
+  await vpnController.init();
   final secretStore = FlutterSecureSecretStore();
   final profileController = ProfileController(
     preferences: preferences,

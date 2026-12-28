@@ -17,7 +17,8 @@ class VpnPlatformException implements Exception {
 ///
 /// Android implements it in `OmniVpnService` (sing-box libbox engine ported
 /// from NahemVPN) + `VpnBridge` on channel `com.thodstein.omnicinema/vpn`.
-/// Desktop/web return unsupported until a platform engine is added.
+/// Windows/Linux use the desktop sidecar implementation in
+/// `desktop/vpn_desktop_core.dart`; web honestly reports `unsupported`.
 abstract class VpnPlatform {
   Future<VpnCapabilities> capabilities();
   Future<VpnState> status();

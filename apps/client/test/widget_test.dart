@@ -174,6 +174,7 @@ _controllers() async {
       );
     }),
     currentVersion: AppVersion.parse('0.1.0', build: 1),
+    requireSignature: false,
     manifestUrls: const ['https://mirror.example/omnicinema_update.json'],
     mirrorTemplates: const [],
     installer: installer,

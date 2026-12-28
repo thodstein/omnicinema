@@ -1,4 +1,42 @@
 import '../../core/app_version.dart';
+import 'update_canonical.dart';
+
+/// Update channel: `beta` receives rolling auto-latest builds, `stable`
+/// receives tagged releases only.
+enum UpdateChannel {
+  beta('beta', 'Бета (auto-latest)'),
+  stable('stable', 'Стабильные релизы');
+
+  const UpdateChannel(this.apiValue, this.label);
+
+  final String apiValue;
+  final String label;
+
+  static UpdateChannel fromApi(String? value) {
+    return value == 'stable' ? UpdateChannel.stable : UpdateChannel.beta;
+  }
+}
+
+/// Ed25519 signature attached to omnicinema_update.json.
+class UpdateSignature {
+  const UpdateSignature({
+    required this.algorithm,
+    required this.keyId,
+    required this.value,
+  });
+
+  final String algorithm;
+  final String keyId;
+  final String value;
+
+  factory UpdateSignature.fromJson(Map<String, dynamic> json) {
+    return UpdateSignature(
+      algorithm: (json['algorithm'] ?? '').toString(),
+      keyId: (json['key_id'] ?? '').toString(),
+      value: (json['value'] ?? '').toString(),
+    );
+  }
+}
 
 /// One downloadable artifact described by [UpdateManifest].
 class UpdateAsset {
@@ -67,6 +105,9 @@ class UpdateManifest {
     required this.releasedAt,
     required this.notes,
     required this.assets,
+    this.channel = '',
+    this.signature,
+    this.signingPayload = '',
   });
 
   final int format;
@@ -76,6 +117,14 @@ class UpdateManifest {
   final String releasedAt;
   final String notes;
   final Map<String, UpdateAsset> assets;
+
+  /// `beta` / `stable`; empty for legacy manifests published before channels.
+  final String channel;
+  final UpdateSignature? signature;
+
+  /// Canonical JSON of the manifest without `signature` — the exact bytes
+  /// covered by the Ed25519 signature.
+  final String signingPayload;
 
   factory UpdateManifest.fromJson(Map<String, dynamic> json) {
     final rawAssets = json['assets'];
@@ -89,6 +138,8 @@ class UpdateManifest {
         }
       }
     }
+    final rawSignature = json['signature'];
+    final payloadMap = Map<String, dynamic>.from(json)..remove('signature');
     return UpdateManifest(
       format: (json['format'] as num?)?.toInt() ?? 1,
       version: (json['version'] ?? '').toString(),
@@ -97,6 +148,11 @@ class UpdateManifest {
       releasedAt: (json['released_at'] ?? '').toString(),
       notes: (json['notes'] ?? '').toString(),
       assets: assets,
+      channel: (json['channel'] ?? '').toString().toLowerCase(),
+      signature: rawSignature is Map<String, dynamic>
+          ? UpdateSignature.fromJson(rawSignature)
+          : null,
+      signingPayload: canonicalJson(payloadMap),
     );
   }
 

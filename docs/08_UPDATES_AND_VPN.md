@@ -16,6 +16,14 @@
   `UPDATE_MIRROR_TEMPLATES` и `--dart-define=OMNI_UPDATE_MIRROR_TEMPLATES`).
 - **Целостность.** Для каждого файла в манифесте указаны `size` и `sha256`; приложение проверяет оба параметра и при
   ошибке пробует следующее зеркало.
+- **Подпись и каналы.** Манифест подписывается Ed25519-ключом в CI (`signature: {algorithm, key_id, value}` над
+  каноническим JSON без поля `signature`), клиент проверяет подпись по встроенному публичному ключу
+  (`app_config.dart` / `OMNI_UPDATE_PUBLIC_KEYS`) и отклоняет неподписанные/подделанные манифесты
+  (`OMNI_UPDATE_REQUIRE_SIGNATURE`). Приватный ключ — только в GitHub Secrets `UPDATE_SIGNING_PRIVATE_KEY` и в
+  локальном бэкапе `C:\Users\thods\.config\omnicinema\update_signing_key.pem` (вне репозитория; потеря ключа
+  потребует ротации публичного ключа в сборке). Поле `channel` (`beta` для auto-latest/main, `stable` для тегов
+  `v*`) позволяет выбирать канал в настройках: «Бета (auto-latest)» по умолчанию принимает beta+stable, «Стабильные
+  релизы» — только stable.
 - **Все версии приложения.** Android Mobile (universal APK), Android TV (Leanback APK), Windows x64 (zip), Web/PWA
   (кнопка открывает ссылку на скачивание в новой вкладке и предлагает обновить файлы PWA).
 
@@ -33,9 +41,15 @@
   "format": 1,
   "version": "0.1.0",
   "build": 2,
+  "channel": "beta",
   "release_tag": "auto-latest",
   "released_at": "2026-12-26T12:00:00Z",
   "notes": "OmniCinema 0.1.0 (сборка 2)…",
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "omnicinema-1",
+    "value": "base64(Ed25519(canonicalJson(manifest без signature)))"
+  },
   "assets": {
     "android": {
       "file_name": "OmniCinema-android-universal.apk",
@@ -61,9 +75,11 @@ APK для ручной установки), `android_tv` (TV-вариант, `O
 
 - `AppConfig.manifestUrls` — порядок источников манифеста: jsDelivr → raw.githubusercontent → Releases (`auto-latest` →
   `latest`). Переопределяется `--dart-define=OMNI_UPDATE_MANIFEST_URLS=a,b`.
-- `UpdateService.checkForUpdates()` — опрашивает все источники манифеста **параллельно** (таймаут 8 с на источник) и
-  выбирает самый свежий валидный манифест. Это защищает от устаревшего кэша CDN (jsDelivr может ещё отдавать
-  предыдущую сборку) и от блокировки отдельных зеркал: если ответил хотя бы один источник — проверка успешна.
+- `UpdateService.checkForUpdates(channel:)` — опрашивает все источники манифеста **параллельно** (таймаут 8 с на
+  источник), проверяет Ed25519-подпись (`update_signature.dart`, канонический JSON `update_canonical.dart` совпадает
+  с `canonicalJson` в `scripts/generate_update_manifest.mjs`), фильтрует по выбранному каналу и выбирает самый свежий
+  валидный манифест. Это защищает от устаревшего кэша CDN (jsDelivr может ещё отдавать предыдущую сборку), от
+  блокировки отдельных зеркал и от подмены манифеста (неподписанный/с изменёнными полями отклоняется).
   `updateAvailable` считается по версиям: сначала semver (`version`), при равной версии — числовой `build` (если
   известны оба). Semver приоритетнее, потому что split APK получают ABI-смещение `versionCode` (например, 1003 для
   build 3), а universal APK апдейтера — чистый build.
@@ -77,7 +93,9 @@ APK для ручной установки), `android_tv` (TV-вариант, `O
     portable-архив и заменяет файлы.
   - **Web/PWA:** открывается ссылка на скачивание в новой вкладке.
 - `UpdateController` — состояния: `idle → checking → available | upToDate | error`; `available → downloading → done |
-error`; прогресс в процентах; русские сообщения об ошибках (включая перечень недоступных источников).
+error`; прогресс в процентах; русские сообщения об ошибках (включая перечень недоступных источников); выбранный канал
+  обновлений (`UpdateChannel.beta` по умолчанию / `UpdateChannel.stable`) сохраняется в `SharedPreferences`
+  (`updates.channel`) и переключается чипами в карточке «Обновления».
 - Подпись Android-сборок: CI подписывает release APK ключом из секретов репозитория
   (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Без стабильного
   ключа Android не установит обновление поверх старой версии — секреты обязательны для обновляемых сборок.
@@ -114,23 +132,39 @@ error`; прогресс в процентах; русские сообщени�
 обновляется вместе с приложением** той же кнопкой «Проверить обновления» (Настройки → Обновления): новый APK = новая
 версия движка; в карточке VPN отображаются имя и версия движка.
 
-| Слой           | Артефакт                                                        | Что делает                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| -------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Движок (AAR)   | `apps/client/android/app/libs/libbox.aar`                       | Нативный sing-box libbox: AmneziaWG, WireGuard, VLESS/Reality, MASQUE, XHTTP, Clash API, TUN; `libgojni.so` только arm64-v8a (как в NahemVPN); `implementation(files("libs/libbox.aar"))`, `minSdk = 29` (Android 10+)                                                                                                                                                                                                                                                                  |
-| Android-сервис | `android/.../vpn/OmniVpnService.kt`                             | Реальный `VpnService` + `libbox.PlatformInterface`: `Libbox.setup(SetupOptions)`, `Libbox.newCommandServer(...)`, `startOrReloadService(configJson, OverrideOptions)`, `openTun(TunOptions)` (адреса/маршруты/DNS/MTU через `VpnService.Builder`, `addDisallowedApplication(packageName)`), `autoDetectInterfaceControl` → `protect(fd)`, мониторинг default-интерфейса, foreground-уведомление с кнопкой «Отключить», состояния `disconnected/connecting/connected/error`, `lastError` |
-| Мост           | `vpn/VpnBridge.kt`, `vpn/MainActivity.kt`                       | Канал `com.thodstein.omnicinema/vpn`: `capabilities` (`supported=true`, `engineReady=true`, `engine`, `engineVersion`), `status`, `lastError`, `prepare` (`VpnService.prepare` + consent через `onActivityResult`), `connect` (sing-box JSON → foreground `OmniVpnService`), `disconnect`                                                                                                                                                                                               |
-| Flutter-модели | `lib/features/vpn/vpn_models.dart`                              | `VpnState`, `VpnCapabilities` (включая `engine`/`engineVersion`), `VpnConfig`, `SingBoxConfigParser` — валидация sing-box JSON (`outbounds` непустой массив, `inbounds` — массив при наличии), русские ошибки; в `summary` попадают только теги outbounds, без ключей/UUID                                                                                                                                                                                                              |
-| Контроллер     | `lib/features/vpn/vpn_controller.dart`                          | Хранение профиля (`SharedPreferences`, ключ `vpn.singbox_config`), статус, consent, подключение с опросом состояния сервиса (до 10×300 мс), `refreshStatus` («Обновить статус»), отключение, честные ошибки движка (`lastError`)                                                                                                                                                                                                                                                        |
-| UI             | `lib/features/settings/settings_screen.dart` («Встроенный VPN») | Движок и версия, статус, импорт/замена/удаление sing-box JSON, «Подключить» / «Подключиться» / «Обновить статус» / «Отключить», сообщения об ошибках; на платформах без движка — честный `unsupported`                                                                                                                                                                                                                                                                                  |
-| Тесты          | `test/vpn_test.dart`, `test/widget_test.dart`                   | Парсер sing-box JSON (валидные/невалидные профили, отсутствие утечки UUID в summary), контроллер (unsupported, notConfigured, engine not ready, consent dialog, connect/disconnect, ошибки платформы/движка, connecting → refreshStatus), widget-тест импорта и подключения                                                                                                                                                                                                             |
+| Слой           | Артефакт                                                                    | Что делает                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Движок (AAR)   | `apps/client/android/app/libs/libbox.aar`                                   | Нативный sing-box libbox: AmneziaWG, WireGuard, VLESS/Reality, MASQUE, XHTTP, Clash API, TUN; `libgojni.so` только arm64-v8a (как в NahemVPN); `implementation(files("libs/libbox.aar"))`, `minSdk = 29` (Android 10+)                                                                                                                                                                                                                                                                  |
+| Android-сервис | `android/.../vpn/OmniVpnService.kt`                                         | Реальный `VpnService` + `libbox.PlatformInterface`: `Libbox.setup(SetupOptions)`, `Libbox.newCommandServer(...)`, `startOrReloadService(configJson, OverrideOptions)`, `openTun(TunOptions)` (адреса/маршруты/DNS/MTU через `VpnService.Builder`, `addDisallowedApplication(packageName)`), `autoDetectInterfaceControl` → `protect(fd)`, мониторинг default-интерфейса, foreground-уведомление с кнопкой «Отключить», состояния `disconnected/connecting/connected/error`, `lastError` |
+| Мост           | `vpn/VpnBridge.kt`, `vpn/MainActivity.kt`                                   | Канал `com.thodstein.omnicinema/vpn`: `capabilities` (`supported=true`, `engineReady=true`, `engine`, `engineVersion`), `status`, `lastError`, `prepare` (`VpnService.prepare` + consent через `onActivityResult`), `connect` (sing-box JSON → foreground `OmniVpnService`), `disconnect`                                                                                                                                                                                               |
+| Flutter-модели | `lib/features/vpn/vpn_models.dart`                                          | `VpnState`, `VpnCapabilities` (включая `engine`/`engineVersion`), `VpnConfig`, `SingBoxConfigParser` — валидация sing-box JSON (`outbounds` непустой массив, `inbounds` — массив при наличии), русские ошибки; в `summary` попадают только теги outbounds, без ключей/UUID                                                                                                                                                                                                              |
+| Контроллер     | `lib/features/vpn/vpn_controller.dart`                                      | Хранение профиля (`flutter_secure_storage`, ключ `vpn.singbox_config`), статус, consent, подключение с опросом состояния сервиса (до 10×300 мс), `refreshStatus` («Обновить статус»), отключение, честные ошибки движка (`lastError`), статические предупреждения об утечках DNS (`vpn_analysis.dart`), проверка связности Hub (`vpn_hub_probe.dart`) с подсказкой про локальную сеть                                                                                                   |
+| Desktop        | `lib/features/vpn/vpn_desktop_{core,io}.dart`                               | Windows/Linux: sidecar `sing-box run -c <temp config>` + loopback `mixed` inbound (`127.0.0.1:<free port>`), системный прокси (Windows WinINET registry + refresh, Linux GNOME gsettings), сохранение состояния для восстановления после аварии, удаление temp-config, `OMNI_SINGBOX_BIN`/PATH; при отсутствии `sing-box`/`gsettings` — честный `unsupported`; Web — `unsupported`                                                                                                      |
+| UI             | `lib/features/settings/settings_screen.dart` («Встроенный VPN»)             | Движок и версия, статус, предупреждения DNS/режима, импорт/замена/удаление sing-box JSON, «Подключить» / «Обновить статус» / «Отключить» / «Проверить связность с Hub», сообщения об ошибках; на платформах без движка — честный `unsupported`                                                                                                                                                                                                                                          |
+| Тесты          | `test/vpn_test.dart`, `test/vpn_desktop_test.dart`, `test/widget_test.dart` | Парсер sing-box JSON, контроллер (unsupported, notConfigured, engine not ready, consent, connect/disconnect, ошибки), desktop sidecar (конфиг, прокси, recovery, сбои), DNS-анализ, Hub-проба, widget-тест импорта и подключения                                                                                                                                                                                                                                                        |
 
 ### 2.3 Границы готовности и что осталось по VPN
 
 - **Android arm64-v8a:** движок подключён и собирается в APK (проверено `flutter build apk --debug`: `lib/arm64-v8a/
 libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиотеки libbox нет — VPN на этих ABI недоступен (как и в
   NahemVPN); Android Mobile/TV устройства актуальны с arm64.
-- **Платформы:** Windows/Linux/Web пока возвращают `unsupported` (движок libbox в этих сборках не поставляется;
-  возможно подключение `sing-box.exe`/WireGuard-сервиса на этапе M7).
+- **Windows/Linux (M7.3 — сделано):** sidecar-режим: клиент находит `sing-box` (`OMNI_SINGBOX_BIN` или PATH),
+  готовит копию профиля без `tun`-inbound с loopback `mixed`-портом (`SingBoxDesktopConfig`), запускает
+  `sing-box run` и включает системный прокси (Windows: WinINET registry + `InternetSetOption`; Linux: GNOME
+  `gsettings`). Временный конфиг и состояние (pid + снимок прокси) удаляются при отключении; после аварийного
+  завершения следующий запуск восстанавливает прокси и убивает зависший sidecar. Ограничения честные: системный
+  прокси не перехватывает приложения, игнорирующие прокси (игры/консоль) — предупреждение показывается в UI; без
+  установленного `sing-box` (или `gsettings` на Linux) — `unsupported` с инструкцией. Web — `unsupported`.
+- **VPN до домашнего Hub (M7.4 — сделано):** кнопка «Проверить связность с Hub» в карточке VPN проверяет
+  `GET /api/v1/health` по текущему адресу Hub; при локальном/приватном адресе и подключённом VPN показывается
+  предупреждение о необходимости LAN/split-tunnel. Статический анализ профиля предупреждает о DNS без шифрования
+  (нужны `tls://`/`https://`/fakeip/local) и об ограничении системного прокси.
+- **Канал обновлений и подпись (M7.5 — сделано, кроме проверки на устройстве):** `channel` в манифесте
+  (`beta`/`stable`), переключатель канала в настройках, Ed25519-подпись манифеста в CI с проверкой в клиенте. Ключ:
+  приватный — GitHub Secret `UPDATE_SIGNING_PRIVATE_KEY` + бэкап
+  `C:\Users\thods\.config\omnicinema\update_signing_key.pem`; публичный (`key_id: omnicinema-1`) зашит в
+  `app_config.dart`. Установка APK поверх предыдущей сборки на эмуляторе/устройстве не выполнена локально (нет
+  подключённого устройства; AVD `lansync36` не запускался) — см. `docs/10_BACKLOG.md`.
 - **Безопасность (M7.2 — сделано):** профиль sing-box содержит ключи/UUID и хранится в защищённом хранилище ОС
   (`flutter_secure_storage`: Android Keystore / Windows DPAPI, ключ `vpn.singbox_config`, `SecureVpnConfigStore`);
   конфигурация не логируется; в `summary` попадают только теги outbounds; при необходимости — kill-switch/только-туннель
@@ -159,5 +193,6 @@ libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиоте�
 
 - `docs/02_ARCHITECTURE.md` §8 (безопасность), §1.1 (сервисы).
 - `docs/03_SOURCES_AND_PARSERS.md` §4 (split-tunnel для парсеров).
-- `docs/05_ROADMAP_TASKS.md` M0, M6 (артефакты релиза), M7 (VPN-движок — следующий этап после M6).
+- `docs/05_ROADMAP_TASKS.md` M0, M6 (артефакты релиза), M7 (VPN-движок, desktop sidecar, каналы и подпись).
+- `docs/10_BACKLOG.md` — оставшиеся пункты (биометрия в самом конце, проверка на устройстве, источники, P8b).
 - `AGENTS.md` §7 (инструменты агента), §6 (протокол работы).

@@ -1,7 +1,42 @@
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'update_manifest.dart';
 import 'update_service.dart';
+
+/// Persists the selected update channel (beta/stable).
+abstract class UpdateChannelStore {
+  Future<UpdateChannel> read();
+  Future<void> write(UpdateChannel channel);
+}
+
+class SharedPreferencesUpdateChannelStore implements UpdateChannelStore {
+  SharedPreferencesUpdateChannelStore({required this.preferences});
+
+  static const String key = 'updates.channel';
+  final SharedPreferences preferences;
+
+  @override
+  Future<UpdateChannel> read() async =>
+      UpdateChannel.fromApi(preferences.getString(key));
+
+  @override
+  Future<void> write(UpdateChannel channel) async {
+    await preferences.setString(key, channel.apiValue);
+  }
+}
+
+class MemoryUpdateChannelStore implements UpdateChannelStore {
+  UpdateChannel value = UpdateChannel.beta;
+
+  @override
+  Future<UpdateChannel> read() async => value;
+
+  @override
+  Future<void> write(UpdateChannel channel) async {
+    value = channel;
+  }
+}
 
 /// Phases of the explicit-button update flow.
 enum UpdatePhase {
@@ -16,10 +51,12 @@ enum UpdatePhase {
 
 /// UI state holder for the "Проверить обновления" button.
 class UpdateController extends ChangeNotifier {
-  UpdateController({required this.service});
+  UpdateController({required this.service, this.channelStore});
 
   final UpdateService service;
+  final UpdateChannelStore? channelStore;
 
+  UpdateChannel channel = UpdateChannel.beta;
   UpdatePhase phase = UpdatePhase.idle;
   UpdateManifest? manifest;
   String? manifestSource;
@@ -30,6 +67,30 @@ class UpdateController extends ChangeNotifier {
   bool get busy =>
       phase == UpdatePhase.checking || phase == UpdatePhase.downloading;
 
+  Future<void> init() async {
+    final store = channelStore;
+    if (store != null) {
+      try {
+        channel = await store.read();
+      } catch (_) {
+        channel = UpdateChannel.beta;
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> setChannel(UpdateChannel value) async {
+    if (value == channel || busy) return;
+    channel = value;
+    final store = channelStore;
+    if (store != null) {
+      try {
+        await store.write(value);
+      } catch (_) {}
+    }
+    reset();
+  }
+
   Future<void> checkForUpdates() async {
     if (busy) return;
     phase = UpdatePhase.checking;
@@ -38,7 +99,7 @@ class UpdateController extends ChangeNotifier {
     progress = null;
     notifyListeners();
     try {
-      final result = await service.checkForUpdates();
+      final result = await service.checkForUpdates(channel: channel);
       if (!result.ok) {
         phase = UpdatePhase.error;
         message = result.error ?? 'Не удалось проверить обновления.';

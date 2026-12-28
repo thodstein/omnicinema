@@ -5,7 +5,7 @@
 //     --tag auto-latest --repo thodstein/omnicinema [--notes "..."] [--released-at ISO]
 // Mirrors are derived from --mirrors (comma separated templates with {url}) or the
 // UPDATE_MIRROR_TEMPLATES env variable, falling back to the built-in public proxy list.
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, sign } from "node:crypto";
 import {
   existsSync,
   readdirSync,
@@ -56,6 +56,26 @@ const repo = (
   "thodstein/omnicinema"
 ).trim();
 const notes = (args.notes ?? `OmniCinema ${version} (сборка ${build})`).trim();
+const channel = (args.channel ?? (tag.startsWith("v") ? "stable" : "beta"))
+  .trim()
+  .toLowerCase();
+if (!["beta", "stable"].includes(channel)) {
+  console.error(
+    `generate_update_manifest: --channel должен быть beta или stable (получено ${channel})`,
+  );
+  process.exit(2);
+}
+const keyId = (
+  args["key-id"] ??
+  process.env.UPDATE_SIGNING_KEY_ID ??
+  "omnicinema-1"
+).trim();
+const signingKeyRaw = (
+  process.env.UPDATE_SIGNING_PRIVATE_KEY ??
+  args["signing-key"] ??
+  ""
+).trim();
+const allowUnsigned = args["allow-unsigned"] === "true";
 const releasedAt = (
   args["released-at"] ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
 ).trim();
@@ -109,15 +129,69 @@ if (Object.keys(assets).length === 0) {
   process.exit(1);
 }
 
+// Deterministic JSON with sorted object keys (no whitespace). Must stay
+// byte-identical to canonicalJson() in apps/client/lib/features/updates/.
+function canonicalJson(value) {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") {
+    if (Number.isInteger(value)) return String(value);
+    return String(value);
+  }
+  if (typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value))
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  if (typeof value === "object") {
+    const keys = Object.keys(value).sort();
+    return `{${keys
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(String(value));
+}
+
 const manifest = {
   format: 1,
   version,
   build,
+  channel,
   release_tag: tag,
   released_at: releasedAt,
   notes,
   assets,
 };
+
+if (signingKeyRaw) {
+  let pem = signingKeyRaw.replaceAll("\\n", "\n");
+  if (!pem.startsWith("-----BEGIN")) {
+    pem = Buffer.from(pem, "base64").toString("utf8");
+  }
+  let privateKey;
+  try {
+    privateKey = createPrivateKey(pem);
+  } catch (error) {
+    console.error(
+      `generate_update_manifest: не удалось прочитать приватный ключ подписи: ${error.message}`,
+    );
+    process.exit(3);
+  }
+  const payload = canonicalJson(manifest);
+  const signatureValue = sign(
+    null,
+    Buffer.from(payload, "utf8"),
+    privateKey,
+  ).toString("base64");
+  manifest.signature = {
+    algorithm: "ed25519",
+    key_id: keyId,
+    value: signatureValue,
+  };
+} else if (!allowUnsigned) {
+  console.error(
+    "generate_update_manifest: нужен приватный ключ Ed25519 в UPDATE_SIGNING_PRIVATE_KEY (или --signing-key/--allow-unsigned)",
+  );
+  process.exit(3);
+}
 
 const manifestPath = join(dist, "omnicinema_update.json");
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
@@ -138,5 +212,6 @@ writeFileSync(
 console.log(`manifest: ${manifestPath}`);
 console.log(`assets: ${Object.keys(assets).join(", ")}`);
 console.log(
-  `version ${version}, build ${build}, tag ${tag}, mirrors per asset: ${templates.length}`,
+  `version ${version}, build ${build}, tag ${tag}, channel ${channel}, ` +
+    `signed ${manifest.signature ? "yes" : "no"}, mirrors per asset: ${templates.length}`,
 );

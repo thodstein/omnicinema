@@ -9,6 +9,7 @@ import '../../core/app_config.dart';
 import '../../core/app_version.dart';
 import 'update_installer.dart';
 import 'update_manifest.dart';
+import 'update_signature.dart';
 
 /// User-facing update failure with a Russian explanation.
 class UpdateException implements Exception {
@@ -48,6 +49,9 @@ class UpdateService {
     List<String>? mirrorTemplates,
     UpdateInstaller? installer,
     String? platformKey,
+    Map<String, String>? verificationKeys,
+    bool? requireSignature,
+    UpdateSignatureVerifier? signatureVerifier,
     this.timeout = const Duration(seconds: 15),
   }) : _manifestUrls = manifestUrls ?? AppConfig.manifestUrls,
        _mirrorTemplates = mirrorTemplates ?? AppConfig.mirrorTemplates,
@@ -56,6 +60,13 @@ class UpdateService {
            installer ??
            createDefaultInstaller(
              platformKey: platformKey ?? AppConfig.platformAssetKey,
+           ),
+       _requireSignature =
+           requireSignature ?? AppConfig.updateSignatureRequired,
+       _verifier =
+           signatureVerifier ??
+           UpdateSignatureVerifier(
+             publicKeys: verificationKeys ?? AppConfig.updateSigningPublicKeys,
            );
 
   final http.Client client;
@@ -65,15 +76,26 @@ class UpdateService {
   final List<String> _mirrorTemplates;
   final String _platformKey;
   final UpdateInstaller _installer;
+  final bool _requireSignature;
+  final UpdateSignatureVerifier _verifier;
 
   String get platformKey => _platformKey;
 
-  /// Fetches the update manifest from all sources in parallel and picks the
-  /// newest valid manifest. Querying every source protects against a stale CDN
-  /// cache (jsDelivr may keep serving the previous build for a while) and
-  /// against blocked individual mirrors: as long as any source answers, the
-  /// check succeeds.
-  Future<UpdateCheckResult> checkForUpdates() async {
+  static bool _channelAllowed(UpdateManifest manifest, UpdateChannel channel) {
+    final value = manifest.channel.trim().toLowerCase();
+    // Legacy manifest published before channels.
+    if (value.isEmpty) return true;
+    if (channel == UpdateChannel.stable) return value == 'stable';
+    return value == 'beta' || value == 'stable';
+  }
+
+  /// Fetches the update manifest from all sources in parallel, verifies the
+  /// Ed25519 signature, filters by [channel] and picks the newest valid
+  /// manifest. Querying every source protects against a stale CDN cache and
+  /// against blocked individual mirrors.
+  Future<UpdateCheckResult> checkForUpdates({
+    UpdateChannel channel = UpdateChannel.beta,
+  }) async {
     if (_manifestUrls.isEmpty) {
       return const UpdateCheckResult(
         error: 'Не настроены источники манифеста обновлений.',
@@ -83,11 +105,16 @@ class UpdateService {
       _manifestUrls.map((source) => _fetchManifest(source)),
     );
     final errors = <String>[];
+    var channelFiltered = 0;
     ({UpdateManifest manifest, String source})? best;
     for (final result in results) {
       final manifest = result.manifest;
       if (manifest == null) {
         errors.add(result.error ?? 'неизвестная ошибка');
+        continue;
+      }
+      if (!_channelAllowed(manifest, channel)) {
+        channelFiltered++;
         continue;
       }
       if (best == null ||
@@ -96,6 +123,14 @@ class UpdateService {
       }
     }
     if (best == null) {
+      if (channelFiltered > 0 && errors.isEmpty) {
+        return UpdateCheckResult(
+          sourceUrl: '',
+          error:
+              'В канале «${channel.label}» пока нет доступных сборок. '
+              'Попробуйте позже или переключите канал обновлений.',
+        );
+      }
       return UpdateCheckResult(
         sourceUrl: '',
         error:
@@ -147,6 +182,17 @@ class UpdateService {
           manifest: null,
           source: source,
           error: '$source: в манифесте нет версии',
+        );
+      }
+      final signatureError = await _verifier.verify(
+        manifest: manifest,
+        requireSignature: _requireSignature,
+      );
+      if (signatureError != null) {
+        return (
+          manifest: null,
+          source: source,
+          error: '$source: $signatureError',
         );
       }
       return (manifest: manifest, source: source, error: null);

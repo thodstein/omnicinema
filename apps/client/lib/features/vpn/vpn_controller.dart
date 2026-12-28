@@ -3,6 +3,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'vpn_analysis.dart';
+import 'vpn_hub_probe.dart';
 import 'vpn_models.dart';
 import 'vpn_platform.dart';
 
@@ -38,7 +40,7 @@ class SecureVpnConfigStore implements VpnConfigStore {
 /// together with the application through the explicit "Проверить обновления"
 /// button. Profiles are sing-box JSON configurations.
 class VpnController extends ChangeNotifier {
-  VpnController({required this.platform, VpnConfigStore? store})
+  VpnController({required this.platform, VpnConfigStore? store, this.hubProbe})
     : store = store ?? SecureVpnConfigStore();
 
   static const String configKey = 'vpn.singbox_config';
@@ -46,12 +48,24 @@ class VpnController extends ChangeNotifier {
   final VpnPlatform platform;
   final VpnConfigStore store;
 
+  /// Optional Hub connectivity probe (M7.4), wired in `main.dart`.
+  final HubConnectivityProbe? hubProbe;
+
   VpnCapabilities capabilities = const VpnCapabilities.unsupported();
   VpnState state = VpnState.notConfigured;
   VpnConfig? config;
   String? message;
   bool initialized = false;
   bool busy = false;
+
+  /// Static privacy warnings for the active profile + platform mode.
+  List<String> warnings = const [];
+
+  bool hubCheckBusy = false;
+  bool? hubCheckOk;
+  String? hubCheckMessage;
+
+  bool get canCheckHub => hubProbe != null;
 
   Future<void> init() async {
     capabilities = await platform.capabilities();
@@ -65,7 +79,55 @@ class VpnController extends ChangeNotifier {
       }
     }
     await _syncFromPlatform();
+    _refreshWarnings();
     initialized = true;
+    notifyListeners();
+  }
+
+  void _refreshWarnings() {
+    final current = config;
+    if (current == null) {
+      warnings = const [];
+      return;
+    }
+    warnings = analyzeSingBoxConfig(
+      current.rawJson,
+      platform: capabilities.platform,
+    );
+  }
+
+  /// Checks that the configured Hub is reachable from the current network
+  /// (after connecting VPN this validates the "VPN → домашний Hub" scenario).
+  Future<void> checkHubConnectivity() async {
+    final probe = hubProbe;
+    if (probe == null || hubCheckBusy) return;
+    hubCheckBusy = true;
+    hubCheckMessage = null;
+    hubCheckOk = null;
+    notifyListeners();
+    try {
+      final result = await probe();
+      hubCheckOk = result.ok;
+      var text = result.message;
+      if (result.isLocalNetwork && state == VpnState.connected) {
+        text =
+            '$text\nHub в локальной сети: убедитесь, что VPN-профиль разрешает '
+            'LAN-трафик (split-tunnel/route_exclude), иначе Hub может быть '
+            'недоступен через туннель.';
+      }
+      hubCheckMessage = text;
+    } catch (error) {
+      hubCheckOk = false;
+      hubCheckMessage = 'Не удалось проверить связность с Hub: $error';
+    } finally {
+      hubCheckBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void clearHubCheck() {
+    hubCheckOk = null;
+    hubCheckMessage = null;
     notifyListeners();
   }
 
@@ -77,6 +139,9 @@ class VpnController extends ChangeNotifier {
       await store.write(parsed.rawJson);
       config = parsed;
       message = null;
+      _refreshWarnings();
+      hubCheckOk = null;
+      hubCheckMessage = null;
       state = capabilities.supported
           ? VpnState.disconnected
           : VpnState.unsupported;
@@ -93,6 +158,9 @@ class VpnController extends ChangeNotifier {
     await store.delete();
     config = null;
     message = null;
+    warnings = const [];
+    hubCheckOk = null;
+    hubCheckMessage = null;
     state = capabilities.supported
         ? VpnState.notConfigured
         : VpnState.unsupported;

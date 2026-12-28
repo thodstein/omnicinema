@@ -253,6 +253,7 @@ jobs:
       APP_VERSION: ${{ needs.meta.outputs.version }}
       APP_BUILD: ${{ needs.meta.outputs.build }}
       UPDATE_MIRROR_TEMPLATES: ${{ vars.UPDATE_MIRROR_TEMPLATES }}
+      UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -276,15 +277,22 @@ jobs:
           cp -r staging/web/. dist/
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
+            CHANNEL="stable"
           else
             RELEASE_TAG="auto-latest"
+            CHANNEL="beta"
           fi
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          if [[ -z "${UPDATE_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "::error::Секрет UPDATE_SIGNING_PRIVATE_KEY не задан — подписанный манифест обновлений невозможен"
+            exit 1
+          fi
           node scripts/generate_update_manifest.mjs \
             --dist dist \
             --version "$APP_VERSION" \
             --build "$APP_BUILD" \
             --tag "$RELEASE_TAG" \
+            --channel "$CHANNEL" \
             --repo "$GITHUB_REPOSITORY" \
             --notes "OmniCinema $APP_VERSION (сборка $APP_BUILD). Изменения: https://github.com/$GITHUB_REPOSITORY/commits/$GITHUB_SHA"
           ls -lh dist

@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -7,6 +7,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:omnicinema/core/app_version.dart';
 import 'package:omnicinema/features/updates/update_installer.dart';
+import 'package:cryptography/cryptography.dart';
+import 'package:omnicinema/features/updates/update_canonical.dart';
+import 'package:omnicinema/features/updates/update_controller.dart';
 import 'package:omnicinema/features/updates/update_manifest.dart';
 import 'package:omnicinema/features/updates/update_service.dart';
 
@@ -106,6 +109,7 @@ void main() {
     final service = UpdateService(
       client: client,
       currentVersion: current,
+      requireSignature: false,
       manifestUrls: const [
         'https://cdn.jsdelivr.net/gh/thodstein/omnicinema@updates/omnicinema_update.json',
         'https://raw.githubusercontent.com/thodstein/omnicinema/updates/omnicinema_update.json',
@@ -133,6 +137,7 @@ void main() {
         ),
       ),
       currentVersion: current,
+      requireSignature: false,
       manifestUrls: const ['https://a.example/update.json'],
       installer: FakeInstaller(),
       platformKey: 'android',
@@ -144,6 +149,7 @@ void main() {
     final failing = UpdateService(
       client: MockClient((request) async => http.Response('nope', 500)),
       currentVersion: current,
+      requireSignature: false,
       manifestUrls: const [
         'https://a.example/update.json',
         'https://b.example/update.json',
@@ -172,6 +178,7 @@ void main() {
       final service = UpdateService(
         client: client,
         currentVersion: current,
+        requireSignature: false,
         manifestUrls: const [
           'https://cdn.jsdelivr.net/gh/thodstein/omnicinema@updates/omnicinema_update.json',
           'https://raw.githubusercontent.com/thodstein/omnicinema/updates/omnicinema_update.json',
@@ -210,6 +217,7 @@ void main() {
       final service = UpdateService(
         client: client,
         currentVersion: current,
+        requireSignature: false,
         manifestUrls: const ['https://a.example/update.json'],
         mirrorTemplates: const ['https://gh-proxy.example/{url}'],
         installer: installer,
@@ -256,6 +264,7 @@ void main() {
       final service = UpdateService(
         client: client,
         currentVersion: current,
+        requireSignature: false,
         mirrorTemplates: const ['https://gh-proxy.example/{url}'],
         installer: installer,
         platformKey: 'android',
@@ -282,6 +291,7 @@ void main() {
     final service = UpdateService(
       client: MockClient((request) async => http.Response('{}', 200)),
       currentVersion: current,
+      requireSignature: false,
       installer: FakeInstaller(),
       platformKey: 'linux',
     );
@@ -317,5 +327,275 @@ void main() {
       'https://m1.example/a.apk',
       'https://m2.example/https://github.com/x/y/releases/download/auto-latest/a.apk',
     ]);
+  });
+
+  group('manifest signature and channels', () {
+    final testSeed = base64Decode(
+      '803EjVC+MMzSITciSjtGsfgjHCxLJ9u8E6XMhRNXW9M=',
+    );
+    final testPublic = base64Decode(
+      'VNVDt1tl07GigRTrrzZxxwE6xt0+11zs+b7VLEuUhZQ=',
+    );
+    const testKeyId = 'test-key';
+    final testKeyPair = SimpleKeyPairData(
+      testSeed,
+      publicKey: SimplePublicKey(testPublic, type: KeyPairType.ed25519),
+      type: KeyPairType.ed25519,
+    );
+    final keys = {testKeyId: base64Encode(testPublic)};
+
+    Future<String> signedManifestJson({
+      String version = '0.2.0',
+      int build = 2,
+      String channel = 'beta',
+      String keyId = testKeyId,
+      String? tamperNotes,
+      Map<String, dynamic>? extra,
+    }) async {
+      final payload = jsonDecode(
+        manifestJson(
+          version: version,
+          build: build,
+          apkBytes: apkBytes,
+          sha256Override: null,
+        ),
+      ) as Map<String, dynamic>;
+      payload['channel'] = channel;
+      if (extra != null) payload.addAll(extra);
+      final payloadJson = canonicalJson(payload);
+      final signature = await Ed25519().sign(
+        utf8.encode(payloadJson),
+        keyPair: testKeyPair,
+      );
+      final signed = Map<String, dynamic>.from(payload)
+        ..['signature'] = {
+          'algorithm': 'ed25519',
+          'key_id': keyId,
+          'value': base64Encode(signature.bytes),
+        };
+      if (tamperNotes != null) signed['notes'] = tamperNotes;
+      return jsonEncode(signed);
+    }
+
+    test(
+      'canonicalJson matches Node canonical vector (sorted keys, UTF-8)',
+      () {
+        final vector = {
+          'format': 1,
+          'version': '0.2.0',
+          'build': 2,
+          'channel': 'beta',
+          'release_tag': 'auto-latest',
+          'released_at': '2026-12-28T00:00:00Z',
+          'notes': 'Тест «подпись»',
+          'assets': {
+            'android': {
+              'file_name': 'a.apk',
+              'size': 3,
+              'sha256': 'abc',
+              'url': 'https://example/a.apk',
+              'mirrors': <String>[],
+            },
+          },
+        };
+        expect(
+          canonicalJson(vector),
+          '{"assets":{"android":{"file_name":"a.apk","mirrors":[],"sha256":"abc","size":3,"url":"https://example/a.apk"}},"build":2,"channel":"beta","format":1,"notes":"Тест «подпись»","release_tag":"auto-latest","released_at":"2026-12-28T00:00:00Z","version":"0.2.0"}',
+        );
+      },
+    );
+
+    test('UpdateService verifies Ed25519 signatures and rejects tampered/unsigned manifests', () async {
+      final good = await signedManifestJson();
+      final client = MockClient(
+        (request) async => http.Response(
+          good,
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      );
+      final service = UpdateService(
+        client: client,
+        currentVersion: current,
+        manifestUrls: const ['https://a.example/update.json'],
+        installer: FakeInstaller(),
+        platformKey: 'android',
+        verificationKeys: keys,
+        requireSignature: true,
+      );
+      final ok = await service.checkForUpdates();
+      expect(ok.ok, isTrue);
+      expect(ok.manifest!.signature!.keyId, testKeyId);
+      expect(ok.manifest!.channel, 'beta');
+      expect(ok.manifest!.signingPayload, contains('"channel":"beta"'));
+
+      Future<UpdateCheckResult> checkWith(String body) {
+        final svc = UpdateService(
+          client: MockClient(
+            (request) async => http.Response(
+              body,
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            ),
+          ),
+          currentVersion: current,
+          manifestUrls: const ['https://a.example/update.json'],
+          installer: FakeInstaller(),
+          platformKey: 'android',
+          verificationKeys: keys,
+          requireSignature: true,
+        );
+        return svc.checkForUpdates();
+      }
+
+      final tampered = await checkWith(
+        await signedManifestJson(tamperNotes: 'Подменённые заметки'),
+      );
+      expect(tampered.ok, isFalse);
+      expect(
+        tampered.error,
+        contains('подпись манифеста обновления недействительна'),
+      );
+
+      final unknownKey = await checkWith(
+        await signedManifestJson(keyId: 'other'),
+      );
+      expect(unknownKey.ok, isFalse);
+      expect(unknownKey.error, contains('неизвестный ключ подписи'));
+
+      final unsignedResult = await checkWith(manifestJson(apkBytes: apkBytes));
+      expect(unsignedResult.ok, isFalse);
+      expect(unsignedResult.error, contains('не подписан'));
+
+      // Legacy/unsigned path is allowed only when signature is not required.
+      final legacy = UpdateService(
+        client: MockClient(
+          (request) async => http.Response(
+            manifestJson(apkBytes: apkBytes),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+        currentVersion: current,
+        manifestUrls: const ['https://a.example/update.json'],
+        installer: FakeInstaller(),
+        platformKey: 'android',
+        verificationKeys: keys,
+        requireSignature: false,
+      );
+      expect((await legacy.checkForUpdates()).ok, isTrue);
+    });
+
+    test('UpdateService filters manifests by update channel', () async {
+      final stableBody = await signedManifestJson(
+        version: '0.2.0',
+        build: 2,
+        channel: 'stable',
+      );
+      final betaBody = await signedManifestJson(
+        version: '0.3.0',
+        build: 3,
+        channel: 'beta',
+      );
+      final service = UpdateService(
+        client: MockClient((request) async {
+          if (request.url.host == 'stable.example') {
+            return http.Response(
+              stableBody,
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response(
+            betaBody,
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+        currentVersion: current,
+        manifestUrls: const [
+          'https://stable.example/update.json',
+          'https://beta.example/update.json',
+        ],
+        installer: FakeInstaller(),
+        platformKey: 'android',
+        verificationKeys: keys,
+        requireSignature: true,
+      );
+      final stable = await service.checkForUpdates(
+        channel: UpdateChannel.stable,
+      );
+      expect(stable.ok, isTrue);
+      expect(stable.manifest!.version, '0.2.0');
+      expect(stable.manifest!.channel, 'stable');
+
+      final beta = await service.checkForUpdates(channel: UpdateChannel.beta);
+      expect(beta.ok, isTrue);
+      expect(beta.manifest!.version, '0.3.0');
+
+      // Stable channel with only beta manifests reports a clear message.
+      final betaOnly = UpdateService(
+        client: MockClient(
+          (request) async => http.Response(
+            betaBody,
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+        currentVersion: current,
+        manifestUrls: const ['https://beta.example/update.json'],
+        installer: FakeInstaller(),
+        platformKey: 'android',
+        verificationKeys: keys,
+        requireSignature: true,
+      );
+      final none = await betaOnly.checkForUpdates(
+        channel: UpdateChannel.stable,
+      );
+      expect(none.ok, isFalse);
+      expect(none.error, contains('канале «Стабильные релизы»'));
+    });
+
+    test(
+      'UpdateController persists channel and checks the selected channel',
+      () async {
+        final store = MemoryUpdateChannelStore()..value = UpdateChannel.stable;
+        final stableBody = await signedManifestJson(
+          version: '0.2.0',
+          build: 2,
+          channel: 'stable',
+        );
+        final service = UpdateService(
+          client: MockClient(
+            (request) async => http.Response(
+              stableBody,
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            ),
+          ),
+          currentVersion: current,
+          manifestUrls: const ['https://a.example/update.json'],
+          installer: FakeInstaller(),
+          platformKey: 'android',
+          verificationKeys: keys,
+          requireSignature: true,
+        );
+        final controller = UpdateController(
+          service: service,
+          channelStore: store,
+        );
+        await controller.init();
+        expect(controller.channel, UpdateChannel.stable);
+        await controller.checkForUpdates();
+        expect(controller.phase, UpdatePhase.available);
+        expect(controller.manifest!.channel, 'stable');
+        await controller.setChannel(UpdateChannel.beta);
+        expect(controller.channel, UpdateChannel.beta);
+        expect(store.value, UpdateChannel.beta);
+        expect(controller.phase, UpdatePhase.idle);
+        expect(controller.manifest, isNull);
+        controller.dispose();
+      },
+    );
   });
 }

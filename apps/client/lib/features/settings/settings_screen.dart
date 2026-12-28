@@ -10,6 +10,7 @@ import '../localization/localization_screen.dart';
 import '../profiles/pin_dialogs.dart';
 import '../profiles/profile_controller.dart';
 import '../updates/update_controller.dart';
+import '../updates/update_manifest.dart';
 import '../vpn/vpn_controller.dart';
 import '../vpn/vpn_models.dart';
 
@@ -249,6 +250,42 @@ class _UpdatesCard extends StatelessWidget {
           color: theme.colorScheme.onSurfaceVariant,
         ),
       ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          for (final option in UpdateChannel.values)
+            ChoiceChip(
+              key: ValueKey('update-channel-${option.apiValue}'),
+              label: Text(option.label),
+              selected: controller.channel == option,
+              onSelected: controller.busy
+                  ? null
+                  : (_) => controller.setChannel(option),
+            ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Text(
+        controller.channel == UpdateChannel.beta
+            ? 'Канал «Бета»: роллинг-сборки auto-latest из main и стабильные '
+                  'релизы (выбирается новейшая подписанная сборка).'
+            : 'Канал «Стабильные»: только подписанные релизы с тегами v*.',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      if (manifest?.signature != null) ...[
+        const SizedBox(height: 6),
+        Text(
+          'Подпись манифеста проверена: Ed25519, ключ ${manifest!.signature!.keyId}'
+          '${manifest.channel.isNotEmpty ? ' · канал ${manifest.channel}' : ''}.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.primary,
+          ),
+        ),
+      ],
       const SizedBox(height: 16),
     ];
 
@@ -421,6 +458,14 @@ class _VpnCard extends StatelessWidget {
     final config = controller.config;
     final capabilities = controller.capabilities;
     final statusText = 'Статус: ${vpnStateLabel(controller.state)}';
+    final isDesktop =
+        capabilities.platform == 'windows' || capabilities.platform == 'linux';
+    final engineDescription = isDesktop
+        ? 'Режим sidecar: sing-box запускается отдельным процессом, трафик '
+              'системы направляется через локальный прокси 127.0.0.1. Профиль — '
+              'конфигурация sing-box (JSON).'
+        : 'Профиль — конфигурация sing-box (JSON). Движок входит в APK и '
+              'обновляется вместе с приложением кнопкой «Проверить обновления».';
 
     return _SectionCard(
       title: 'Встроенный VPN',
@@ -438,8 +483,7 @@ class _VpnCard extends StatelessWidget {
           Text(
             'Движок: ${capabilities.engine.isNotEmpty ? capabilities.engine : 'sing-box libbox (NahemVPN build)'}'
             '${capabilities.engineVersion.isNotEmpty ? ' · ${capabilities.engineVersion}' : ''}. '
-            'Профиль — конфигурация sing-box (JSON). Движок входит в APK и обновляется вместе с приложением '
-            'кнопкой «Проверить обновления».',
+            '$engineDescription',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -453,6 +497,32 @@ class _VpnCard extends StatelessWidget {
                 color: theme.colorScheme.error,
               ),
             ),
+          ],
+          if (controller.warnings.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final warning in controller.warnings)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_outlined,
+                      size: 16,
+                      color: theme.colorScheme.tertiary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        warning,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
           ],
           const SizedBox(height: 12),
           if (config != null) ...[
@@ -503,8 +573,47 @@ class _VpnCard extends StatelessWidget {
                   icon: const Icon(Icons.delete_outline),
                   label: const Text('Удалить конфигурацию'),
                 ),
+              if (controller.canCheckHub)
+                OutlinedButton.icon(
+                  key: const Key('vpn-check-hub-button'),
+                  onPressed: controller.hubCheckBusy
+                      ? null
+                      : controller.checkHubConnectivity,
+                  icon: controller.hubCheckBusy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.lan_outlined),
+                  label: const Text('Проверить связность с Hub'),
+                ),
             ],
           ),
+          if (controller.hubCheckMessage != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  controller.hubCheckOk == true
+                      ? Icons.check_circle_outline
+                      : Icons.error_outline,
+                  size: 18,
+                  color: controller.hubCheckOk == true
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    controller.hubCheckMessage!,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (controller.message != null) ...[
             const SizedBox(height: 12),
             Text(

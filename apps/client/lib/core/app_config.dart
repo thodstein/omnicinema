@@ -29,6 +29,33 @@ class AppConfig {
 
   static bool get isTvVariant => variant == 'tv';
 
+  /// Ed25519 public keys (`key_id:base64` pairs, 32-byte raw keys) used to
+  /// verify `signature` of omnicinema_update.json. Override at build time with
+  /// `--dart-define=OMNI_UPDATE_PUBLIC_KEYS=key_id:base64,...`.
+  static const String updateSigningPublicKeysRaw = String.fromEnvironment(
+    'OMNI_UPDATE_PUBLIC_KEYS',
+    defaultValue: 'omnicinema-1:gLnnFeSHlAclwmW7K8lQQsFl0DU9IxZ2hWy8xOrNLos=',
+  );
+
+  /// Unsigned/tampered manifests are rejected by default.
+  static const bool updateSignatureRequired = bool.fromEnvironment(
+    'OMNI_UPDATE_REQUIRE_SIGNATURE',
+    defaultValue: true,
+  );
+
+  static Map<String, String> get updateSigningPublicKeys {
+    final result = <String, String>{};
+    for (final entry in updateSigningPublicKeysRaw.split(',')) {
+      final trimmed = entry.trim();
+      final split = trimmed.indexOf(':');
+      if (split <= 0 || split == trimmed.length - 1) continue;
+      final id = trimmed.substring(0, split).trim();
+      final key = trimmed.substring(split + 1).trim();
+      if (id.isNotEmpty && key.isNotEmpty) result[id] = key;
+    }
+    return result;
+  }
+
   static String get repoUrl => 'https://github.com/$repoOwner/$repoName';
 
   static String get releasesUrl => '$repoUrl/releases';
