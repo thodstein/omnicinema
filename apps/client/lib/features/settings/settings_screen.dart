@@ -12,6 +12,8 @@ import '../profiles/profile_controller.dart';
 import '../updates/update_controller.dart';
 import '../updates/update_manifest.dart';
 import '../vpn/vpn_controller.dart';
+import '../vpn/vpn_generator_controller.dart';
+import '../vpn/vpn_generator_screen.dart';
 import '../vpn/vpn_models.dart';
 
 /// Settings hub: explicit-button updates, built-in VPN, account/sync and app info.
@@ -24,6 +26,7 @@ class SettingsScreen extends StatelessWidget {
     this.localizationController,
     this.profileController,
     this.kidsMode = false,
+    this.vpnGeneratorControllerFactory,
   });
 
   final UpdateController updateController;
@@ -32,6 +35,9 @@ class SettingsScreen extends StatelessWidget {
   final LocalizationController? localizationController;
   final ProfileController? profileController;
   final bool kidsMode;
+
+  /// Optional factory for tests/DI of the VPN profile generator screen.
+  final VpnGeneratorController Function()? vpnGeneratorControllerFactory;
 
   @override
   Widget build(BuildContext context) {
@@ -62,7 +68,10 @@ class SettingsScreen extends StatelessWidget {
             ],
             _UpdatesCard(controller: updateController),
             const SizedBox(height: 16),
-            _VpnCard(controller: vpnController),
+            _VpnCard(
+              controller: vpnController,
+              generatorControllerFactory: vpnGeneratorControllerFactory,
+            ),
             const SizedBox(height: 16),
             if (localizationController != null) ...[
               _LocalizationCard(controller: localizationController!),
@@ -448,9 +457,21 @@ class _UpdatesCard extends StatelessWidget {
 }
 
 class _VpnCard extends StatelessWidget {
-  const _VpnCard({required this.controller});
+  const _VpnCard({required this.controller, this.generatorControllerFactory});
 
   final VpnController controller;
+  final VpnGeneratorController Function()? generatorControllerFactory;
+
+  Future<void> _openGenerator(BuildContext context) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => VpnGeneratorScreen(
+          vpnController: controller,
+          controllerFactory: generatorControllerFactory,
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -544,6 +565,14 @@ class _VpnCard extends StatelessWidget {
                       ? 'Импортировать конфигурацию'
                       : 'Заменить конфигурацию',
                 ),
+              ),
+              OutlinedButton.icon(
+                key: const Key('vpn-generator-button'),
+                onPressed: controller.busy
+                    ? null
+                    : () => _openGenerator(context),
+                icon: const Icon(Icons.auto_fix_high_outlined),
+                label: const Text('Собрать профиль (WARP / Worker)'),
               ),
               if (config != null && controller.state == VpnState.connecting)
                 OutlinedButton.icon(

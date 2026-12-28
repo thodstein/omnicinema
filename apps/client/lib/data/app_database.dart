@@ -91,6 +91,10 @@ class LocalizationCache extends Table {
   RealColumn get speed => real().withDefault(const Constant(1))();
   TextColumn get subtitleUrl => text().withDefault(const Constant(''))();
   TextColumn get audioUrl => text().withDefault(const Constant(''))();
+  TextColumn get voiceManifestUrl => text().withDefault(const Constant(''))();
+  TextColumn get voiceManifest => text().withDefault(const Constant(''))();
+  TextColumn get voiceFormat => text().withDefault(const Constant(''))();
+  IntColumn get voiceCues => integer().withDefault(const Constant(0))();
   BoolColumn get degraded => boolean().withDefault(const Constant(false))();
   TextColumn get degradedReason => text().withDefault(const Constant(''))();
   IntColumn get createdAt => integer()();
@@ -102,6 +106,23 @@ class LocalizationCache extends Table {
   Set<Column> get primaryKey => {cacheKey};
 }
 
+/// Cached voice-over cue clips (`voice.cue.NNNNN.wav`) per localization job.
+///
+/// On Mobile/Desktop the clip bytes live in files (localPath); on Web the
+/// bytes are stored in [data] (Drift/IndexedDB) because browsers do not expose
+/// a persistent file-system cache.
+class LocalizationClips extends Table {
+  TextColumn get cacheKey => text()();
+  TextColumn get clipName => text()();
+  TextColumn get localPath => text().withDefault(const Constant(''))();
+  BlobColumn get data => blob().nullable()();
+  IntColumn get sizeBytes => integer().withDefault(const Constant(0))();
+  IntColumn get updatedAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {cacheKey, clipName};
+}
+
 @DriftDatabase(
   tables: [
     WatchProgress,
@@ -109,13 +130,14 @@ class LocalizationCache extends Table {
     AppSettings,
     DownloadTasks,
     LocalizationCache,
+    LocalizationClips,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -128,6 +150,17 @@ class AppDatabase extends _$AppDatabase {
       if (from < 2) {
         await m.addColumn(watchProgress, watchProgress.audioTrack);
         await m.addColumn(watchProgress, watchProgress.subtitleTrack);
+      }
+      // v3: cue voice-over manifests and cached cue clips.
+      if (from < 3) {
+        await m.addColumn(
+          localizationCache,
+          localizationCache.voiceManifestUrl,
+        );
+        await m.addColumn(localizationCache, localizationCache.voiceManifest);
+        await m.addColumn(localizationCache, localizationCache.voiceFormat);
+        await m.addColumn(localizationCache, localizationCache.voiceCues);
+        await m.createTable(localizationClips);
       }
     },
     beforeOpen: (details) async {

@@ -48,6 +48,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles/bergamot"
+	"github.com/thodstein/omnicinema/backend/internal/subtitles/llm"
 	"github.com/thodstein/omnicinema/backend/internal/torrents"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
 	"github.com/thodstein/omnicinema/backend/internal/tts"
@@ -678,6 +679,10 @@ func buildLocalizationComponents(cfg config.Config, m *manifest.Manifest, split 
 		MaxSubtitleBytes: loc.Limits.MaxSubtitleBytes,
 		MaxJobs:          loc.Limits.MaxJobs,
 		JobTTL:           time.Duration(loc.Limits.JobTTLHours) * time.Hour,
+		TTSWorkers:       loc.Limits.TTSWorkers,
+		TTSConcurrency:   loc.Limits.TTSConcurrency,
+		MaxClipSeconds:   loc.Limits.MaxClipSeconds,
+		MaxAudioBytes:    loc.Limits.MaxAudioBytes,
 	}
 	if !loc.Enabled {
 		return comp
@@ -722,26 +727,160 @@ func buildLocalizationComponents(cfg config.Config, m *manifest.Manifest, split 
 			ModelSHA256: lm.ModelSHA256, LexSHA256: lm.LexSHA256, VocabSHA256: lm.VocabSHA256,
 		})
 	}
-	comp.Translator = bergamot.New(bergamot.Options{
-		Models:        models,
-		ModelDir:      filepath.Join(cfgDir, "models"),
-		HTTPClient:    split.Proxied(),
-		AllowDownload: loc.Translation.AllowDownload,
-		PoolSize:      2,
-	})
+	translationEngine := strings.ToLower(strings.TrimSpace(loc.Translation.Engine))
+	if translationEngine == "" {
+		translationEngine = "bergamot"
+	}
+	if translationEngine == "openai_compatible" {
+		translationEngine = "llm"
+	}
+	fallback := loc.Translation.FallbackToBergamot == nil || *loc.Translation.FallbackToBergamot
+	var bergamotTranslator subtitles.Translator
+	if translationEngine == "bergamot" || (translationEngine == "llm" && fallback) {
+		bergamotTranslator = bergamot.New(bergamot.Options{
+			Models:        models,
+			ModelDir:      filepath.Join(cfgDir, "models"),
+			HTTPClient:    split.Proxied(),
+			AllowDownload: loc.Translation.AllowDownload,
+			PoolSize:      2,
+		})
+	}
+	switch translationEngine {
+	case "llm":
+		var llmTranslator subtitles.Translator
+		llmCfg := loc.Translation.LLM
+		if llmCfg != nil && llmCfg.Enabled {
+			baseURL := strings.TrimSpace(llmCfg.BaseURL)
+			if envName := strings.TrimSpace(llmCfg.BaseURLEnv); envName != "" {
+				if envName != "LLM_TRANSLATION_BASE_URL" {
+					logger.Warn("LLM-перевод: base_url_env вне разрешённого списка проигнорирован", zap.String("base_url_env", envName))
+				} else if value := strings.TrimSpace(os.Getenv(envName)); value != "" {
+					baseURL = value
+				}
+			}
+			apiKey := ""
+			if envName := strings.TrimSpace(llmCfg.APIKeyEnv); envName != "" {
+				if envName != "LLM_TRANSLATION_API_KEY" {
+					logger.Warn("LLM-перевод: api_key_env вне разрешённого списка проигнорирован", zap.String("api_key_env", envName))
+				} else {
+					apiKey = strings.TrimSpace(os.Getenv(envName))
+				}
+			}
+			model := strings.TrimSpace(llmCfg.Model)
+			if baseURL == "" || apiKey == "" || model == "" {
+				missing := make([]string, 0, 3)
+				if baseURL == "" {
+					missing = append(missing, "base_url")
+				}
+				if apiKey == "" {
+					missing = append(missing, "api_key")
+				}
+				if model == "" {
+					missing = append(missing, "model")
+				}
+				logger.Warn("LLM-перевод не настроен: не заданы обязательные параметры, используется резервный переводчик",
+					zap.String("missing", strings.Join(missing, ",")),
+					zap.String("api_key_env", strings.TrimSpace(llmCfg.APIKeyEnv)),
+				)
+			} else {
+				retries := 0 // default 1 attempt retry
+				if llmCfg.MaxRetries != nil {
+					if *llmCfg.MaxRetries == 0 {
+						retries = -1 // explicit 0 disables retries
+					} else {
+						retries = *llmCfg.MaxRetries
+					}
+				}
+				llmEngine, err := llm.New(llm.Options{
+					BaseURL:       baseURL,
+					APIKey:        apiKey,
+					Model:         model,
+					HTTPClient:    llmHTTPClient(split, baseURL),
+					Timeout:       time.Duration(llmCfg.TimeoutMS) * time.Millisecond,
+					MaxBatchItems: llmCfg.MaxBatch,
+					MaxBatchRunes: llmCfg.MaxBatchChars,
+					MaxRetries:    retries,
+				})
+				if err != nil {
+					logger.Warn("LLM-перевод недоступен: ошибка конфигурации", zap.Error(err))
+				} else {
+					llmTranslator = llmEngine
+				}
+			}
+		} else {
+			logger.Warn("LLM-перевод не настроен: для engine=llm нужна включённая конфигурация llm")
+		}
+		switch {
+		case llmTranslator != nil && fallback && bergamotTranslator != nil:
+			comp.Translator = subtitles.NewFallbackTranslator(llmTranslator, bergamotTranslator, func(err error) {
+				logger.Warn("LLM-перевод недоступен, использован Bergamot", zap.Error(err))
+			})
+			comp.TranslationEngine = "llm+bergamot"
+			comp.TranslationFallback = true
+		case llmTranslator != nil:
+			comp.Translator = llmTranslator
+			comp.TranslationEngine = "llm"
+		case fallback && bergamotTranslator != nil:
+			comp.Translator = bergamotTranslator
+			comp.TranslationEngine = "bergamot"
+		default:
+			comp.Translator = nil
+			comp.TranslationEngine = "unavailable"
+		}
+	default:
+		if bergamotTranslator != nil {
+			comp.Translator = bergamotTranslator
+			comp.TranslationEngine = "bergamot"
+		} else {
+			comp.Translator = nil
+			comp.TranslationEngine = "unavailable"
+		}
+	}
 	voices := make([]tts.VoiceSpec, 0, len(loc.TTS.Voices))
 	for _, v := range loc.TTS.Voices {
-		voices = append(voices, tts.VoiceSpec{ID: v.ID, Language: v.Language, ArchiveURL: v.ArchiveURL, SHA256: v.SHA256})
+		voices = append(voices, tts.VoiceSpec{
+			ID:           v.ID,
+			Language:     v.Language,
+			ArchiveURL:   v.ArchiveURL,
+			SHA256:       v.SHA256,
+			ModelURL:     v.ModelURL,
+			ConfigURL:    v.ConfigURL,
+			ModelSHA256:  v.ModelSHA256,
+			ConfigSHA256: v.ConfigSHA256,
+			Binary:       v.Binary,
+		})
 		comp.Voices = append(comp.Voices, v.ID)
+	}
+	binaries := make([]tts.BinarySpec, 0, len(loc.TTS.Binaries))
+	for _, b := range loc.TTS.Binaries {
+		binaries = append(binaries, tts.BinarySpec{
+			OS:                b.OS,
+			Version:           b.Version,
+			URL:               b.URL,
+			SHA256:            b.SHA256,
+			Archive:           b.Archive,
+			Exe:               b.Exe,
+			EspeakData:        b.EspeakData,
+			MaxArchiveBytes:   b.MaxArchiveBytes,
+			MaxExtractedBytes: b.MaxExtractedBytes,
+		})
 	}
 	comp.DefaultVoice = loc.TTS.DefaultVoice
 	if engine := strings.ToLower(strings.TrimSpace(loc.TTS.Engine)); engine == "" || engine == "piper" {
+		maxConcurrent := comp.TTSConcurrency
+		if maxConcurrent <= 0 {
+			maxConcurrent = 2
+		} else if maxConcurrent > 8 {
+			maxConcurrent = 8
+		}
 		piper, err := tts.NewPiper(tts.PiperOptions{
 			DataDir:       cfgDir,
 			Voices:        voices,
+			Binaries:      binaries,
 			DefaultVoice:  comp.DefaultVoice,
 			HTTPClient:    split.Proxied(),
 			AllowDownload: loc.TTS.AllowDownload,
+			MaxConcurrent: maxConcurrent,
 		})
 		if err != nil {
 			logger.Warn("Piper TTS недоступен — голосовой режим будет деградировать", zap.Error(err))
@@ -750,6 +889,20 @@ func buildLocalizationComponents(cfg config.Config, m *manifest.Manifest, split 
 		}
 	}
 	return comp
+}
+
+// llmHTTPClient chooses the split-tunnel client for the LLM endpoint using
+// the shared transport policy: local service names, loopback and private
+// networks bypass the parser proxy; public endpoints use it.
+func llmHTTPClient(split *transport.SplitTunnel, baseURL string) *http.Client {
+	if split == nil {
+		return nil
+	}
+	client, err := split.ClientForURL(strings.TrimSpace(baseURL))
+	if err != nil {
+		return split.Proxied()
+	}
+	return client
 }
 
 // warmShelves periodically pre-builds home shelves for both profiles so the

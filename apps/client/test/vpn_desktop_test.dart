@@ -639,6 +639,105 @@ void main() {
       expect(noToken.message, contains('Hub не настроен'));
     },
   );
+
+  test('analyzeSingBoxConfig understands typed DNS 1.15 and hijack-dns', () {
+    String configWithDns({
+      required List<Map<String, dynamic>> servers,
+      required bool hijack,
+    }) {
+      return jsonEncode({
+        'dns': {'servers': servers},
+        'outbounds': [
+          {'type': 'vless', 'tag': 'proxy'},
+        ],
+        'route': {
+          'rules': [
+            if (hijack) {'protocol': 'dns', 'action': 'hijack-dns'},
+          ],
+        },
+      });
+    }
+
+    final typed = <Map<String, dynamic>>[
+      {
+        'type': 'https',
+        'tag': 'dns-proxy',
+        'server': '1.1.1.1',
+        'path': '/dns-query',
+      },
+      {'type': 'udp', 'tag': 'dns-direct', 'server': '77.88.8.8'},
+      {'type': 'udp', 'tag': 'dns-bootstrap', 'server': '77.88.8.8'},
+    ];
+    expect(
+      analyzeSingBoxConfig(
+        configWithDns(servers: typed, hijack: true),
+        platform: 'android',
+      ),
+      isEmpty,
+    );
+    // Without hijack-dns typed UDP resolvers are still plain DNS.
+    final noHijack = analyzeSingBoxConfig(
+      configWithDns(servers: typed, hijack: false),
+      platform: 'android',
+    );
+    expect(noHijack, hasLength(1));
+    expect(noHijack.single, contains('DNS без шифрования'));
+    expect(noHijack.single, contains('77.88.8.8'));
+    // A custom plain UDP server with hijack-dns still warns unless it is a
+    // trusted generated bootstrap/direct resolver.
+    final customUdp = analyzeSingBoxConfig(
+      configWithDns(
+        servers: [
+          {'type': 'udp', 'tag': 'dns-direct', 'server': '9.9.9.9'},
+        ],
+        hijack: true,
+      ),
+      platform: 'android',
+    );
+    expect(customUdp.single, contains('DNS без шифрования'));
+    expect(customUdp.single, contains('9.9.9.9'));
+    // Legacy plain address still warns even with hijack-dns.
+    final legacy = analyzeSingBoxConfig(
+      configWithDns(
+        servers: [
+          {'address': '8.8.8.8'},
+        ],
+        hijack: true,
+      ),
+      platform: 'android',
+    );
+    expect(legacy.single, contains('DNS без шифрования'));
+    // Typed tcp/udp warn without hijack; encrypted/local/rcode types do not.
+    final tcp = analyzeSingBoxConfig(
+      configWithDns(
+        servers: [
+          {'type': 'tcp', 'tag': 'tcp', 'server': '9.9.9.9'},
+        ],
+        hijack: false,
+      ),
+      platform: 'android',
+    );
+    expect(tcp.single, contains('DNS без шифрования'));
+    final encrypted = analyzeSingBoxConfig(
+      configWithDns(
+        servers: [
+          {'type': 'tls', 'tag': 'tls', 'server': '1.1.1.1'},
+          {'type': 'quic', 'tag': 'quic', 'server': 'dns.adguard-dns.com'},
+          {'type': 'rcode', 'tag': 'rcode'},
+          {'type': 'local', 'tag': 'local'},
+        ],
+        hijack: false,
+      ),
+      platform: 'android',
+    );
+    expect(encrypted, isEmpty);
+    final windows = analyzeSingBoxConfig(
+      configWithDns(servers: typed, hijack: true),
+      platform: 'windows',
+    );
+    expect(windows, hasLength(1));
+    expect(windows.single, contains('системный прокси'));
+  });
 }
 
 class _MemoryVpnStore implements VpnConfigStore {

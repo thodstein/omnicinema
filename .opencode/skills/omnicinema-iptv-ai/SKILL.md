@@ -14,8 +14,8 @@ description: "IPTV: слияние M3U8/M3U Plus, дедупликация ка�
 - `auto_refresh_hours: 6`, `failover_by_channel_name: true`.
 - EPG: `https://iptvx.one/epg/epg.xml.gz`, `https://epg.it999.ru/edem.xml.gz` (XMLTV, gzip).
 - Плейлисты: `iptv_primary_ru` (`https://iptv-org.github.io/iptv/countries/ru.m3u`, p1),
-  `iptv_world_movies_sport` (`https://iptv-org.github.io/iptv/categories/movies.m3u`, p2), `iptv_backup_custom`
-  (заглушка `REPLACE_WITH_PERSONAL_M3U8_URL`, `enabled: false`).
+  `iptv_world_movies_sport` (`https://iptv-org.github.io/iptv/categories/movies.m3u`, p2), `iptv_backup_general`
+  (`https://iptv-org.github.io/iptv/categories/general.m3u`, p3, `enabled: true`; Q4 закрыт).
 - `acestream_engine`: `enabled: false`, `endpoint: http://acestream:6878` (не активировать по умолчанию).
 
 ### Парсинг M3U/M3U Plus
@@ -50,35 +50,39 @@ description: "IPTV: слияние M3U8/M3U Plus, дедупликация ка�
 ### Источники (манифест `ai_series_sources`)
 
 - `adapter: native_rss_and_oembed_extractor` — собственный Go-парсер (без Python).
-- `feeds`:
-  - `ai_cinema_rss_1` — YouTube channel RSS (теги Sora, Runway, Kling, Sci-Fi);
-  - `ai_series_playlist_1` — YouTube playlist RSS (AI-Series, Episodes);
-  - `ai_independent_json` — JSON feed независимого хаба (Independent, 4K).
-- URL — заглушки `REPLACE_WITH_*`: такие фиды пропускать/помечать и **не** индексировать до замены (Q4).
+- `feeds` (Q4 закрыт: реальные URL, заглушек нет):
+  - `ai_cinema_rss_1` — Atom/RSS канала Curious Refuge (AI short films; YouTube, нужен прокси/VPN из РФ);
+  - `ai_series_playlist_1` — RSS плейлиста AI Short Films | AISTLabs (AI-сериалы/короткометражки);
+  - `ai_independent_json` — курируемый JSON-фид независимого AI-кино
+    (`backend/config/feeds/ai_independent.json` → raw.githubusercontent.com; реальные AI-фильмы Internet Archive).
+- Защитная обработка: если в локальном/удалённом манифесте появится `REPLACE_WITH_*`, фид пропускается без сетевых
+  запросов с предупреждением в `/health`.
 - `ai_subtitle_translation`: `enabled: true`, `target_language: ru`,
   `provider_mode: configurable_llm_or_local_endpoint`.
 
 ### Обработка
 
-- RSS: `encoding/xml` (atom/rss), YouTube oEmbed (`https://www.youtube.com/oembed` или аналог — сверить с документацией)
-  для метаданных; JSON-фид — по документированной схеме (описать в коде/тестах).
+- RSS: `encoding/xml` (atom/rss; `<img src>` из `description` → постер), YouTube Atom, JSON Feed 1.0/1.1
+  (`summary`/`content_text`/`content_html`, `date_published`/`date_modified`, `image`/`banner_image`/`attachments`) и
+  собственный формат `{items:[...]}`.
 - Извлечение прямых потоков HLS/DASH/MP4/WebM с CDN-хостингов (без прокси-трансляции видео).
-- `ai_engine_tags`: Sora, Runway (Gen-3), Kling, Veo и др. — из тегов фида/названия; нормализовать.
+- `ai_engine_tags`: Sora, Runway (Gen-3), Kling, Veo и др. — из названий/описаний; теги фида — только тематические.
 - Витрина ИИ-контента в `/catalog/home`; карточки `MediaCard` с `media_type: ai_series`, `ai_engine_tags`.
 
-### Хук перевода субтитров (M3)
+### Хук перевода субтитров (M3 / P8b)
 
-- Вход: субтитры (SRT/VTT/ASS) + целевой язык `ru`; провайдер — LLM API или локальный endpoint из конфигурации (ключи
-  только из env).
+- Вход: субтитры (SRT/VTT/ASS) + целевой язык `ru`; базовый провайдер — встроенный Bergamot WASM (офлайн),
+  опционально LLM OpenAI-совместимый endpoint (`localization.translation.engine=llm`, `llm.enabled=true`, ключ только
+  из `LLM_TRANSLATION_API_KEY`, fallback на Bergamot).
 - Результат кэшируется; при отсутствии ключа/сети — понятная деградация: показать оригинальные субтитры, не ломать
   воспроизведение.
 - Секреты не логировать; текст субтитров не отправлять без явной настройки провайдера.
 
 ## Чек-лист и тесты
 
-- [ ] M3U фикстуры: дубли по имени, дубли по `tvg-id`, битые строки, несколько плейлистов → один канал с пулом зеркал.
-- [ ] XMLTV (gzip) фикстура: сопоставление по `tvg-id`, кэш в SQLite, повторное обновление идемпотентно.
-- [ ] `REPLACE_WITH_*` не вызывает сетевых запросов; `/health` отражает предупреждение.
-- [ ] ИИ-фиды: RSS/JSON/oEmbed парсятся на фикстурах, теги моделей извлекаются, пустой фид не роняет витрину.
-- [ ] Перевод субтитров: успех/ошибка/нет ключа — покрыты тестами (fake-провайдер).
-- [ ] `go vet ./...`, `go test ./...`, `node scripts/oc-guard.mjs all`.
+- [x] M3U фикстуры: дубли по имени, дубли по `tvg-id`, битые строки, несколько плейлистов → один канал с пулом зеркал.
+- [x] XMLTV (gzip) фикстура: сопоставление по `tvg-id`, кэш в SQLite, повторное обновление идемпотентно.
+- [x] `REPLACE_WITH_*` не вызывает сетевых запросов; `/health` отражает предупреждение.
+- [x] ИИ-фиды: RSS/JSON/oEmbed парсятся на фикстурах, теги моделей извлекаются, пустой фид не роняет витрину.
+- [x] Перевод субтитров: успех/ошибка/нет ключа — покрыты тестами (fake-провайдер).
+- [x] `go vet ./...`, `go test ./...`, `node scripts/oc-guard.mjs all`.

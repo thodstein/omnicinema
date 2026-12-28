@@ -99,13 +99,42 @@ type jsonFeedDocument struct {
 }
 
 type jsonFeedItem struct {
-	ID           string   `json:"id"`
-	Title        string   `json:"title"`
-	URL          string   `json:"url"`
-	ThumbnailURL string   `json:"thumbnail_url"`
-	Description  string   `json:"description"`
-	Published    string   `json:"published"`
-	Tags         []string `json:"tags"`
+	ID            string   `json:"id"`
+	Title         string   `json:"title"`
+	URL           string   `json:"url"`
+	ExternalURL   string   `json:"external_url"`
+	ThumbnailURL  string   `json:"thumbnail_url"`
+	Image         string   `json:"image"`
+	BannerImage   string   `json:"banner_image"`
+	Description   string   `json:"description"`
+	Summary       string   `json:"summary"`
+	ContentText   string   `json:"content_text"`
+	ContentHTML   string   `json:"content_html"`
+	Published     string   `json:"published"`
+	DatePublished string   `json:"date_published"`
+	DateModified  string   `json:"date_modified"`
+	Tags          []string `json:"tags"`
+	Attachments   []struct {
+		URL      string `json:"url"`
+		MimeType string `json:"mime_type"`
+	} `json:"attachments"`
+}
+
+var rssImageRe = regexp.MustCompile(`(?i)<img[^>]+src\s*=\s*["']([^"']+)["']`)
+
+// firstImageURL extracts the first <img src> from an RSS description. Many
+// feeds (Internet Archive, WordPress) do not expose an enclosure and embed
+// the poster image in escaped HTML instead.
+func firstImageURL(description string) string {
+	match := rssImageRe.FindStringSubmatch(description)
+	if len(match) < 2 {
+		return ""
+	}
+	value := strings.TrimSpace(match[1])
+	if len(value) < 8 || (!strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://")) {
+		return ""
+	}
+	return value
 }
 
 // ParseFeed sniffs the feed format (RSS 2.0, Atom, JSON) and returns entries.
@@ -174,12 +203,17 @@ func parseRSS(body []byte, extraTags string) ([]Entry, error) {
 		if id == "" {
 			id = strings.TrimSpace(item.Link)
 		}
+		description := strings.TrimSpace(item.Description)
+		thumbnail := strings.TrimSpace(item.Enclosure.URL)
+		if thumbnail == "" {
+			thumbnail = firstImageURL(description)
+		}
 		entry := Entry{
 			ID:           id,
 			Title:        title,
 			URL:          strings.TrimSpace(item.Link),
-			ThumbnailURL: strings.TrimSpace(item.Enclosure.URL),
-			Description:  strings.TrimSpace(item.Description),
+			ThumbnailURL: thumbnail,
+			Description:  description,
 			Published:    strings.TrimSpace(item.PubDate),
 		}
 		entry.EngineTags = mergeEngineTags(DetectEngineTags(entry.Title, entry.Description), extraTags)
@@ -256,13 +290,37 @@ func parseJSON(body []byte, extraTags string) ([]Entry, error) {
 		if title == "" {
 			continue
 		}
+		itemURL := strings.TrimSpace(item.URL)
+		if !isHTTPValue(itemURL) {
+			itemURL = strings.TrimSpace(item.ExternalURL)
+		}
+		if !isHTTPValue(itemURL) {
+			itemURL = ""
+		}
+		thumbnail := ""
+		for _, candidate := range []string{item.ThumbnailURL, item.Image, item.BannerImage} {
+			if isHTTPValue(candidate) {
+				thumbnail = strings.TrimSpace(candidate)
+				break
+			}
+		}
+		if thumbnail == "" {
+			for _, att := range item.Attachments {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") && isHTTPValue(att.URL) {
+					thumbnail = strings.TrimSpace(att.URL)
+					break
+				}
+			}
+		}
+		description := firstNonEmpty(item.Description, item.Summary, item.ContentText, item.ContentHTML)
+		published := firstNonEmpty(item.Published, item.DatePublished, item.DateModified)
 		entry := Entry{
 			ID:           strings.TrimSpace(item.ID),
 			Title:        title,
-			URL:          strings.TrimSpace(item.URL),
-			ThumbnailURL: strings.TrimSpace(item.ThumbnailURL),
-			Description:  strings.TrimSpace(item.Description),
-			Published:    strings.TrimSpace(item.Published),
+			URL:          itemURL,
+			ThumbnailURL: thumbnail,
+			Description:  description,
+			Published:    published,
 		}
 		if entry.ID == "" {
 			entry.ID = entry.URL
@@ -272,6 +330,20 @@ func parseJSON(body []byte, extraTags string) ([]Entry, error) {
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func isHTTPValue(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	return strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://")
 }
 
 // LimitReaderBody reads a feed body up to maxBytes.

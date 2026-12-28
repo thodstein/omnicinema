@@ -5,7 +5,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -208,5 +213,488 @@ func TestNewPiperValidationAndVoiceArchive(t *testing.T) {
 	}
 	if err := validateVoiceURL("http://127.0.0.1/x", false); err == nil {
 		t.Fatal("private voice URL must be rejected in production mode")
+	}
+}
+
+func TestEnsureVoiceConcurrentSingleflight(t *testing.T) {
+	archive := buildTarGzBytes(t, []testArchiveEntry{
+		{Name: "voice.onnx", Body: []byte("onnx-model")},
+		{Name: "voice.onnx.json", Body: []byte(`{"espeak":{"voice":"ru"}}`)},
+	})
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(80 * time.Millisecond)
+		_, _ = w.Write(archive)
+	}))
+	defer srv.Close()
+	dataDir := t.TempDir()
+	p, err := NewPiper(PiperOptions{
+		DataDir: dataDir,
+		Voices: []VoiceSpec{{
+			ID:         "ru-conc",
+			ArchiveURL: srv.URL + "/voice.tar.gz",
+			SHA256:     sha256HexBytes(archive),
+		}},
+		DefaultVoice:      "ru-conc",
+		AllowDownload:     true,
+		AllowPrivateHosts: true,
+	})
+	if err != nil {
+		t.Fatalf("NewPiper: %v", err)
+	}
+	const goroutines = 5
+	var wg sync.WaitGroup
+	voices := make([]*loadedVoice, goroutines)
+	errs := make([]error, goroutines)
+	start := make(chan struct{})
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			voices[i], errs[i] = p.ensureVoice(context.Background(), "ru-conc")
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i := 0; i < goroutines; i++ {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d: %v", i, errs[i])
+		}
+		if voices[i] == nil {
+			t.Fatalf("goroutine %d: nil loadedVoice", i)
+		}
+		if voices[i] != voices[0] {
+			t.Fatalf("goroutine %d got a different *loadedVoice", i)
+		}
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("HTTP requests = %d, want 1", got)
+	}
+}
+
+func TestTwoPiperInstancesShareDataDirVoiceLock(t *testing.T) {
+	archive := buildTarGzBytes(t, []testArchiveEntry{
+		{Name: "voice.onnx", Body: []byte("onnx-model")},
+		{Name: "voice.onnx.json", Body: []byte(`{"espeak":{"voice":"ru"}}`)},
+	})
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(60 * time.Millisecond)
+		_, _ = w.Write(archive)
+	}))
+	defer srv.Close()
+	dataDir := t.TempDir()
+	opts := PiperOptions{
+		DataDir: dataDir,
+		Voices: []VoiceSpec{{
+			ID:         "ru-shared",
+			ArchiveURL: srv.URL + "/voice.tar.gz",
+			SHA256:     sha256HexBytes(archive),
+		}},
+		DefaultVoice:      "ru-shared",
+		AllowDownload:     true,
+		AllowPrivateHosts: true,
+	}
+	p1, err := NewPiper(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := NewPiper(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	voices := make([]*loadedVoice, 2)
+	errs := make([]error, 2)
+	start := make(chan struct{})
+	for i, p := range []*Piper{p1, p2} {
+		wg.Add(1)
+		go func(i int, p *Piper) {
+			defer wg.Done()
+			<-start
+			voices[i], errs[i] = p.ensureVoice(context.Background(), "ru-shared")
+		}(i, p)
+	}
+	close(start)
+	wg.Wait()
+	for i := 0; i < 2; i++ {
+		if errs[i] != nil || voices[i] == nil {
+			t.Fatalf("instance %d: voice=%v err=%v", i, voices[i], errs[i])
+		}
+	}
+	if voices[0].config.ModelFn != voices[1].config.ModelFn {
+		t.Fatalf("model paths differ: %q vs %q", voices[0].config.ModelFn, voices[1].config.ModelFn)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("HTTP requests across two instances = %d, want 1", hits.Load())
+	}
+}
+
+func TestEnsureVoiceRetryAfterFailure(t *testing.T) {
+	archive := buildTarGzBytes(t, []testArchiveEntry{
+		{Name: "voice.onnx", Body: []byte("onnx-model")},
+		{Name: "voice.onnx.json", Body: []byte(`{"espeak":{"voice":"ru"}}`)},
+	})
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(archive)
+	}))
+	defer srv.Close()
+	p, err := NewPiper(PiperOptions{
+		DataDir: t.TempDir(),
+		Voices: []VoiceSpec{{
+			ID:         "ru-retry",
+			ArchiveURL: srv.URL + "/voice.tar.gz",
+			SHA256:     sha256HexBytes(archive),
+		}},
+		DefaultVoice:      "ru-retry",
+		AllowDownload:     true,
+		AllowPrivateHosts: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ensureVoice(context.Background(), "ru-retry"); err == nil || !errors.Is(err, ErrVoiceUnavailable) {
+		t.Fatalf("first ensureVoice error = %v, want ErrVoiceUnavailable", err)
+	}
+	voice, err := p.ensureVoice(context.Background(), "ru-retry")
+	if err != nil || voice == nil {
+		t.Fatalf("retry ensureVoice = %v, %v", voice, err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("HTTP requests = %d, want 2 (one failure + one retry)", got)
+	}
+}
+
+func newLimiterTestPiper(t *testing.T, maxConcurrent int) *Piper {
+	t.Helper()
+	p, err := NewPiper(PiperOptions{
+		DataDir:       t.TempDir(),
+		Voices:        []VoiceSpec{{ID: "ru-test"}},
+		DefaultVoice:  "ru-test",
+		MaxConcurrent: maxConcurrent,
+	})
+	if err != nil {
+		t.Fatalf("NewPiper: %v", err)
+	}
+	voiceDir := t.TempDir()
+	p.mu.Lock()
+	p.loaded["ru-test"] = &loadedVoice{
+		config: VoiceConfig{
+			VoiceName: "ru-test",
+			ModelFn:   filepath.Join(voiceDir, "voice.onnx"),
+			ConfigFn:  filepath.Join(voiceDir, "voice.onnx.json"),
+		},
+		dir: voiceDir,
+	}
+	p.binaries["embedded"] = &piperBinary{
+		exe: filepath.Join(voiceDir, "piper"),
+		dir: voiceDir,
+	}
+	p.mu.Unlock()
+	return p
+}
+
+func TestNewPiperMaxConcurrentClamp(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{in: 0, want: 2},
+		{in: -3, want: 1},
+		{in: 1, want: 1},
+		{in: 2, want: 2},
+		{in: 8, want: 8},
+		{in: 100, want: 8},
+	}
+	for _, tc := range cases {
+		p, err := NewPiper(PiperOptions{DataDir: t.TempDir(), MaxConcurrent: tc.in})
+		if err != nil {
+			t.Fatalf("NewPiper(%d): %v", tc.in, err)
+		}
+		if got := cap(p.sem); got != tc.want {
+			t.Fatalf("MaxConcurrent(%d) semaphore = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestSynthesizeMaxConcurrentLimiter(t *testing.T) {
+	p := newLimiterTestPiper(t, 2)
+	var active, maxActive atomic.Int32
+	p.runSynth = func(_ context.Context, _ *piperBinary, _ *loadedVoice, _ string, _ float64, _ time.Duration) ([]byte, error) {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(60 * time.Millisecond)
+		active.Add(-1)
+		return EncodeWAV([]int16{0, 1000}, 16000), nil
+	}
+	const goroutines = 6
+	var wg sync.WaitGroup
+	errs := make([]error, goroutines)
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = p.Synthesize(context.Background(), "Привет", SynthOptions{Voice: "ru-test"})
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("goroutine %d: %v", i, err)
+		}
+	}
+	if got := maxActive.Load(); got > 2 {
+		t.Fatalf("max concurrent processes = %d, want <= 2", got)
+	} else if got < 2 {
+		t.Fatalf("max concurrent processes = %d, want > 1 (parallelism must be preserved)", got)
+	}
+}
+
+func TestSynthesizeContextCancelWhileWaitingLimiter(t *testing.T) {
+	p := newLimiterTestPiper(t, 1)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	p.runSynth = func(_ context.Context, _ *piperBinary, _ *loadedVoice, _ string, _ float64, _ time.Duration) ([]byte, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return EncodeWAV([]int16{0, 10}, 16000), nil
+	}
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := p.Synthesize(context.Background(), "Первый", SynthOptions{Voice: "ru-test"})
+		firstDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first synthesis did not start")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := p.Synthesize(ctx, "Второй", SynthOptions{Voice: "ru-test"})
+		secondDone <- err
+	}()
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second synthesis returned before cancellation: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-secondDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("second synthesis error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second synthesis did not respect context cancellation while waiting")
+	}
+	close(release)
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("first synthesis: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first synthesis did not finish")
+	}
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if _, err := p.Synthesize(canceledCtx, "Третий", SynthOptions{Voice: "ru-test"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled synthesis error = %v, want context.Canceled", err)
+	}
+}
+
+func TestCloseDoesNotBreakInFlightSynthesis(t *testing.T) {
+	p := newLimiterTestPiper(t, 2)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	p.runSynth = func(_ context.Context, _ *piperBinary, _ *loadedVoice, _ string, _ float64, _ time.Duration) ([]byte, error) {
+		close(started)
+		<-release
+		return EncodeWAV([]int16{0, 10}, 16000), nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Synthesize(context.Background(), "Привет", SynthOptions{Voice: "ru-test"})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("synthesis did not start")
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("in-flight synthesis failed after Close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight synthesis did not finish after Close")
+	}
+	if _, err := p.Synthesize(context.Background(), "Привет", SynthOptions{Voice: "ru-test"}); err == nil || !strings.Contains(err.Error(), "остановлен") {
+		t.Fatalf("new synthesis after Close = %v, want closed error", err)
+	}
+}
+
+func TestVoicePathAndDownloadSecurityInvariants(t *testing.T) {
+	base := t.TempDir()
+	for _, id := range []string{"", ".", "..", "../x", "a/b", "a b", "ид"} {
+		if _, err := voiceDirPath(base, id); err == nil {
+			t.Errorf("voiceDirPath(%q) must fail", id)
+		}
+	}
+	dir, err := voiceDirPath(base, "ru_RU-test.1")
+	if err != nil {
+		t.Fatalf("valid voiceDirPath: %v", err)
+	}
+	wantDir := filepath.Join(base, "voices", "ru_RU-test.1")
+	if dir != wantDir {
+		t.Fatalf("voiceDirPath = %q, want %q", dir, wantDir)
+	}
+
+	if err := validateVoiceURL("http://example.org/v.tar.gz", false); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("public HTTP voice URL error = %v", err)
+	}
+	if err := validateVoiceURL("https://127.0.0.1/v.tar.gz", false); err == nil {
+		t.Fatal("private IP voice URL must be rejected")
+	}
+	if err := validateVoiceURL("https://example.org/v.tar.gz", false); err != nil {
+		t.Fatalf("public HTTPS voice URL rejected: %v", err)
+	}
+	if err := validateVoiceURL("http://127.0.0.1/v.tar.gz", true); err != nil {
+		t.Fatalf("private test HTTP voice URL rejected: %v", err)
+	}
+
+	specNoSHA := VoiceSpec{ID: "ru-nosha", ArchiveURL: "https://example.org/v.tar.gz"}
+	if err := downloadAndExtractVoice(context.Background(), http.DefaultClient, specNoSHA, filepath.Join(base, "voices", "ru-nosha"), false); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("archive download without SHA error = %v", err)
+	}
+	specNoConfigSHA := VoiceSpec{
+		ID: "ru-noconfigsha", ModelURL: "https://example.org/m.onnx", ConfigURL: "https://example.org/m.onnx.json",
+		ModelSHA256: strings.Repeat("a", 64),
+	}
+	if err := downloadVoiceModelFiles(context.Background(), http.DefaultClient, specNoConfigSHA, filepath.Join(base, "voices", "ru-noconfigsha"), false); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("direct voice without config SHA error = %v", err)
+	}
+
+	redirectClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": []string{"http://example.org/voice.tar.gz"}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	})}
+	specRedirect := VoiceSpec{ID: "ru-redirect", ArchiveURL: "https://example.org/voice.tar.gz", SHA256: strings.Repeat("a", 64)}
+	if err := downloadAndExtractVoice(context.Background(), redirectClient, specRedirect, filepath.Join(base, "voices", "ru-redirect"), false); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("HTTP redirect from HTTPS voice URL error = %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestEnsureVoiceSharedInstallSurvivesCanceledCaller(t *testing.T) {
+	archive := buildTarGzBytes(t, []testArchiveEntry{
+		{Name: "voice.onnx", Body: []byte("onnx-model")},
+		{Name: "voice.onnx.json", Body: []byte(`{"espeak":{"voice":"ru"}}`)},
+	})
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		once.Do(func() { close(started) })
+		<-release
+		_, _ = w.Write(archive)
+	}))
+	defer srv.Close()
+	p, err := NewPiper(PiperOptions{
+		DataDir: t.TempDir(),
+		Voices: []VoiceSpec{{
+			ID:         "ru-cancel",
+			ArchiveURL: srv.URL + "/voice.tar.gz",
+			SHA256:     sha256HexBytes(archive),
+		}},
+		DefaultVoice:      "ru-cancel",
+		AllowDownload:     true,
+		AllowPrivateHosts: true,
+	})
+	if err != nil {
+		t.Fatalf("NewPiper: %v", err)
+	}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1 := make(chan error, 1)
+	go func() {
+		_, err := p.ensureVoice(ctx1, "ru-cancel")
+		err1 <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("shared download did not start")
+	}
+	err2 := make(chan error, 1)
+	go func() {
+		_, err := p.ensureVoice(context.Background(), "ru-cancel")
+		err2 <- err
+	}()
+	// Give the second caller a moment to join the singleflight, then cancel
+	// the first caller while the shared HTTP request is still blocked.
+	time.Sleep(50 * time.Millisecond)
+	cancel1()
+	select {
+	case err := <-err1:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("first caller error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled first caller did not return promptly")
+	}
+	close(release)
+	select {
+	case err := <-err2:
+		if err != nil {
+			t.Fatalf("second caller failed after first cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second caller did not finish")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("HTTP requests = %d, want 1", hits.Load())
+	}
+}
+
+func TestParseWAVInvalidBitDepthDoesNotPanic(t *testing.T) {
+	valid := EncodeWAV([]int16{100, -100}, 8000)
+	for _, bits := range []uint16{0, 4, 24} {
+		broken := append([]byte(nil), valid...)
+		binary.LittleEndian.PutUint16(broken[34:36], bits)
+		if _, err := ParseWAV(broken); err == nil {
+			t.Errorf("ParseWAV with %d bits must fail", bits)
+		}
 	}
 }

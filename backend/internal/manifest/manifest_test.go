@@ -33,7 +33,7 @@ func TestParseRepositoryManifest(t *testing.T) {
 	if len(m.TorrentProviders.PreconfiguredIndexers) != 11 {
 		t.Fatalf("indexers = %d, want 11", len(m.TorrentProviders.PreconfiguredIndexers))
 	}
-	// Known unresolved entries from Q3/Q4 must be surfaced as warnings.
+	// All Q3/Q4 placeholders are resolved: no warnings remain in the manifest.
 	var placeholderWarnings, adapterWarnings int
 	for _, w := range warnings {
 		if strings.Contains(w, "REPLACE_WITH_") {
@@ -43,11 +43,37 @@ func TestParseRepositoryManifest(t *testing.T) {
 			adapterWarnings++
 		}
 	}
-	if placeholderWarnings != 3 {
-		t.Fatalf("placeholder warnings = %d, want 3: %v", placeholderWarnings, warnings)
+	if placeholderWarnings != 0 || len(warnings) != 0 {
+		t.Fatalf("unexpected manifest warnings (placeholders=%d): %v", placeholderWarnings, warnings)
 	}
 	if adapterWarnings != 0 {
 		t.Fatalf("tube adapter warnings = %d, want 0 (Q3 resolved by tube_adapters): %v", adapterWarnings, warnings)
+	}
+	if m.ManifestVersion != "1.1.0" {
+		t.Fatalf("manifest_version = %q, want 1.1.0", m.ManifestVersion)
+	}
+	if len(m.AISeriesSources.Feeds) != 3 {
+		t.Fatalf("ai feeds = %d, want 3", len(m.AISeriesSources.Feeds))
+	}
+	for _, feed := range m.AISeriesSources.Feeds {
+		if !feed.Enabled || feed.URL == "" || strings.Contains(feed.URL, "REPLACE_WITH_") {
+			t.Fatalf("ai feed not configured: %+v", feed)
+		}
+	}
+	var backup *IPTVPlaylist
+	for i := range m.IPTVSources.Playlists {
+		if m.IPTVSources.Playlists[i].ID == "iptv_backup_general" {
+			backup = &m.IPTVSources.Playlists[i]
+		}
+	}
+	if backup == nil || !backup.Enabled || !strings.HasPrefix(backup.URL, "https://iptv-org.github.io/") {
+		t.Fatalf("iptv backup playlist not configured: %+v", backup)
+	}
+	if m.Localization.Translation.Engine != "bergamot" || m.Localization.Translation.LLM == nil ||
+		m.Localization.Translation.LLM.Enabled || len(m.Localization.TTS.Binaries) != 2 ||
+		len(m.Localization.TTS.Voices) < 4 || m.Localization.Limits.TTSWorkers == 0 ||
+		m.Localization.Limits.MaxAudioBytes == 0 {
+		t.Fatalf("localization manifest incomplete: %+v", m.Localization)
 	}
 	if len(m.MediaFeeds.Concerts) == 0 || len(m.MediaFeeds.Clips) == 0 {
 		t.Fatal("media_feeds concerts/clips must be configured")
@@ -189,8 +215,10 @@ func TestLoaderLocalAndRemoteSwap(t *testing.T) {
 	if snap.Source != "remote" || snap.Manifest.FailoverPolicy.TimeoutMS != 5000 {
 		t.Fatalf("expected remote manifest to win, got source=%s timeout=%d", snap.Source, snap.Manifest.FailoverPolicy.TimeoutMS)
 	}
-	if len(snap.Warnings) == 0 {
-		t.Fatal("expected placeholder warnings to survive remote load")
+	for _, warning := range snap.Warnings {
+		if strings.Contains(warning, "REPLACE_WITH_") {
+			t.Fatalf("unexpected placeholder warning after remote load: %v", snap.Warnings)
+		}
 	}
 
 	// Remote is now failing and not due: MaybeRefresh must not touch it.
@@ -398,6 +426,209 @@ func TestManifestStrictURLsAndKidsAllowlist(t *testing.T) {
 	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "not_defined") {
 		t.Fatalf("undefined vault http adapter must be rejected, got %v", err)
 	}
+}
+
+func TestManifestLocalizationLLMAndPiper19Validation(t *testing.T) {
+	base := func() map[string]any {
+		raw := syntheticManifest()
+		raw["localization"] = map[string]any{
+			"enabled":                 true,
+			"target_language":         "ru",
+			"default_source_language": "en",
+			"translation": map[string]any{
+				"engine":               "bergamot",
+				"fallback_to_bergamot": true,
+				"models":               []any{map[string]any{"from": "en", "to": "ru"}},
+			},
+			"tts": map[string]any{
+				"engine":         "piper",
+				"default_voice":  "ru-legacy",
+				"allow_download": true,
+				"voices": []any{
+					map[string]any{
+						"id": "ru-legacy", "language": "ru",
+						"archive_url": "https://example.org/ru-legacy.tar.gz",
+						"sha256":      strings.Repeat("a", 64), "binary": "embedded",
+					},
+				},
+			},
+			"limits": map[string]any{
+				"max_cues": 3000, "max_jobs": 2, "tts_workers": 2, "tts_concurrency": 2,
+				"max_clip_seconds": 30, "max_audio_bytes": 268435456,
+			},
+		}
+		return raw
+	}
+	parse := func(raw map[string]any) (*Manifest, []string, error) {
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Parse(encoded)
+	}
+
+	raw := base()
+	if _, _, err := parse(raw); err != nil {
+		t.Fatalf("valid bergamot localization rejected: %v", err)
+	}
+
+	// External Piper 1.9+ binary + direct model/config voice.
+	raw = base()
+	tts := raw["localization"].(map[string]any)["tts"].(map[string]any)
+	tts["voices"] = append(tts["voices"].([]any), map[string]any{
+		"id": "ru-new", "language": "ru", "binary": "external",
+		"model_url": "https://example.org/model.onnx", "config_url": "https://example.org/model.onnx.json",
+		"model_sha256": strings.Repeat("b", 64), "config_sha256": strings.Repeat("c", 64),
+	})
+	if _, _, err := parse(raw); err == nil || !strings.Contains(err.Error(), "binaries") {
+		t.Fatalf("external voice without binaries must fail, got %v", err)
+	}
+	tts["binaries"] = []any{
+		map[string]any{
+			"os": "windows", "version": "1.9.2", "url": "https://example.org/piper.zip",
+			"sha256": strings.Repeat("d", 64), "archive": "zip", "exe": "piper_exe.exe",
+			"espeak_data": "espeak-ng-data",
+		},
+		map[string]any{
+			"os": "linux", "version": "1.9.2", "url": "https://example.org/piper.tar.gz",
+			"sha256": strings.Repeat("e", 64), "archive": "tar.gz", "exe": "piper_exe",
+			"espeak_data": "espeak-ng-data",
+		},
+	}
+	if _, _, err := parse(raw); err != nil {
+		t.Fatalf("valid external Piper config rejected: %v", err)
+	}
+	// Security invariants: https only, mandatory sha256, safe exe path.
+	badBin := raw["localization"].(map[string]any)["tts"].(map[string]any)["binaries"].([]any)
+	badBin[0].(map[string]any)["url"] = "http://example.org/piper.zip"
+	if _, _, err := parse(raw); err == nil || !strings.Contains(err.Error(), "https://") {
+		t.Fatalf("http binary URL must fail, got %v", err)
+	}
+	badBin[0].(map[string]any)["url"] = "https://example.org/piper.zip"
+	badBin[0].(map[string]any)["exe"] = "../piper.exe"
+	if _, _, err := parse(raw); err == nil || !strings.Contains(err.Error(), "exe") {
+		t.Fatalf("traversal exe must fail, got %v", err)
+	}
+	badBin[0].(map[string]any)["exe"] = "piper_exe.exe"
+	badBin[0].(map[string]any)["sha256"] = "short"
+	if _, _, err := parse(raw); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("invalid binary sha must fail, got %v", err)
+	}
+
+	// LLM config: engine=llm requires enabled=true, model, env-based key.
+	llmRaw := base()
+	translation := llmRaw["localization"].(map[string]any)["translation"].(map[string]any)
+	translation["engine"] = "llm"
+	translation["fallback_to_bergamot"] = false
+	translation["models"] = []any{}
+	translation["llm"] = map[string]any{
+		"enabled": true, "base_url": "https://api.example.org/v1",
+		"base_url_env": "LLM_TRANSLATION_BASE_URL", "api_key_env": "LLM_TRANSLATION_API_KEY",
+		"model": "test-model", "timeout_ms": 45000, "max_batch": 16, "max_batch_chars": 6000,
+		"max_retries": 1,
+	}
+	if _, _, err := parse(llmRaw); err != nil {
+		t.Fatalf("valid LLM config rejected: %v", err)
+	}
+	// Inline secret is forbidden even when hidden in nested object.
+	llmRaw["localization"].(map[string]any)["translation"].(map[string]any)["llm"].(map[string]any)["api_key"] = "sk-should-not-be-here"
+	if _, _, err := parse(llmRaw); err == nil || !strings.Contains(err.Error(), "api_key_env") {
+		t.Fatalf("inline LLM secret must fail, got %v", err)
+	}
+	llmObj := base()["localization"].(map[string]any)["translation"].(map[string]any)
+	llmObj["engine"] = "llm"
+	llmObj["llm"] = map[string]any{
+		"enabled": false, "base_url": "https://api.example.org/v1",
+		"api_key_env": "LLM_TRANSLATION_API_KEY", "model": "test-model",
+	}
+	if _, _, err := parse(baseWithTranslation(llmObj)); err == nil || !strings.Contains(err.Error(), "enabled=true") {
+		t.Fatalf("engine=llm without enabled must fail, got %v", err)
+	}
+	// llm.enabled=true with engine=bergamot is rejected.
+	berg := base()
+	berg["localization"].(map[string]any)["translation"].(map[string]any)["llm"] = map[string]any{
+		"enabled": true, "base_url": "https://api.example.org/v1",
+		"api_key_env": "LLM_TRANSLATION_API_KEY", "model": "test-model",
+	}
+	if _, _, err := parse(berg); err == nil || !strings.Contains(err.Error(), "engine=llm") {
+		t.Fatalf("llm enabled under bergamot must fail, got %v", err)
+	}
+
+	// Security: env allowlist and HTTPS/public LLM endpoint; no arbitrary env exfiltration.
+	badEnv := base()
+	badTrans := badEnv["localization"].(map[string]any)["translation"].(map[string]any)
+	badTrans["engine"] = "llm"
+	badTrans["fallback_to_bergamot"] = false
+	badTrans["models"] = []any{}
+	badTrans["llm"] = map[string]any{
+		"enabled": true, "base_url": "https://api.example.org/v1",
+		"base_url_env": "LLM_TRANSLATION_BASE_URL", "api_key_env": "VAULT_TOKEN",
+		"model": "test-model",
+	}
+	if _, _, err := parse(badEnv); err == nil || !strings.Contains(err.Error(), "api_key_env") {
+		t.Fatalf("non-allowlisted api_key_env must fail, got %v", err)
+	}
+	badURL := base()
+	badTrans = badURL["localization"].(map[string]any)["translation"].(map[string]any)
+	badTrans["engine"] = "llm"
+	badTrans["fallback_to_bergamot"] = false
+	badTrans["models"] = []any{}
+	badTrans["llm"] = map[string]any{
+		"enabled": true, "base_url": "http://127.0.0.1:11434/v1",
+		"api_key_env": "LLM_TRANSLATION_API_KEY", "model": "test-model",
+	}
+	if _, _, err := parse(badURL); err == nil || !strings.Contains(err.Error(), "base_url") {
+		t.Fatalf("private HTTP LLM base_url in manifest must fail, got %v", err)
+	}
+	inlineDisabled := base()
+	inlineDisabled["localization"].(map[string]any)["translation"].(map[string]any)["llm"] = map[string]any{
+		"enabled": false, "base_url": "https://api.example.org/v1",
+		"api_key": strings.Repeat("x", 24),
+	}
+	if _, _, err := parse(inlineDisabled); err == nil || !strings.Contains(err.Error(), "api_key_env") {
+		t.Fatalf("inline secret in disabled LLM block must fail, got %v", err)
+	}
+
+	// Voice IDs/paths and download integrity invariants.
+	badVoice := base()
+	badVoices := badVoice["localization"].(map[string]any)["tts"].(map[string]any)["voices"].([]any)
+	badVoices[0].(map[string]any)["id"] = ".."
+	if _, _, err := parse(badVoice); err == nil || !strings.Contains(err.Error(), "id") {
+		t.Fatalf("voice id traversal must fail, got %v", err)
+	}
+	badVoice = base()
+	badVoices = badVoice["localization"].(map[string]any)["tts"].(map[string]any)["voices"].([]any)
+	badVoices[0].(map[string]any)["archive_url"] = "http://example.org/voice.tar.gz"
+	if _, _, err := parse(badVoice); err == nil || !strings.Contains(err.Error(), "archive_url") {
+		t.Fatalf("HTTP voice URL must fail, got %v", err)
+	}
+	badVoice = base()
+	badVoices = badVoice["localization"].(map[string]any)["tts"].(map[string]any)["voices"].([]any)
+	delete(badVoices[0].(map[string]any), "sha256")
+	if _, _, err := parse(badVoice); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("voice without sha256 must fail, got %v", err)
+	}
+
+	// Limits ranges.
+	lim := base()
+	lim["localization"].(map[string]any)["limits"].(map[string]any)["tts_workers"] = 9
+	if _, _, err := parse(lim); err == nil || !strings.Contains(err.Error(), "tts_workers") {
+		t.Fatalf("invalid tts_workers must fail, got %v", err)
+	}
+}
+
+func baseWithTranslation(translation map[string]any) map[string]any {
+	raw := syntheticManifest()
+	raw["localization"] = map[string]any{
+		"enabled":         true,
+		"target_language": "ru",
+		"translation":     translation,
+		"tts": map[string]any{
+			"engine": "piper", "default_voice": "ru-legacy",
+			"voices": []any{map[string]any{"id": "ru-legacy", "archive_url": "https://example.org/v.tar.gz", "sha256": strings.Repeat("a", 64)}},
+		},
+	}
+	return raw
 }
 
 func TestLoaderMissingFile(t *testing.T) {

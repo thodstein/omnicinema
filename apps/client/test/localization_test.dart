@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -25,6 +26,50 @@ class _MemoryStore implements HubSettingsStore {
 
 Map<String, String> _jsonHeaders(http.Request request) => {
   'content-type': 'application/json; charset=utf-8',
+};
+
+Map<String, dynamic> _cueJson({
+  int index = 1,
+  int cueIndex = 0,
+  int startMs = 1500,
+  int? endMs,
+  int startSample = 33075,
+  int samples = 37000,
+  int durationMs = 1678,
+  int? bytes,
+  bool trimmed = false,
+  String? clip,
+}) => {
+  'index': index,
+  'cue_index': cueIndex,
+  'start_ms': startMs,
+  'end_ms': endMs ?? startMs + durationMs,
+  'start_sample': startSample,
+  'samples': samples,
+  'duration_ms': durationMs,
+  'bytes': bytes ?? (44 + samples * 2),
+  'trimmed': trimmed,
+  'clip': clip ?? 'voice.cue.${index.toString().padLeft(5, '0')}.wav',
+};
+
+Map<String, dynamic> _manifestJson({List<Map<String, dynamic>>? cues}) => {
+  'format': 'oc-voice-cues-v1',
+  'version': 1,
+  'job_id': 'abcdef0123456789',
+  'voice': 'ru-irinia-medium',
+  'speed': 1.0,
+  'sample_rate': 22050,
+  'channels': 1,
+  'bits_per_sample': 16,
+  'container': 'wav',
+  'encoding': 'pcm_s16le',
+  'total_duration_ms': 5400000,
+  'total_speech_ms': 1234567,
+  'spoken_cues': 2,
+  'total_cues': 2,
+  'trimmed_cues': 0,
+  'total_bytes': 123456,
+  'cues': cues ?? [_cueJson()],
 };
 
 void main() {
@@ -331,6 +376,367 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Режим локализации'), findsOneWidget);
     expect(find.text('Субтитры + голос'), findsOneWidget);
+    controller.dispose();
+  });
+
+  test('parses new LocalizationResult and LocalizationInfo fields', () {
+    final result = LocalizationResult.fromJson({
+      'mode': 'both',
+      'target_language': 'ru',
+      'source_language': 'en',
+      'cues': 5,
+      'translated': true,
+      'subtitle_url': '/api/v1/localization/files/abcdef0123456789/subs.ru.vtt',
+      'audio_url': '/api/v1/localization/files/abcdef0123456789/voice.ru.wav',
+      'voice_manifest_url':
+          '/api/v1/localization/files/abcdef0123456789/voice.cues.json',
+      'voice_manifest_format': 'oc-voice-cues-v1',
+      'voice_cues': 4,
+    });
+    expect(result.hasVoiceManifest, isTrue);
+    expect(result.voiceManifestUrl, endsWith('voice.cues.json'));
+    expect(result.voiceManifestFormat, 'oc-voice-cues-v1');
+    expect(result.voiceCues, 4);
+    expect(result.hasAudio, isTrue);
+
+    final legacy = LocalizationResult.fromJson({
+      'mode': 'voice',
+      'audio_url': '/api/v1/localization/files/abcdef0123456789/voice.ru.wav',
+    });
+    expect(legacy.hasVoiceManifest, isFalse);
+    expect(legacy.voiceCues, 0);
+
+    final info = LocalizationInfo.fromJson({
+      'enabled': true,
+      'target_language': 'ru',
+      'voices': ['ru-irinia-medium'],
+      'modes': ['subtitles', 'voice', 'both'],
+      'voice_streaming': true,
+      'voice_manifest_format': 'oc-voice-cues-v1',
+      'translation_engine': 'bergamot',
+      'translation_fallback': true,
+    });
+    expect(info.voiceStreaming, isTrue);
+    expect(info.voiceManifestFormat, 'oc-voice-cues-v1');
+    expect(info.translationEngine, 'bergamot');
+    expect(info.translationFallback, isTrue);
+  });
+
+  test('VoiceCueManifest parses cues, activeAt/nextAt and clip paths', () {
+    final manifest = VoiceCueManifest.parse(
+      jsonEncode(
+        _manifestJson(
+          cues: [
+            _cueJson(index: 1, startMs: 1000, endMs: 2000, durationMs: 1000),
+            _cueJson(index: 2, startMs: 3000, endMs: 4000, durationMs: 1000),
+          ],
+        ),
+      ),
+    );
+    expect(manifest.jobId, 'abcdef0123456789');
+    expect(manifest.sampleRate, 22050);
+    expect(manifest.channels, 1);
+    expect(manifest.cues, hasLength(2));
+    expect(manifest.cues.first.clip, 'voice.cue.00001.wav');
+    expect(
+      manifest.clipPath('voice.cue.00001.wav'),
+      '/api/v1/localization/files/abcdef0123456789/voice.cue.00001.wav',
+    );
+    expect(
+      manifest.cues.first.clipPath('abcdef0123456789'),
+      '/api/v1/localization/files/abcdef0123456789/voice.cue.00001.wav',
+    );
+    expect(
+      VoiceCueManifest.clipPathFor('abcdef0123456789', 'voice.cue.00002.wav'),
+      '/api/v1/localization/files/abcdef0123456789/voice.cue.00002.wav',
+    );
+
+    expect(manifest.activeAt(const Duration(milliseconds: 999)), isNull);
+    expect(manifest.activeAt(const Duration(milliseconds: 1000))?.index, 1);
+    expect(manifest.activeAt(const Duration(milliseconds: 1999))?.index, 1);
+    expect(manifest.activeAt(const Duration(milliseconds: 2000)), isNull);
+    expect(manifest.activeAt(const Duration(milliseconds: 2999)), isNull);
+    expect(manifest.activeAt(const Duration(milliseconds: 3000))?.index, 2);
+    expect(manifest.activeAt(const Duration(milliseconds: 4000)), isNull);
+
+    expect(manifest.nextAt(const Duration(milliseconds: 500))?.index, 1);
+    expect(manifest.nextAt(const Duration(milliseconds: 1000))?.index, 2);
+    expect(manifest.nextAt(const Duration(milliseconds: 2500))?.index, 2);
+    expect(manifest.nextAt(const Duration(milliseconds: 4000)), isNull);
+
+    // Clip playback window ends after durationMs even if end_ms is later.
+    final shortClip = VoiceCueManifest.parse(
+      jsonEncode(
+        _manifestJson(
+          cues: [
+            _cueJson(index: 1, startMs: 1000, endMs: 3000, durationMs: 500),
+          ],
+        ),
+      ),
+    );
+    expect(shortClip.activeAt(const Duration(milliseconds: 1400))?.index, 1);
+    expect(shortClip.activeAt(const Duration(milliseconds: 1500)), isNull);
+  });
+
+  test('VoiceCueManifest rejects malformed manifests with Russian errors', () {
+    void expectInvalid(Map<String, dynamic> json, [String? substring]) {
+      expect(
+        () => VoiceCueManifest.fromJson(json),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            substring == null ? isNotEmpty : contains(substring),
+          ),
+        ),
+      );
+    }
+
+    expectInvalid({..._manifestJson(), 'format': 'other'}, 'формат');
+    expectInvalid({..._manifestJson(), 'version': 2}, 'версия');
+    expectInvalid({..._manifestJson(), 'job_id': 'not-a-job'}, 'идентификатор');
+    expectInvalid({..._manifestJson(), 'sample_rate': 4000}, 'диапазона');
+    expectInvalid({..._manifestJson(), 'channels': 2}, 'моно');
+    expectInvalid({..._manifestJson(), 'bits_per_sample': 8}, '16-бит');
+    expectInvalid(
+      _manifestJson(cues: [_cueJson(clip: '../evil.wav')]),
+      'имя клипа',
+    );
+    expectInvalid(
+      _manifestJson(
+        cues: [
+          _cueJson(index: 1),
+          _cueJson(index: 2, startMs: 5000, clip: 'voice.cue.00001.wav'),
+        ],
+      ),
+      'Дублирующийся',
+    );
+    expectInvalid(
+      _manifestJson(cues: [_cueJson(index: 1, samples: 0, bytes: 44)]),
+      'samples',
+    );
+    expectInvalid(_manifestJson(cues: [_cueJson(bytes: 100)]), 'размер клипа');
+    expectInvalid(
+      _manifestJson(cues: [_cueJson(index: 1, durationMs: 0)]),
+      'duration_ms',
+    );
+    expectInvalid(
+      _manifestJson(
+        cues: [
+          _cueJson(index: 1, startMs: 2000, endMs: 3000),
+          _cueJson(index: 2, startMs: 1500, endMs: 2500),
+        ],
+      ),
+      'убывает',
+    );
+    expectInvalid(
+      _manifestJson(
+        cues: [
+          _cueJson(index: 1, startMs: 1000, endMs: 3000, durationMs: 1500),
+          _cueJson(index: 2, startMs: 2000, endMs: 4000, durationMs: 1000),
+        ],
+      ),
+      'перекрываются',
+    );
+
+    // Overlapping source subtitle lines are valid when the actual clips do not
+    // overlap (backend trims clips to the next cue).
+    final overlappingSource = VoiceCueManifest.parse(
+      jsonEncode(
+        _manifestJson(
+          cues: [
+            _cueJson(index: 1, startMs: 1000, endMs: 4000, durationMs: 800),
+            _cueJson(index: 2, startMs: 2000, endMs: 5000, durationMs: 900),
+          ],
+        ),
+      ),
+    );
+    expect(overlappingSource.cues, hasLength(2));
+    expect(
+      overlappingSource.activeAt(const Duration(milliseconds: 2500))?.index,
+      2,
+    );
+
+    // Cue limit 20000 enforced before iterating items.
+    final tooMany = Map<String, dynamic>.from(_manifestJson());
+    tooMany['cues'] = List<Map<String, dynamic>>.filled(
+      VoiceCueManifest.maxCues + 1,
+      const {},
+    );
+    expectInvalid(tooMany, 'Слишком много реплик');
+
+    expect(
+      () => VoiceCueManifest.parse('not json'),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('повреждён'),
+        ),
+      ),
+    );
+    expect(
+      () => VoiceCueManifest.parse(' ' * (VoiceCueManifest.maxBytes + 1)),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('размера'),
+        ),
+      ),
+    );
+  });
+
+  test('fetchArtifactBytes sends Bearer and enforces size limits', () async {
+    const settings = HubSettings(
+      baseUrl: 'http://hub.example:8080',
+      token: 'hub-token',
+    );
+    final seen = <String>[];
+    final api = LocalizationApi(
+      client: MockClient((request) async {
+        seen.add('${request.method} ${request.url.path}');
+        expect(request.headers['Authorization'], 'Bearer hub-token');
+        if (request.url.path.endsWith('ok.wav')) {
+          final bytes = Uint8List.fromList([1, 2, 3, 4]);
+          return http.Response.bytes(
+            bytes,
+            200,
+            headers: {'content-length': '${bytes.length}'},
+          );
+        }
+        if (request.url.path.endsWith('big.wav')) {
+          return http.Response.bytes(
+            Uint8List(100),
+            200,
+            headers: {'content-length': '100'},
+          );
+        }
+        if (request.url.path.endsWith('declared.wav')) {
+          return http.Response.bytes(
+            Uint8List(4),
+            200,
+            headers: {'content-length': '100'},
+          );
+        }
+        if (request.url.path.endsWith('missing.wav')) {
+          return http.Response(
+            jsonEncode({'error': 'Файл не найден'}),
+            404,
+            headers: _jsonHeaders(request),
+          );
+        }
+        return http.Response('{"error":"not found"}', 404);
+      }),
+    );
+
+    final ok = await api.fetchArtifactBytes(
+      settings,
+      '/api/v1/localization/files/abcdef0123456789/ok.wav',
+    );
+    expect(ok, [1, 2, 3, 4]);
+    expect(seen.single, startsWith('GET /api/v1/localization/files/'));
+
+    await expectLater(
+      api.fetchArtifactBytes(
+        settings,
+        '/api/v1/localization/files/abcdef0123456789/big.wav',
+        maxBytes: 32,
+      ),
+      throwsA(
+        isA<LocalizationApiException>().having(
+          (e) => e.message,
+          'message',
+          contains('размер'),
+        ),
+      ),
+    );
+    await expectLater(
+      api.fetchArtifactBytes(
+        settings,
+        '/api/v1/localization/files/abcdef0123456789/declared.wav',
+        maxBytes: 32,
+      ),
+      throwsA(
+        isA<LocalizationApiException>().having(
+          (e) => e.message,
+          'message',
+          contains('размер'),
+        ),
+      ),
+    );
+    await expectLater(
+      api.fetchArtifactBytes(
+        settings,
+        '/api/v1/localization/files/abcdef0123456789/missing.wav',
+      ),
+      throwsA(
+        isA<LocalizationApiException>()
+            .having((e) => e.statusCode, 'statusCode', 404)
+            .having((e) => e.message, 'message', 'Файл не найден'),
+      ),
+    );
+  });
+
+  testWidgets('LocalizationScreen result shows cue voice manifest and engine', (
+    tester,
+  ) async {
+    final store = _MemoryStore(connected);
+    final api = LocalizationApi(
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v1/localization/config') {
+          return http.Response(
+            jsonEncode({
+              'enabled': true,
+              'target_language': 'ru',
+              'voices': ['ru-irinia-medium'],
+              'modes': ['subtitles', 'voice', 'both'],
+              'translation_engine': 'bergamot',
+            }),
+            200,
+            headers: _jsonHeaders(request),
+          );
+        }
+        return http.Response('{"error":"not found"}', 404);
+      }),
+    );
+    final controller = LocalizationController(api: api, store: store);
+    await controller.init();
+    controller.job = const LocalizationJob(
+      id: 'abcdef0123456789',
+      status: 'done',
+      progress: 100,
+      stage: 'Готово',
+      result: LocalizationResult(
+        mode: 'both',
+        targetLanguage: 'ru',
+        sourceLanguage: 'en',
+        cues: 5,
+        translated: true,
+        subtitleUrl: '/api/v1/localization/files/abcdef0123456789/subs.ru.vtt',
+        audioUrl: '/api/v1/localization/files/abcdef0123456789/voice.ru.wav',
+        voiceManifestUrl:
+            '/api/v1/localization/files/abcdef0123456789/voice.cues.json',
+        voiceManifestFormat: 'oc-voice-cues-v1',
+        voiceCues: 4,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: LocalizationScreen(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    final scrollable = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(
+      find.textContaining('Озвучка: по репликам'),
+      500,
+      scrollable: scrollable,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Озвучка: по репликам (4 клипов)'), findsOneWidget);
+    expect(find.textContaining('voice.cues.json'), findsOneWidget);
+    expect(find.text('Копировать ссылку манифеста'), findsOneWidget);
+    expect(find.textContaining('WAV (совместимость)'), findsOneWidget);
+    expect(find.textContaining('Переводчик: bergamot'), findsOneWidget);
     controller.dispose();
   });
 }

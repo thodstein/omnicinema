@@ -171,9 +171,20 @@ libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиоте�
   (`flutter_secure_storage`: Android Keystore / Windows DPAPI, ключ `vpn.singbox_config`, `SecureVpnConfigStore`);
   конфигурация не логируется; в `summary` попадают только теги outbounds; при необходимости — kill-switch/только-туннель
   через `disallow`/`includePackage`.
-- **Генератор конфигураций NahemVPN** (WARP-регистрация, `SingboxConfigGenerator`, Cloudflare Worker, PAC,
-  failover-движок) в OmniCinema не переносился: пользователь импортирует готовый sing-box JSON (например, собранный
-  RoadShield/вручную). Это отдельный возможный этап M7.6.
+- **Генератор конфигураций NahemVPN (M7.6 — сделано 2026-12-29):** `apps/client/lib/features/vpn/vpn_warp.dart`
+  (X25519, `POST https://api.cloudflareclient.com/v0a5641/reg`, ретраи 429/5xx/сеть, разбор `reserved`/IPv4/IPv6,
+  AmneziaWG-пресет, UDP-probe endpoint), `vpn_worker.dart` (Cloudflare VLESS Worker: UUID/домен/ProxyIP, WS/TLS,
+  early-data 2048, share-URI), `vpn_singbox_generator.dart` (актуальный sing-box 1.15 JSON: `endpoints` WireGuard,
+  typed DNS, `stack: "system"`, urltest WARP→Worker, селекторы Claude/Telegram/OpenAI/GoogleAI/YouTube с
+  `ai-leak-guard-block`, YouTube никогда не через Worker, smart/full маршрутизация), `vpn_pac_generator.dart`
+  (PAC по эталону RoadShield: AI Geo-Leak Guard, Telegram/YouTube/кастомные домены, без `dnsResolve`),
+  `vpn_generator_store.dart` (черновик в `flutter_secure_storage`), `vpn_generator_controller.dart` и экран
+  «Генератор профилей VPN» в настройках (регистрация WARP, проверка Worker `GET /`, генерация/применение через
+  `VpnController.saveConfigText`, предпросмотр и копирование PAC). `vpn_analysis.dart` понимает typed DNS и не даёт
+  ложных предупреждений для `dns-direct`/`dns-bootstrap` при `hijack-dns`. Тесты: `vpn_warp_test.dart` (23),
+  `vpn_singbox_generator_test.dart` (13), `vpn_pac_test.dart` (7), `vpn_generator_controller_test.dart` (10),
+  `vpn_generator_widget_test.dart` (6). Живая регистрация WARP и подключение на физическом arm64-устройстве —
+  BLOCKED (в локальной сети `api.cloudflareclient.com` недоступен по таймауту; на x86_64-эмуляторе нет arm64 libbox).
 - **Интеграция с Hub:** при подключённом VPN клиент может обращаться к домашнему Hub по туннельному адресу; split-tunnel
   парсеров на Hub (`PARSER_PROXY_URL`) остаётся обязательным.
 - **Проверка на устройстве:** после установки APK (arm64) импортировать тестовый sing-box JSON, подключить VPN,
@@ -196,5 +207,5 @@ libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиоте�
 - `docs/02_ARCHITECTURE.md` §8 (безопасность), §1.1 (сервисы).
 - `docs/03_SOURCES_AND_PARSERS.md` §4 (split-tunnel для парсеров).
 - `docs/05_ROADMAP_TASKS.md` M0, M6 (артефакты релиза), M7 (VPN-движок, desktop sidecar, каналы и подпись).
-- `docs/10_BACKLOG.md` — оставшиеся пункты (биометрия в самом конце, проверка на устройстве, источники, P8b).
+- `docs/10_BACKLOG.md` — актуальный статус и внешние ограничения (BLOCKED); все запланированные работы M0–M7/P8b закрыты.
 - `AGENTS.md` §7 (инструменты агента), §6 (протокол работы).

@@ -77,6 +77,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.POST("/localization/jobs", h.createLocalizationJob)
 	v1.GET("/localization/jobs/:id", h.getLocalizationJob)
 	v1.GET("/localization/files/:id/:name", h.localizationFile)
+	v1.HEAD("/localization/files/:id/:name", h.localizationFile)
 	v1.GET("/intro/markers", h.introMarkers)
 	vaultGroup := v1.Group("/vault", requireVaultToken(deps.VaultToken))
 	vaultGroup.GET("/adult/catalog", h.vaultCatalog)
@@ -368,16 +369,18 @@ func (h *handlers) localizationFile(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "RU-локализация не настроена"})
 		return
 	}
-	file, modTime, contentType, err := h.deps.Localization.OpenArtifact(c.Param("id"), c.Param("name"))
-	if err != nil {
+	artifact, err := h.deps.Localization.OpenArtifact(c.Param("id"), c.Param("name"))
+	if err != nil || artifact == nil || artifact.Reader == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "файл не найден"})
 		return
 	}
-	defer file.Close()
-	c.Header("Content-Type", contentType)
+	if artifact.Closer != nil {
+		defer func() { _ = artifact.Closer.Close() }()
+	}
+	c.Header("Content-Type", artifact.ContentType)
 	c.Header("Cache-Control", "private, max-age=3600")
 	c.Header("Content-Disposition", `inline; filename="`+sanitizeFilename(c.Param("name"))+`"`)
-	http.ServeContent(c.Writer, c.Request, c.Param("name"), modTime, file)
+	http.ServeContent(c.Writer, c.Request, c.Param("name"), artifact.ModTime, artifact.Reader)
 }
 
 func sanitizeFilename(name string) string {

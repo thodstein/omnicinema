@@ -2,31 +2,33 @@
 
 Персональный и семейный кроссплатформенный онлайн-кинотеатр без подписок и рекламы: **Mobile + Desktop + TV**.
 Единое ядро: Go Hub (агрегация каталогов, мульти-источники, RAM-стриминг BitTorrent через TorrServer, IPTV, AI-контент,
-изолированный 18+ Vault) + Flutter-клиент (Drift offline-first, синхронизация с PocketBase, `media_kit`/ExoPlayer).
+RU-локализация субтитров/озвучки, изолированный 18+ Vault) + Flutter-клиент (Drift offline-first, синхронизация с
+PocketBase, `media_kit`, встроенный VPN и генератор профилей).
 
 ## Стек
 
-| Слой           | Технологии                                                                      |
-| -------------- | ------------------------------------------------------------------------------- |
-| Backend (Hub)  | Go 1.23+, Gin/Fiber, Zap, ModernC SQLite, `errgroup`, без CGO и без Python      |
-| Клиент         | Flutter (Dart 3.x), Drift, PocketBase-синхронизация, `media_kit` / ExoPlayer    |
-| Инфраструктура | Docker Compose: Hub, TorrServer, Prowlarr, FlareSolverr, JacRed, PocketBase     |
-| Проверки       | `go vet`/`go test`, `flutter analyze`/`flutter test`, Rust CLI `tools/oc-guard` |
+| Слой           | Технологии                                                                                          |
+| -------------- | --------------------------------------------------------------------------------------------------- |
+| Backend (Hub)  | Go 1.23+, Gin, Zap, ModernC SQLite, `errgroup`, Bergamot WASM, Piper 1.9.2, без CGO и без Python    |
+| Клиент         | Flutter (Dart 3.x), Drift, PocketBase-синхронизация, `media_kit`, `local_auth`, sing-box/libbox VPN |
+| Инфраструктура | Docker Compose: Hub (`ubuntu:24.04`), TorrServer, Prowlarr, FlareSolverr, JacRed, PocketBase        |
+| Проверки       | `go vet`/`go test`, `flutter analyze`/`flutter test`, Rust CLI `tools/oc-guard`                     |
 
 ## Структура
 
 - `docs/` — ТЗ и рабочие документы: `01_PRD.md`, `02_ARCHITECTURE.md`, `03_SOURCES_AND_PARSERS.md`,
-  `04_UI_UX_AND_PROFILES.md`, `05_ROADMAP_TASKS.md`, `06_START_PROMPT.md`, `07_AGENT_TOOLING.md`, `AGENTS-MEMORY.md`.
-- `AGENTS.md` — правила для AI-агентов; `PROGRESS.md` — статус этапов M0–M6.
-- `backend/` — Go Hub (`api/openapi.yaml`, `config/sources.manifest.json`, далее `cmd/`, `internal/`, `Dockerfile`).
-- `apps/client/` — Flutter-приложение (создаётся на этапе M0).
+  `04_UI_UX_AND_PROFILES.md`, `05_ROADMAP_TASKS.md`, `06_START_PROMPT.md`, `07_AGENT_TOOLING.md`,
+  `08_UPDATES_AND_VPN.md`, `09_RU_LOCALIZATION.md`, `10_BACKLOG.md`, `AGENTS-MEMORY.md`.
+- `AGENTS.md` — правила для AI-агентов; `PROGRESS.md` — статус этапов M0–M7/P8b и журнал проверок.
+- `backend/` — Go Hub (`api/openapi.yaml`, `config/sources.manifest.json`, `cmd/`, `internal/`, `Dockerfile`).
+- `apps/client/` — Flutter-приложение (Mobile / Desktop / TV).
 - `docker-compose.yml`, `.env.example` — сервисный контур.
 - `scripts/`, `tools/oc-guard/` — guard-проверки репозитория (Rust + тонкий JS-лаунчер).
 - `.opencode/` — агенты, команды, плагины и навыки OpenCode для разработки.
 - `.github/workflows/build.yml` — CI/CD: кнопка **Run workflow** собирает Android Mobile/TV APK, Windows x64, Web/PWA,
   Docker-образ Hub и публикует релиз `auto-latest` (или стабильный релиз по тегу `vX.Y.Z`) с `omnicinema_update.json`.
 - Автообновление в приложении («Настройки → Обновления → Проверить обновления») работает через зеркала даже без VPN;
-  встроенный VPN заложен фундаментом (`docs/08_UPDATES_AND_VPN.md`).
+  встроенный VPN (Android libbox / desktop sidecar) и генератор профилей WARP/Worker/PAC — в «Настройках».
 
 ## Быстрый старт
 
@@ -34,10 +36,10 @@
 # Guard-проверки репозитория (сборка Rust CLI по требованию)
 node scripts/oc-guard.mjs all
 
-# Backend (после появления Go-модуля на M0)
+# Backend
 cd backend; go vet ./...; go test ./...
 
-# Клиент (после появления Flutter-проекта на M0)
+# Клиент
 cd apps/client; flutter analyze --no-pub; flutter test --no-pub
 ```
 

@@ -108,7 +108,8 @@ func (s *SplitTunnel) ShouldProxy(host string) bool {
 	if LocalHosts[host] {
 		return false
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	if ip := net.ParseIP(host); ip != nil &&
+		(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()) {
 		return false
 	}
 	return true

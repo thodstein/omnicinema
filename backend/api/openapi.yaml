@@ -145,8 +145,19 @@ components:
         source_language: { type: string }
         subtitle_format: { type: string }
         subtitle_url: { type: string }
-        audio_url: { type: string }
+        audio_url:
+          {
+            type: string,
+            description: "Виртуальный WAV-поток из cue-клипов (Range/HEAD поддерживаются); legacy-совместимость.",
+          }
         audio_format: { type: string }
+        voice_manifest_url:
+          {
+            type: string,
+            description: "Манифест озвучки по репликам (oc-voice-cues-v1) с URL клипов.",
+          }
+        voice_manifest_format: { type: string, enum: [oc-voice-cues-v1] }
+        voice_cues: { type: integer, minimum: 0 }
         voice: { type: string }
         speed: { type: number }
         cues: { type: integer }
@@ -427,6 +438,10 @@ paths:
                     items: { type: string, enum: [subtitles, voice, both] }
                   max_cues: { type: integer }
                   max_subtitle_bytes: { type: integer }
+                  voice_streaming: { type: boolean }
+                  voice_manifest_format: { type: string }
+                  translation_engine: { type: string }
+                  translation_fallback: { type: boolean }
         "503":
           description: RU localization is not configured.
 
@@ -470,7 +485,9 @@ paths:
 
   /localization/files/{id}/{name}:
     get:
-      summary: Download translated subtitles or synthesized voice track
+      summary:
+        Download translated subtitles, cue manifest/clips or the virtual/legacy
+        voice WAV stream
       parameters:
         - name: id
           in: path
@@ -482,10 +499,14 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Artifact file (VTT/SRT/ASS subtitles or WAV audio)
+          description:
+            Artifact file (VTT/SRT/ASS subtitles, voice.cues.json manifest,
+            voice.cue.NNNNN.wav clips or the Range-capable voice.ru.wav stream)
           content:
             application/octet-stream:
               schema: { type: string, format: binary }
+        "206":
+          description: Partial content (HTTP Range) for WAV/clips.
         "404":
           description: Artifact not found.
 

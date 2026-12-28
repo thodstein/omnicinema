@@ -1,9 +1,12 @@
 package localization
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path"
@@ -57,21 +60,24 @@ type JobRequest struct {
 
 // JobResult describes produced artifacts.
 type JobResult struct {
-	Mode             string               `json:"mode"`
-	TargetLanguage   string               `json:"target_language"`
-	SourceLanguage   string               `json:"source_language"`
-	SubtitleFormat   string               `json:"subtitle_format,omitempty"`
-	SubtitleURL      string               `json:"subtitle_url,omitempty"`
-	AudioURL         string               `json:"audio_url,omitempty"`
-	AudioFormat      string               `json:"audio_format,omitempty"`
-	Voice            string               `json:"voice,omitempty"`
-	Speed            float64              `json:"speed,omitempty"`
-	Cues             int                  `json:"cues"`
-	DurationSeconds  float64              `json:"duration_seconds,omitempty"`
-	Translated       bool                 `json:"translated"`
-	Degraded         bool                 `json:"degraded,omitempty"`
-	DegradedReason   string               `json:"degraded_reason,omitempty"`
-	SelectedSubtitle *subtitles.Candidate `json:"selected_subtitle,omitempty"`
+	Mode                string               `json:"mode"`
+	TargetLanguage      string               `json:"target_language"`
+	SourceLanguage      string               `json:"source_language"`
+	SubtitleFormat      string               `json:"subtitle_format,omitempty"`
+	SubtitleURL         string               `json:"subtitle_url,omitempty"`
+	AudioURL            string               `json:"audio_url,omitempty"`
+	AudioFormat         string               `json:"audio_format,omitempty"`
+	VoiceManifestURL    string               `json:"voice_manifest_url,omitempty"`
+	VoiceManifestFormat string               `json:"voice_manifest_format,omitempty"`
+	VoiceCues           int                  `json:"voice_cues,omitempty"`
+	Voice               string               `json:"voice,omitempty"`
+	Speed               float64              `json:"speed,omitempty"`
+	Cues                int                  `json:"cues"`
+	DurationSeconds     float64              `json:"duration_seconds,omitempty"`
+	Translated          bool                 `json:"translated"`
+	Degraded            bool                 `json:"degraded,omitempty"`
+	DegradedReason      string               `json:"degraded_reason,omitempty"`
+	SelectedSubtitle    *subtitles.Candidate `json:"selected_subtitle,omitempty"`
 }
 
 // Job is the persisted localization job state.
@@ -127,11 +133,23 @@ func (s *Service) CreateJob(req JobRequest) (*Job, error) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+	// Register the job goroutine under s.mu so Close cannot start waiting
+	// before the WaitGroup counter is incremented.
+	s.mu.Lock()
+	if s.shutting {
+		s.mu.Unlock()
+		return nil, errors.New("сервис локализации останавливается")
+	}
+	s.jobsWG.Add(1)
+	s.mu.Unlock()
 	s.jobsMu.Lock()
 	s.jobs[id] = job
 	s.jobsMu.Unlock()
 	s.saveJob(cloneJob(job))
-	go s.executeJob(id, normalized, comp)
+	go func() {
+		defer s.jobsWG.Done()
+		s.executeJob(id, normalized, comp)
+	}()
 	return cloneJob(job), nil
 }
 
@@ -238,12 +256,11 @@ func containsString(list []string, value string) bool {
 }
 
 func (s *Service) setJobError(jobID, message string) {
-	s.updateJob(jobID, func(j *Job) {
+	s.updateAndPersistJob(jobID, func(j *Job) {
 		j.Status = StatusError
 		j.Stage = "Ошибка"
 		j.Error = message
 	})
-	s.persistJob(jobID)
 }
 
 type subtitleInput struct {
@@ -451,7 +468,9 @@ func (s *Service) executeJob(jobID string, req JobRequest, comp Components) {
 	result.Degraded = degraded
 	result.DegradedReason = degradedReason
 
-	// 5. Optional voice track.
+	// 5. Optional voice track: per-cue clips + voice.cues.json manifest. The
+	// full voice.ru.wav is assembled virtually on demand (cue streaming), so no
+	// full WAV is written to disk.
 	if req.Mode == ModeVoice || req.Mode == ModeBoth {
 		if degraded {
 			if req.Mode == ModeVoice {
@@ -485,48 +504,72 @@ func (s *Service) executeJob(jobID string, req JobRequest, comp Components) {
 					j.Progress = pct
 				})
 			}
-			timeline, err := tts.BuildVoiceTimeline(ctx, comp.Synthesizer, outDoc.Cues, tts.TimelineOptions{
-				Voice:         req.Voice,
-				Speed:         req.Speed,
-				TotalDuration: time.Duration(req.DurationSeconds * float64(time.Second)),
-				Progress:      progressFn,
+			// Remove stale voice artifacts in case the directory was reused.
+			cleanupVoiceArtifacts(jobDir)
+			timeline, synthErr := tts.BuildCueClips(ctx, comp.Synthesizer, outDoc.Cues, tts.ClipOptions{
+				Voice:           req.Voice,
+				Speed:           req.Speed,
+				TotalDuration:   time.Duration(req.DurationSeconds * float64(time.Second)),
+				MaxDuration:     time.Duration(maxJobDurationSeconds) * time.Second,
+				MaxClipDuration: time.Duration(comp.MaxClipSeconds) * time.Second,
+				MaxTotalBytes:   comp.MaxAudioBytes,
+				Workers:         comp.TTSWorkers,
+				Progress:        progressFn,
+				WriteClip: func(info tts.ClipInfo, wav []byte) error {
+					clipName := fmt.Sprintf("voice.cue.%05d.wav", info.Index)
+					return writeJobFile(jobID, clipName, wav, jobDir)
+				},
 			})
-			if err != nil {
+			var voiceErr error
+			if synthErr != nil {
+				voiceErr = synthErr
+			} else {
+				manifest, buildErr := buildVoiceManifest(jobID, req, timeline)
+				if buildErr != nil {
+					voiceErr = buildErr
+				} else {
+					data, marshalErr := json.Marshal(manifest)
+					switch {
+					case marshalErr != nil:
+						voiceErr = fmt.Errorf("манифест озвучки: %w", marshalErr)
+					case len(data) > maxVoiceManifestBytes:
+						voiceErr = fmt.Errorf("манифест озвучки больше лимита %d байт", maxVoiceManifestBytes)
+					default:
+						if writeErr := writeJobFile(jobID, voiceManifestFileName, data, jobDir); writeErr != nil {
+							voiceErr = fmt.Errorf("не удалось сохранить манифест озвучки: %w", writeErr)
+						}
+					}
+				}
+			}
+			if voiceErr != nil {
+				cleanupVoiceArtifacts(jobDir)
 				if req.Mode == ModeVoice {
-					fail(fmt.Errorf("синтез голоса: %w", err))
+					fail(fmt.Errorf("озвучка: %w", voiceErr))
 					return
 				}
 				result.Degraded = true
-				result.DegradedReason = appendReason(result.DegradedReason, "озвучка недоступна: "+err.Error())
+				result.DegradedReason = appendReason(result.DegradedReason, "озвучка недоступна: "+voiceErr.Error())
 			} else {
-				audioName := "voice.ru.wav"
-				if err := writeJobFile(jobID, audioName, timeline.WAV, jobDir); err != nil {
-					if req.Mode == ModeVoice {
-						fail(fmt.Errorf("не удалось сохранить аудио: %w", err))
-						return
-					}
-					result.Degraded = true
-					result.DegradedReason = appendReason(result.DegradedReason, "не удалось сохранить аудио")
-				} else {
-					result.AudioURL = fileURL(jobID, audioName)
-					result.AudioFormat = "wav"
-					result.Voice = req.Voice
-					result.Speed = req.Speed
-					result.DurationSeconds = timeline.DurationSeconds
-				}
+				result.AudioURL = fileURL(jobID, voiceWAVFileName)
+				result.AudioFormat = "wav"
+				result.VoiceManifestURL = fileURL(jobID, voiceManifestFileName)
+				result.VoiceManifestFormat = VoiceManifestFormatV1
+				result.VoiceCues = len(timeline.Clips)
+				result.Voice = req.Voice
+				result.Speed = req.Speed
+				result.DurationSeconds = timeline.DurationSeconds
 			}
 		}
 	}
 
-	// 6. Complete.
-	s.updateJob(jobID, func(j *Job) {
+	// 6. Complete (persist before exposing the terminal state).
+	s.updateAndPersistJob(jobID, func(j *Job) {
 		j.Status = StatusDone
 		j.Stage = "Готово"
 		j.Progress = 100
 		j.Error = ""
 		j.Result = result
 	})
-	s.persistJob(jobID)
 }
 
 func appendReason(existing, addition string) string {
@@ -591,44 +634,145 @@ func (s *Service) GetJob(id string) (*Job, bool) {
 
 var errArtifactNotFound = ErrNotFound
 
-// OpenArtifact returns a produced file for a finished job.
-func (s *Service) OpenArtifact(jobID, name string) (*os.File, time.Time, string, error) {
-	job, ok := s.GetJob(jobID)
-	if !ok || job.Result == nil {
-		return nil, time.Time{}, "", errArtifactNotFound
+// cleanupVoiceArtifacts removes partial cue clips and manifests from a job
+// directory after synthesis/limit/save failures.
+func cleanupVoiceArtifacts(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
 	}
-	if !validArtifactName(name) {
-		return nil, time.Time{}, "", errArtifactNotFound
-	}
-	allowed := map[string]string{}
-	if job.Result.SubtitleURL != "" {
-		base := path.Base(job.Result.SubtitleURL)
-		allowed[base] = "text/plain; charset=utf-8"
-		if strings.HasSuffix(base, ".vtt") {
-			allowed[base] = "text/vtt; charset=utf-8"
-		} else if strings.HasSuffix(base, ".ass") {
-			allowed[base] = "text/x-ssa; charset=utf-8"
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == voiceManifestFileName || strings.HasPrefix(name, voiceManifestFileName+".") ||
+			voiceClipNameRe.MatchString(name) || strings.HasPrefix(name, "voice.cue.") {
+			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
-	if job.Result.AudioURL != "" {
-		base := path.Base(job.Result.AudioURL)
-		allowed[base] = "audio/wav"
-	}
-	contentType, ok := allowed[name]
-	if !ok {
-		return nil, time.Time{}, "", errArtifactNotFound
-	}
-	filePath := filepath.Join(s.jobDir(jobID), name)
-	f, err := os.Open(filePath)
+}
+
+// Artifact is a produced job artifact: a physical file or the virtual full
+// voice track assembled from cue clips. Closer may be nil.
+type Artifact struct {
+	Reader      io.ReadSeeker
+	Closer      io.Closer
+	ModTime     time.Time
+	ContentType string
+}
+
+func openPhysicalArtifact(dir, name, contentType string) (*Artifact, error) {
+	filePath := filepath.Join(dir, name)
+	file, err := os.Open(filePath)
 	if err != nil {
-		return nil, time.Time{}, "", errArtifactNotFound
+		return nil, errArtifactNotFound
 	}
-	info, err := f.Stat()
+	info, err := file.Stat()
 	if err != nil || info.IsDir() {
-		_ = f.Close()
-		return nil, time.Time{}, "", errArtifactNotFound
+		_ = file.Close()
+		return nil, errArtifactNotFound
 	}
-	return f, info.ModTime(), contentType, nil
+	return &Artifact{
+		Reader:      file,
+		Closer:      file,
+		ModTime:     info.ModTime(),
+		ContentType: contentType,
+	}, nil
+}
+
+// OpenArtifact returns a produced artifact for a finished job. Allowed names:
+// the job subtitle (subs.*), voice.cues.json, clips listed in the validated
+// voice manifest, and voice.ru.wav (virtual reader when a manifest exists,
+// otherwise the legacy physical file).
+func (s *Service) OpenArtifact(jobID, name string) (*Artifact, error) {
+	job, ok := s.GetJob(jobID)
+	if !ok || job.Result == nil {
+		return nil, errArtifactNotFound
+	}
+	if !validArtifactName(name) {
+		return nil, errArtifactNotFound
+	}
+	result := job.Result
+	dir := s.jobDir(jobID)
+
+	if result.SubtitleURL != "" && path.Base(result.SubtitleURL) == name {
+		contentType := "text/plain; charset=utf-8"
+		if strings.HasSuffix(name, ".vtt") {
+			contentType = "text/vtt; charset=utf-8"
+		} else if strings.HasSuffix(name, ".ass") {
+			contentType = "text/x-ssa; charset=utf-8"
+		}
+		return openPhysicalArtifact(dir, name, contentType)
+	}
+
+	manifestExpected := result.VoiceManifestURL != "" && path.Base(result.VoiceManifestURL) == voiceManifestFileName
+	if name == voiceManifestFileName {
+		if !manifestExpected {
+			return nil, errArtifactNotFound
+		}
+		if _, raw, err := loadVoiceManifest(dir, jobID); err == nil {
+			info, statErr := os.Stat(filepath.Join(dir, voiceManifestFileName))
+			if statErr != nil || info.IsDir() {
+				return nil, errArtifactNotFound
+			}
+			return &Artifact{
+				Reader:      bytes.NewReader(raw),
+				ModTime:     info.ModTime(),
+				ContentType: "application/json; charset=utf-8",
+			}, nil
+		}
+		return nil, errArtifactNotFound
+	}
+
+	if name == voiceWAVFileName {
+		audioAllowed := (result.AudioURL != "" && path.Base(result.AudioURL) == name) || manifestExpected
+		if !audioAllowed {
+			return nil, errArtifactNotFound
+		}
+		if manifestExpected {
+			manifest, _, err := loadVoiceManifest(dir, jobID)
+			if err != nil {
+				return nil, errArtifactNotFound
+			}
+			reader, readerErr := newVoiceWAVReader(dir, manifest)
+			if readerErr != nil {
+				return nil, errArtifactNotFound
+			}
+			modTime := time.Time{}
+			if info, statErr := os.Stat(filepath.Join(dir, voiceManifestFileName)); statErr == nil {
+				modTime = info.ModTime()
+			}
+			return &Artifact{
+				Reader:      reader,
+				Closer:      reader,
+				ModTime:     modTime,
+				ContentType: "audio/wav",
+			}, nil
+		}
+		// Legacy jobs (before cue streaming) stored voice.ru.wav on disk.
+		return openPhysicalArtifact(dir, name, "audio/wav")
+	}
+
+	if voiceClipNameRe.MatchString(name) {
+		if !manifestExpected {
+			return nil, errArtifactNotFound
+		}
+		manifest, _, err := loadVoiceManifest(dir, jobID)
+		if err != nil {
+			return nil, errArtifactNotFound
+		}
+		listed := false
+		for i := range manifest.Cues {
+			if manifest.Cues[i].Clip == name {
+				listed = true
+				break
+			}
+		}
+		if !listed {
+			return nil, errArtifactNotFound
+		}
+		return openPhysicalArtifact(dir, name, "audio/wav")
+	}
+
+	return nil, errArtifactNotFound
 }
 
 func validArtifactName(name string) bool {

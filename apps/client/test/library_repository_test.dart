@@ -154,14 +154,49 @@ void main() {
       voice: 'ru-irinia-medium',
       subtitleUrl: '/api/v1/localization/files/j1/subs.ru.vtt',
       audioUrl: '/api/v1/localization/files/j1/voice.ru.wav',
+      voiceManifestUrl: '/api/v1/localization/files/j1/voice.cues.json',
+      voiceManifest: '{"format":"oc-voice-cues-v1"}',
+      voiceFormat: 'oc-voice-cues-v1',
+      voiceCues: 3,
     );
     final cached = await repo.getLocalizationCache(key);
     expect(cached, isNotNull);
     expect(cached!.subtitleUrl, endsWith('subs.ru.vtt'));
     expect(cached.audioUrl, endsWith('voice.ru.wav'));
+    expect(cached.voiceManifestUrl, endsWith('voice.cues.json'));
+    expect(cached.voiceManifest, contains('oc-voice-cues-v1'));
+    expect(cached.voiceFormat, 'oc-voice-cues-v1');
+    expect(cached.voiceCues, 3);
     await repo.touchLocalizationCache(key);
+
+    await repo.saveLocalizationClip(
+      key,
+      'voice.cue.00001.wav',
+      filePath: '/tmp/voice.cue.00001.wav',
+      sizeBytes: 2048,
+    );
+    await repo.saveLocalizationClip(
+      key,
+      'voice.cue.00002.wav',
+      data: Uint8List.fromList([1, 2, 3]),
+      sizeBytes: 3,
+    );
+    expect(
+      await repo.getLocalizationClip(key, 'voice.cue.00001.wav'),
+      isNotNull,
+    );
+    expect((await repo.listLocalizationClips(key)), hasLength(2));
+    await repo.deleteLocalizationClips(key);
+    expect(await repo.listLocalizationClips(key), isEmpty);
+
+    await repo.saveLocalizationClip(
+      key,
+      'voice.cue.00003.wav',
+      data: Uint8List.fromList([4, 5]),
+    );
     await repo.clearLocalizationCache();
     expect(await repo.getLocalizationCache(key), isNull);
+    expect(await repo.listLocalizationClips(key), isEmpty);
   });
 
   test('vault profile is rejected for regular library storage', () async {
@@ -199,7 +234,7 @@ void main() {
     );
   });
 
-  test('schema v1 upgrades to v2 and keeps existing progress rows', () async {
+  test('schema v1 upgrades to v3 and keeps existing rows', () async {
     final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/legacy.sqlite');
@@ -220,24 +255,214 @@ void main() {
         duration_ms INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE bookmarks (
+        key TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL DEFAULT '',
+        poster_url TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        imdb_id TEXT NOT NULL DEFAULT '',
+        year INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE app_settings (
+        key TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE download_tasks (
+        id TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        poster_url TEXT NOT NULL DEFAULT '',
+        source_label TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        error TEXT NOT NULL DEFAULT '',
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        etag TEXT NOT NULL DEFAULT '',
+        supports_range INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE localization_cache (
+        cache_key TEXT NOT NULL PRIMARY KEY,
+        imdb_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL,
+        voice TEXT NOT NULL DEFAULT '',
+        speed REAL NOT NULL DEFAULT 1,
+        subtitle_url TEXT NOT NULL DEFAULT '',
+        audio_url TEXT NOT NULL DEFAULT '',
+        degraded INTEGER NOT NULL DEFAULT 0,
+        degraded_reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL,
+        artifact_version INTEGER NOT NULL DEFAULT 1
+      );
       INSERT INTO watch_progress (key, profile_type, media_id, title, position_ms, updated_at)
       VALUES ('standard|yts:1', 'standard', 'yts:1', 'Старый фильм', 90000, 1234);
+      INSERT INTO localization_cache (cache_key, mode, subtitle_url, created_at, updated_at, last_used_at)
+      VALUES ('legacy-key', 'both', '/legacy/subs.vtt', 1, 2, 3);
       PRAGMA user_version = 1;
     ''');
     legacy.close();
 
     final upgraded = AppDatabase(NativeDatabase(file));
     addTearDown(upgraded.close);
-    final row = await LibraryRepository(upgraded)
-        .getProgress('standard', 'yts:1');
+    final repo = LibraryRepository(upgraded);
+    final row = await repo.getProgress('standard', 'yts:1');
     expect(row, isNotNull);
     expect(row!.title, 'Старый фильм');
     expect(row.positionMs, 90000);
     expect(row.audioTrack, '');
     expect(row.subtitleTrack, '');
+    final cached = await repo.getLocalizationCache('legacy-key');
+    expect(cached, isNotNull);
+    expect(cached!.subtitleUrl, '/legacy/subs.vtt');
+    expect(cached.voiceManifestUrl, '');
+    expect(cached.voiceFormat, '');
+    expect(cached.voiceCues, 0);
+    await repo.saveLocalizationClip(
+      'legacy-key',
+      'voice.cue.00001.wav',
+      data: Uint8List.fromList([1, 2, 3]),
+    );
+    expect(
+      await repo.getLocalizationClip('legacy-key', 'voice.cue.00001.wav'),
+      isNotNull,
+    );
     final version = await upgraded
         .customSelect('PRAGMA user_version')
         .getSingle();
-    expect(version.data.values.first, 2);
+    expect(version.data.values.first, 3);
   });
+
+  test(
+    'schema v2 upgrades to v3 adding voice manifest columns and clips',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/v2.sqlite');
+      final legacy = sqlite.sqlite3.open(file.path);
+      legacy.execute('''
+      CREATE TABLE watch_progress (
+        key TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        episode_key TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL DEFAULT '',
+        poster_url TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        imdb_id TEXT NOT NULL DEFAULT '',
+        source_id TEXT NOT NULL DEFAULT '',
+        audio_track TEXT NOT NULL DEFAULT '',
+        subtitle_track TEXT NOT NULL DEFAULT '',
+        position_ms INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE bookmarks (
+        key TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL DEFAULT '',
+        poster_url TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        imdb_id TEXT NOT NULL DEFAULT '',
+        year INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE app_settings (
+        key TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE download_tasks (
+        id TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        poster_url TEXT NOT NULL DEFAULT '',
+        source_label TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        error TEXT NOT NULL DEFAULT '',
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        etag TEXT NOT NULL DEFAULT '',
+        supports_range INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE localization_cache (
+        cache_key TEXT NOT NULL PRIMARY KEY,
+        imdb_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL,
+        voice TEXT NOT NULL DEFAULT '',
+        speed REAL NOT NULL DEFAULT 1,
+        subtitle_url TEXT NOT NULL DEFAULT '',
+        audio_url TEXT NOT NULL DEFAULT '',
+        degraded INTEGER NOT NULL DEFAULT 0,
+        degraded_reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL,
+        artifact_version INTEGER NOT NULL DEFAULT 1
+      );
+      INSERT INTO watch_progress (key, profile_type, media_id, title, audio_track, subtitle_track, position_ms, updated_at)
+      VALUES ('standard|yts:2', 'standard', 'yts:2', 'Фильм v2', 'ru-dub', 'ru-forced', 42000, 1234);
+      INSERT INTO localization_cache (cache_key, mode, subtitle_url, audio_url, created_at, updated_at, last_used_at)
+      VALUES ('v2-key', 'both', '/v2/subs.vtt', '/v2/voice.wav', 1, 2, 3);
+      PRAGMA user_version = 2;
+    ''');
+      legacy.close();
+
+      final upgraded = AppDatabase(NativeDatabase(file));
+      addTearDown(upgraded.close);
+      final repo = LibraryRepository(upgraded);
+      final row = await repo.getProgress('standard', 'yts:2');
+      expect(row, isNotNull);
+      expect(row!.title, 'Фильм v2');
+      expect(row.audioTrack, 'ru-dub');
+      expect(row.subtitleTrack, 'ru-forced');
+      expect(row.positionMs, 42000);
+      final cached = await repo.getLocalizationCache('v2-key');
+      expect(cached, isNotNull);
+      expect(cached!.audioUrl, '/v2/voice.wav');
+      expect(cached.voiceManifestUrl, '');
+      expect(cached.voiceManifest, '');
+      expect(cached.voiceFormat, '');
+      expect(cached.voiceCues, 0);
+      await repo.saveLocalizationClip(
+        'v2-key',
+        'voice.cue.00001.wav',
+        data: Uint8List.fromList([7, 8]),
+      );
+      expect(
+        (await repo.getLocalizationClip('v2-key', 'voice.cue.00001.wav'))?.data,
+        [7, 8],
+      );
+      final version = await upgraded
+          .customSelect('PRAGMA user_version')
+          .getSingle();
+      expect(version.data.values.first, 3);
+    },
+  );
 }

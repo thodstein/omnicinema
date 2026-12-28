@@ -63,8 +63,9 @@ description: "Карта проекта OmniCinema для любой задач�
 - Go Hub — в `backend/` (Q2; так собирает `docker-compose.yml`), клиент — в `apps/client/`.
 - `sources.manifest.json` → `backend/config/`, `openapi.yaml` → `backend/api/`.
 - Q1: healthcheck 120 с (ТЗ) vs 15 мин (манифест) — берём значение манифеста.
-- Q3: tube-адаптеры не описаны в манифесте — контракт на M3.
-- Q4: `REPLACE_WITH_*` в фидах/плейлистах — пропускать/помечать, не дёргать.
+- Q3: tube-адаптеры описаны в `adult_vault_sources.tube_adapters` (закрыт в M3).
+- Q4: ✅ закрыт 2026-12-29 — реальные AI-фиды (Curious Refuge, AISTLabs, курируемый JSON) и `iptv_backup_general`;
+  защитная обработка `REPLACE_WITH_*` сохранена.
 - Q5: веса `Resolution_Weight` — предложение в `docs/03_SOURCES_AND_PARSERS.md` §2.
 - Q6: роутер (Gin/Fiber) и state-management клиента — решить на M0/M4 и записать в память.
 

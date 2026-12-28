@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -90,6 +92,103 @@ func TestParseFeedFormats(t *testing.T) {
 	}
 	if _, err := ParseFeed([]byte("")); err == nil {
 		t.Fatal("empty feed must fail")
+	}
+}
+
+func TestCuratedIndependentJSONFeedRepositoryFile(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "feeds", "ai_independent.json"))
+	if err != nil {
+		t.Fatalf("read curated feed: %v", err)
+	}
+	entries, err := ParseFeed(raw, "Independent", "4K")
+	if err != nil {
+		t.Fatalf("parse curated feed: %v", err)
+	}
+	if len(entries) < 8 {
+		t.Fatalf("curated feed entries = %d, want >= 8", len(entries))
+	}
+	for _, entry := range entries {
+		if entry.Title == "" || entry.URL == "" || entry.ThumbnailURL == "" || !strings.HasPrefix(entry.URL, "https://archive.org/details/") {
+			t.Fatalf("invalid curated entry: %+v", entry)
+		}
+	}
+}
+
+func TestParseRSSDescriptionImageAndJSONFeed10(t *testing.T) {
+	rss := `<?xml version="1.0"?><rss version="2.0"><channel><title>Archive</title>
+	  <item><title>AI Film</title><link>https://archive.org/details/ai-film</link>
+	  <guid>ai-film</guid><pubDate>Mon, 01 Dec 2026 10:00:00 GMT</pubDate>
+	  <description>&lt;img src="https://archive.org/services/img/ai-film"/&gt;&lt;p&gt;Made with Runway Gen-3&lt;/p&gt;</description>
+	  </item></channel></rss>`
+	entries, err := ParseFeed([]byte(rss))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("RSS image fallback: %v, %v", entries, err)
+	}
+	if entries[0].ThumbnailURL != "https://archive.org/services/img/ai-film" {
+		t.Fatalf("rss thumbnail = %q", entries[0].ThumbnailURL)
+	}
+	if len(entries[0].EngineTags) != 1 || entries[0].EngineTags[0] != "Runway" {
+		t.Fatalf("rss engine tags = %v", entries[0].EngineTags)
+	}
+
+	jsonFeed := `{
+	  "version": "https://jsonfeed.org/version/1.1",
+	  "title": "AI Creators",
+	  "items": [
+	    {
+	      "id": "https://aivideo.example/w/1",
+	      "url": "https://aivideo.example/w/1",
+	      "title": "Kling 3 short film",
+	      "summary": "A short made with Kling",
+	      "image": "https://aivideo.example/images/1.jpg",
+	      "date_published": "2026-12-20T10:00:00Z",
+	      "tags": ["AI", "Sci-Fi"]
+	    },
+	    {
+	      "id": "https://aivideo.example/w/2",
+	      "title": "Attachment poster film",
+	      "content_text": "Made with Sora",
+	      "date_modified": "2026-12-21T10:00:00Z",
+	      "attachments": [
+	        {"url": "https://aivideo.example/images/2.jpg", "mime_type": "image/jpeg"}
+	      ]
+	    }
+	  ]
+	}`
+	jsonEntries, err := ParseFeed([]byte(jsonFeed))
+	if err != nil || len(jsonEntries) != 2 {
+		t.Fatalf("JSON Feed 1.1: %v, %v", jsonEntries, err)
+	}
+	first := jsonEntries[0]
+	if first.ThumbnailURL != "https://aivideo.example/images/1.jpg" || first.Description != "A short made with Kling" || first.Published != "2026-12-20T10:00:00Z" {
+		t.Fatalf("standard JSON Feed fields not mapped: %+v", first)
+	}
+	if len(first.EngineTags) != 1 || first.EngineTags[0] != "Kling" {
+		t.Fatalf("json engine tags = %v", first.EngineTags)
+	}
+	second := jsonEntries[1]
+	if second.URL != "" || second.ThumbnailURL != "https://aivideo.example/images/2.jpg" || second.Published != "2026-12-21T10:00:00Z" || second.Description != "Made with Sora" {
+		t.Fatalf("attachment/date_modified mapping: %+v", second)
+	}
+	if len(second.EngineTags) != 1 || second.EngineTags[0] != "Sora" {
+		t.Fatalf("second json engine tags = %v", second.EngineTags)
+	}
+}
+
+func TestParseJSONFeedRejectsNonHTTPURLs(t *testing.T) {
+	raw := `{"items":[
+	  {"id":"x","title":"Bad scheme","url":"javascript:alert(1)","thumbnail_url":"data:image/png;base64,AA","image":"https://ok.example/img.jpg"},
+	  {"id":"y","title":"Bad thumb","url":"file:///etc/passwd","thumbnail_url":"javascript:x"}
+	]}`
+	entries, err := ParseFeed([]byte(raw))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("ParseFeed: %v, %v", entries, err)
+	}
+	if entries[0].URL != "" || entries[0].ThumbnailURL != "https://ok.example/img.jpg" {
+		t.Fatalf("non-HTTP URL/thumbnail must not leak, fallback image expected: %+v", entries[0])
+	}
+	if entries[1].URL != "" || entries[1].ThumbnailURL != "" {
+		t.Fatalf("non-HTTP URL/thumbnail accepted: %+v", entries[1])
 	}
 }
 

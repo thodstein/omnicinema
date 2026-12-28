@@ -161,6 +161,7 @@ abstract class PlaybackBackend extends ChangeNotifier {
     Duration? startPosition,
     Map<String, String>? headers,
     String? title,
+    bool autoPlay = true,
   });
 
   Future<void> play();

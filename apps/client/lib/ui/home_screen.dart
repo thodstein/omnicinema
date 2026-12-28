@@ -15,8 +15,10 @@ import '../features/downloads/downloads_screen.dart';
 import '../features/iptv/iptv_api.dart';
 import '../features/iptv/iptv_controller.dart';
 import '../features/iptv/iptv_screen.dart';
+import '../features/localization/localization_clip_cache.dart';
 import '../features/localization/localization_controller.dart';
 import '../features/localization/localization_screen.dart';
+import '../features/player/media_kit_backend.dart';
 import '../features/player/playback_backend.dart';
 import '../features/player/player_controller.dart';
 import '../features/player/player_screen.dart';
@@ -37,6 +39,7 @@ class HomeScreen extends StatefulWidget {
     this.downloads,
     this.profiles,
     this.vault,
+    this.clipCache,
     this.playerControllerBuilder,
   });
 
@@ -47,6 +50,7 @@ class HomeScreen extends StatefulWidget {
   final DownloadManager? downloads;
   final ProfileController? profiles;
   final VaultController? vault;
+  final LocalizationClipCache? clipCache;
 
   /// Test/override hook: builds the playback controller used by the player.
   final PlayerController Function()? playerControllerBuilder;
@@ -63,6 +67,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _libraryProfile = 'standard';
   bool _libraryLoading = false;
   IptvController? _iptv;
+  LocalizationClipCache? _clipCache;
   int _hiddenVaultTaps = 0;
   Timer? _hiddenVaultTimer;
 
@@ -111,6 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(_reloadLibrary());
     }
     if (oldWidget.library != widget.library) {
+      _clipCache = null;
       unawaited(_reloadLibrary());
     }
   }
@@ -467,12 +473,20 @@ class _HomeScreenState extends State<HomeScreen> {
       _showSnack('Плеер недоступен: не настроены Hub или RU-локализация');
       return null;
     }
+    final clipCache =
+        widget.clipCache ??
+        (_clipCache ??= createDefaultLocalizationClipCache(
+          library: widget.library,
+        ));
     return widget.playerControllerBuilder?.call() ??
         PlayerController(
           api: catalog.api,
           localizationApi: loc.api,
           hub: loc,
           library: widget.library,
+          clipCache: clipCache,
+          backendFactory: () => MediaKitBackend(video: true),
+          voiceBackendFactory: () => MediaKitBackend(video: false),
         );
   }
 

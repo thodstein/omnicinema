@@ -447,6 +447,12 @@ class _LocalizationScreenState extends State<LocalizationScreen> {
         ? _absoluteUrl(result.subtitleUrl)
         : '';
     final audioUrl = result.hasAudio ? _absoluteUrl(result.audioUrl) : '';
+    final voiceManifestUrl = result.hasVoiceManifest
+        ? _absoluteUrl(result.voiceManifestUrl)
+        : '';
+    final voiceClips = result.voiceCues > 0 ? result.voiceCues : result.cues;
+    final translationEngine =
+        widget.controller.info?.translationEngine.trim() ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -463,6 +469,13 @@ class _LocalizationScreenState extends State<LocalizationScreen> {
           '${result.durationSeconds > 0 ? ' • ${result.durationSeconds.toStringAsFixed(1)} с' : ''}',
           style: theme.textTheme.bodySmall,
         ),
+        if (translationEngine.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Переводчик: $translationEngine',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
         if (result.degraded) ...[
           const SizedBox(height: 6),
           Text(
@@ -525,10 +538,31 @@ class _LocalizationScreenState extends State<LocalizationScreen> {
               ),
             ),
         ],
+        if (voiceManifestUrl.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            'Озвучка: по репликам ($voiceClips клипов)',
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
+          SelectableText(
+            'Манифест озвучки: $voiceManifestUrl',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: () =>
+                _copy('Ссылка на манифест озвучки', voiceManifestUrl),
+            icon: const Icon(Icons.copy_outlined, size: 18),
+            label: const Text('Копировать ссылку манифеста'),
+          ),
+        ],
         if (audioUrl.isNotEmpty) ...[
           const SizedBox(height: 10),
           SelectableText(
-            'Голос (WAV): $audioUrl',
+            'Голос: WAV (совместимость) — $audioUrl',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 6),
@@ -539,7 +573,9 @@ class _LocalizationScreenState extends State<LocalizationScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Аудиодорожка готова для плеера (подключение плеера и приглушение оригинала — этап M5).',
+            voiceManifestUrl.isNotEmpty
+                ? 'WAV-дорожка остаётся для совместимости; плеер использует озвучку по репликам.'
+                : 'Голосовая дорожка WAV готова для плеера.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),

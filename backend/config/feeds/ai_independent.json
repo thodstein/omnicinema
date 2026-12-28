@@ -1,0 +1,78 @@
+{
+  "version": "oc-ai-feed-v1",
+  "title": "Independent AI Cinema — curated Archive feed",
+  "items": [
+    {
+      "id": "ia:my-boyfriend-is-a-superhero-abigail-a",
+      "title": "My Boyfriend is a Superhero!? (2025) — AI CG анимационный фильм",
+      "url": "https://archive.org/details/my-boyfriend-is-a-superhero-abigail-a",
+      "thumbnail_url": "https://archive.org/services/img/my-boyfriend-is-a-superhero-abigail-a",
+      "description": "Полнометражный AI CG анимационный фильм Hooroo Jackson с выбором протагониста. Independent AI feature film.",
+      "published": "2025-01-01",
+      "tags": ["Independent", "AI feature film", "AI animation"]
+    },
+    {
+      "id": "ia:window-seat-full-movie-july-23",
+      "title": "Window Seat (2023) — первый полностью AI feature film",
+      "url": "https://archive.org/details/window-seat-full-movie-july-23",
+      "thumbnail_url": "https://archive.org/services/img/window-seat-full-movie-july-23",
+      "description": "Первый полностью сгенерированный AI художественный фильм Hooroo Jackson.",
+      "published": "2023-07-23",
+      "tags": ["Independent", "AI feature film", "AI cinema"]
+    },
+    {
+      "id": "ia:dread-club-vampires-verdict-2024",
+      "title": "Dread Club: Vampire's Verdict (2024) — AI animated feature",
+      "url": "https://archive.org/details/dread-club-vampires-verdict-2024",
+      "thumbnail_url": "https://archive.org/services/img/dread-club-vampires-verdict-2024",
+      "description": "Полностью AI-анимированный полнометражный фильм Hooroo Jackson.",
+      "published": "2024-01-01",
+      "tags": ["Independent", "AI animated film", "AI feature film"]
+    },
+    {
+      "id": "ia:youtube-DHVNX-u0wMY",
+      "title": "Theseus 2077 — AI short film (Luma Dream Machine)",
+      "url": "https://archive.org/details/youtube-DHVNX-u0wMY",
+      "thumbnail_url": "https://archive.org/services/img/youtube-DHVNX-u0wMY",
+      "description": "Научно-фантастическая AI-короткометражка The Reel Robot, созданная с помощью Luma Dream Machine.",
+      "published": "2024-01-01",
+      "tags": ["Independent", "Sci-Fi", "AI short film"]
+    },
+    {
+      "id": "ia:the-day-the-world-prayed-2024-trailer-4-k-ai-short-film",
+      "title": "The Day The World Prayed (2024) — 4K AI short film trailer",
+      "url": "https://archive.org/details/the-day-the-world-prayed-2024-trailer-4-k-ai-short-film",
+      "thumbnail_url": "https://archive.org/services/img/the-day-the-world-prayed-2024-trailer-4-k-ai-short-film",
+      "description": "Трейлер 4K AI-короткометражки Particle Panic.",
+      "published": "2024-01-01",
+      "tags": ["Independent", "4K", "AI short film"]
+    },
+    {
+      "id": "ia:1984-george-orwells-last-man-full-film-tribute",
+      "title": "1984: George Orwell's Last Man — AI short film tribute",
+      "url": "https://archive.org/details/1984-george-orwells-last-man-full-film-tribute",
+      "thumbnail_url": "https://archive.org/services/img/1984-george-orwells-last-man-full-film-tribute",
+      "description": "AI-короткометражка-трибьют по мотивам Джорджа Оруэлла.",
+      "published": "2024-01-01",
+      "tags": ["Independent", "AI short film", "Drama"]
+    },
+    {
+      "id": "ia:project-20-03-2026",
+      "title": "Gnome Alone — AI short film",
+      "url": "https://archive.org/details/project-20-03-2026",
+      "thumbnail_url": "https://archive.org/services/img/project-20-03-2026",
+      "description": "AI-короткометражка MickeyMouseYTPFan: Chloe в ловушке.",
+      "published": "2026-03-20",
+      "tags": ["Independent", "AI short film", "Animation"]
+    },
+    {
+      "id": "ia:anime_paradise_pizzeria_short_film_AI",
+      "title": "Anime Paradise Pizzeria — AI short film",
+      "url": "https://archive.org/details/anime_paradise_pizzeria_short_film_AI",
+      "thumbnail_url": "https://archive.org/services/img/anime_paradise_pizzeria_short_film_AI",
+      "description": "Короткометражка ToonWorks Studios в аниме-стиле, созданная с использованием AI.",
+      "published": "2025-01-01",
+      "tags": ["Independent", "AI short film", "Anime"]
+    }
+  ]
+}

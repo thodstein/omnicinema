@@ -21,8 +21,8 @@ func (p PCM) Duration() float64 {
 	return float64(len(p.Samples)) / float64(p.SampleRate)
 }
 
-// ParseWAV decodes a RIFF/WAVE PCM file (16-bit or 8-bit PCM, mono or stereo)
-// into mono 16-bit samples.
+// ParseWAV decodes a RIFF/WAVE file (16/8-bit PCM or 32-bit IEEE float, mono
+// or stereo) into mono 16-bit samples. Piper 1.9+ emits IEEE float32 WAVs.
 func ParseWAV(data []byte) (PCM, error) {
 	if len(data) < 12 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
 		return PCM{}, errors.New("некорректный WAV: нет RIFF/WAVE заголовка")
@@ -67,8 +67,8 @@ func ParseWAV(data []byte) (PCM, error) {
 			offset++
 		}
 	}
-	if !foundFmt || audioFormat != 1 {
-		return PCM{}, errors.New("поддерживается только WAV PCM (format=1)")
+	if !foundFmt || (audioFormat != 1 && audioFormat != 3) {
+		return PCM{}, errors.New("поддерживается только WAV PCM (format=1) или IEEE float (format=3)")
 	}
 	if channels < 1 || channels > 2 || sampleRate <= 0 {
 		return PCM{}, fmt.Errorf("некорректные параметры WAV: channels=%d rate=%d", channels, sampleRate)
@@ -76,9 +76,41 @@ func ParseWAV(data []byte) (PCM, error) {
 	if len(pcmData) == 0 {
 		return PCM{}, errors.New("WAV не содержит аудиоданных")
 	}
-	samples := make([]int16, 0, len(pcmData)/(int(channels)*int(bitsPerSample)/8))
-	switch bitsPerSample {
-	case 16:
+	bytesPerSample := 0
+	if audioFormat == 3 {
+		if bitsPerSample != 32 {
+			return PCM{}, fmt.Errorf("неподдерживаемая разрядность IEEE float WAV: %d", bitsPerSample)
+		}
+		bytesPerSample = 4
+	} else {
+		switch bitsPerSample {
+		case 16:
+			bytesPerSample = 2
+		case 8:
+			bytesPerSample = 1
+		default:
+			return PCM{}, fmt.Errorf("неподдерживаемая разрядность WAV: %d", bitsPerSample)
+		}
+	}
+	samples := make([]int16, 0, len(pcmData)/(int(channels)*bytesPerSample))
+	switch {
+	case audioFormat == 3:
+		frame := int(channels) * 4
+		for i := 0; i+frame <= len(pcmData); i += frame {
+			var sum float64
+			for ch := 0; ch < int(channels); ch++ {
+				bits := binary.LittleEndian.Uint32(pcmData[i+ch*4 : i+ch*4+4])
+				sum += float64(math.Float32frombits(bits))
+			}
+			value := sum / float64(channels)
+			if value > 1 {
+				value = 1
+			} else if value < -1 {
+				value = -1
+			}
+			samples = append(samples, int16(math.Round(value*32767)))
+		}
+	case bitsPerSample == 16:
 		frame := int(channels) * 2
 		for i := 0; i+frame <= len(pcmData); i += frame {
 			var sum int32
@@ -87,7 +119,7 @@ func ParseWAV(data []byte) (PCM, error) {
 			}
 			samples = append(samples, int16(sum/int32(channels)))
 		}
-	case 8:
+	case bitsPerSample == 8:
 		frame := int(channels)
 		for i := 0; i+frame <= len(pcmData); i += frame {
 			var sum int32

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -220,27 +221,66 @@ type LocalizationModel struct {
 	VocabSHA256 string `json:"vocab_sha256,omitempty"`
 }
 
-// LocalizationVoice declares a Piper voice archive (tar.gz with onnx+json).
+// LocalizationVoice declares a Piper voice: either a tar.gz archive with
+// *.onnx + *.onnx.json or direct model/config files. Binary is "embedded"
+// (default legacy Piper binary) or "external" (Piper 1.9+ binary declared in
+// tts.binaries).
 type LocalizationVoice struct {
-	ID         string `json:"id"`
-	Language   string `json:"language,omitempty"`
-	ArchiveURL string `json:"archive_url"`
-	SHA256     string `json:"sha256,omitempty"`
+	ID           string `json:"id"`
+	Language     string `json:"language,omitempty"`
+	ArchiveURL   string `json:"archive_url,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+	ModelURL     string `json:"model_url,omitempty"`
+	ConfigURL    string `json:"config_url,omitempty"`
+	ModelSHA256  string `json:"model_sha256,omitempty"`
+	ConfigSHA256 string `json:"config_sha256,omitempty"`
+	Binary       string `json:"binary,omitempty"`
 }
 
-// LocalizationTranslation configures the embedded translator.
+// LocalizationLLM configures the optional OpenAI-compatible translator.
+// API keys are never stored inline: only env variable names are allowed.
+type LocalizationLLM struct {
+	Enabled       bool   `json:"enabled"`
+	BaseURL       string `json:"base_url,omitempty"`
+	BaseURLEnv    string `json:"base_url_env,omitempty"`
+	APIKeyEnv     string `json:"api_key_env,omitempty"`
+	Model         string `json:"model,omitempty"`
+	TimeoutMS     int    `json:"timeout_ms,omitempty"`
+	MaxBatch      int    `json:"max_batch,omitempty"`
+	MaxBatchChars int    `json:"max_batch_chars,omitempty"`
+	MaxRetries    *int   `json:"max_retries,omitempty"`
+}
+
+// LocalizationTranslation configures the embedded/optional translator.
 type LocalizationTranslation struct {
-	Engine        string              `json:"engine"`
-	Models        []LocalizationModel `json:"models,omitempty"`
-	AllowDownload bool                `json:"allow_download,omitempty"`
+	Engine             string              `json:"engine"`
+	Models             []LocalizationModel `json:"models,omitempty"`
+	AllowDownload      bool                `json:"allow_download,omitempty"`
+	FallbackToBergamot *bool               `json:"fallback_to_bergamot,omitempty"`
+	LLM                *LocalizationLLM    `json:"llm,omitempty"`
+}
+
+// LocalizationPiperBinary declares an externally downloaded Piper 1.9+ binary
+// archive (only HTTPS + mandatory SHA-256; extracted under LOCALIZATION_DIR).
+type LocalizationPiperBinary struct {
+	OS                string `json:"os"`
+	Version           string `json:"version,omitempty"`
+	URL               string `json:"url"`
+	SHA256            string `json:"sha256"`
+	Archive           string `json:"archive"`
+	Exe               string `json:"exe"`
+	EspeakData        string `json:"espeak_data,omitempty"`
+	MaxArchiveBytes   int64  `json:"max_archive_bytes,omitempty"`
+	MaxExtractedBytes int64  `json:"max_extracted_bytes,omitempty"`
 }
 
 // LocalizationTTS configures voice synthesis.
 type LocalizationTTS struct {
-	Engine        string              `json:"engine"`
-	DefaultVoice  string              `json:"default_voice"`
-	Voices        []LocalizationVoice `json:"voices"`
-	AllowDownload bool                `json:"allow_download,omitempty"`
+	Engine        string                    `json:"engine"`
+	DefaultVoice  string                    `json:"default_voice"`
+	Voices        []LocalizationVoice       `json:"voices"`
+	Binaries      []LocalizationPiperBinary `json:"binaries,omitempty"`
+	AllowDownload bool                      `json:"allow_download,omitempty"`
 }
 
 // LocalizationLimits bounds subtitle sizes and job resources.
@@ -249,6 +289,10 @@ type LocalizationLimits struct {
 	MaxSubtitleBytes int64 `json:"max_subtitle_bytes,omitempty"`
 	MaxJobs          int   `json:"max_jobs,omitempty"`
 	JobTTLHours      int   `json:"job_ttl_hours,omitempty"`
+	TTSWorkers       int   `json:"tts_workers,omitempty"`
+	TTSConcurrency   int   `json:"tts_concurrency,omitempty"`
+	MaxClipSeconds   int   `json:"max_clip_seconds,omitempty"`
+	MaxAudioBytes    int64 `json:"max_audio_bytes,omitempty"`
 }
 
 // LocalizationConfig groups RU-localization settings (subtitles + voice).
@@ -331,7 +375,93 @@ func (m *Manifest) KidsGenres() []int {
 	return []int{16, 10751}
 }
 
-var semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+var (
+	semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	envNameRe     = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,63}$`)
+	sha256Re      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	voiceIDRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
+
+const (
+	llmAPIKeyEnvAllowlist  = "LLM_TRANSLATION_API_KEY"
+	llmBaseURLEnvAllowlist = "LLM_TRANSLATION_BASE_URL"
+)
+
+func isPrivateOrLocalHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if host == "" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+	}
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") ||
+		strings.HasSuffix(host, ".internal") || !strings.Contains(host, ".")
+}
+
+// isPublicHTTPSURL accepts only HTTPS URLs with a public host and no userinfo.
+// Local/private HTTP endpoints may be supplied by local environment variables,
+// but never by a (potentially remote) manifest.
+func isPublicHTTPSURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	return !isPrivateOrLocalHost(parsed.Hostname())
+}
+
+func isSafeRelativePath(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\\:") {
+		return false
+	}
+	for _, part := range strings.Split(value, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func rejectInlineLLMSecrets(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		return nil
+	}
+	var walk func(any, string) error
+	walk = func(node any, path string) error {
+		switch typed := node.(type) {
+		case map[string]any:
+			for key, value := range typed {
+				lower := strings.ToLower(strings.TrimSpace(key))
+				switch lower {
+				case "api_key", "api-key", "apikey", "x-api-key", "llm_api_key", "client_secret",
+					"token", "secret", "password", "authorization", "bearer":
+					label := path
+					if label != "" {
+						label += "."
+					}
+					return fmt.Errorf("секрет %s%s нельзя хранить в манифесте — используйте api_key_env", label, key)
+				}
+				if err := walk(value, path+"."+key); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for i, value := range typed {
+				if err := walk(value, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(root, "")
+}
 
 // kidsCertAllowlist is the fixed TZ white-list; manifests can only narrow it.
 var kidsCertAllowlist = map[string]bool{
@@ -375,6 +505,9 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 	var errs []string
 	var warnings []string
 	addErr := func(format string, args ...any) { errs = append(errs, fmt.Sprintf(format, args...)) }
+	if err := rejectInlineLLMSecrets(raw); err != nil {
+		addErr("манифест: %v", err)
+	}
 
 	if !semverPattern.MatchString(m.ManifestVersion) {
 		addErr("manifest_version %q не в формате X.Y.Z", m.ManifestVersion)
@@ -685,10 +818,50 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		if engine == "" {
 			engine = "bergamot"
 		}
-		if engine != "bergamot" {
-			addErr("localization.translation.engine: поддерживается только bergamot (получено %q)", loc.Translation.Engine)
+		if engine == "openai_compatible" {
+			engine = "llm"
 		}
-		if len(loc.Translation.Models) == 0 {
+		if engine != "bergamot" && engine != "llm" {
+			addErr("localization.translation.engine: поддерживается bergamot, llm или openai_compatible (получено %q)", loc.Translation.Engine)
+		}
+		fallback := loc.Translation.FallbackToBergamot == nil || *loc.Translation.FallbackToBergamot
+		if engine == "llm" {
+			llmCfg := loc.Translation.LLM
+			if llmCfg == nil || !llmCfg.Enabled {
+				addErr("localization.translation.llm: для engine=llm требуется объект llm с enabled=true")
+			} else {
+				if strings.TrimSpace(llmCfg.Model) == "" {
+					addErr("localization.translation.llm.model обязателен при engine=llm")
+				}
+				if strings.TrimSpace(llmCfg.BaseURL) == "" && strings.TrimSpace(llmCfg.BaseURLEnv) == "" {
+					addErr("localization.translation.llm: нужен base_url или base_url_env")
+				}
+				if baseURL := strings.TrimSpace(llmCfg.BaseURL); baseURL != "" && (!isPublicHTTPSURL(baseURL) || IsPlaceholder(baseURL)) {
+					addErr("localization.translation.llm.base_url должен быть публичным https:// URL (локальный endpoint задавайте через base_url_env)")
+				}
+				if envName := strings.TrimSpace(llmCfg.APIKeyEnv); envName != llmAPIKeyEnvAllowlist || !envNameRe.MatchString(envName) {
+					addErr("localization.translation.llm.api_key_env: разрешена только переменная %s", llmAPIKeyEnvAllowlist)
+				}
+				if envName := strings.TrimSpace(llmCfg.BaseURLEnv); envName != "" && (envName != llmBaseURLEnvAllowlist || !envNameRe.MatchString(envName)) {
+					addErr("localization.translation.llm.base_url_env: разрешена только переменная %s", llmBaseURLEnvAllowlist)
+				}
+				if llmCfg.TimeoutMS != 0 && (llmCfg.TimeoutMS < 1000 || llmCfg.TimeoutMS > 120000) {
+					addErr("localization.translation.llm.timeout_ms должен быть 0 или 1000..120000")
+				}
+				if llmCfg.MaxBatch != 0 && (llmCfg.MaxBatch < 1 || llmCfg.MaxBatch > 64) {
+					addErr("localization.translation.llm.max_batch должен быть 0 или 1..64")
+				}
+				if llmCfg.MaxBatchChars != 0 && (llmCfg.MaxBatchChars < 200 || llmCfg.MaxBatchChars > 32000) {
+					addErr("localization.translation.llm.max_batch_chars должен быть 0 или 200..32000")
+				}
+				if llmCfg.MaxRetries != nil && (*llmCfg.MaxRetries < 0 || *llmCfg.MaxRetries > 3) {
+					addErr("localization.translation.llm.max_retries должен быть 0..3")
+				}
+			}
+		} else if loc.Translation.LLM != nil && loc.Translation.LLM.Enabled {
+			addErr("localization.translation.llm.enabled=true требует engine=llm (или openai_compatible)")
+		}
+		if len(loc.Translation.Models) == 0 && (engine == "bergamot" || fallback) {
 			addErr("localization.translation.models: нужна хотя бы одна модель перевода (например en->ru)")
 		}
 		seenPair := map[string]bool{}
@@ -735,22 +908,109 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("localization.tts.voices[%d]: пустой id", i)
 				continue
 			}
+			if !voiceIDRe.MatchString(id) {
+				addErr("localization.tts.voices[%d]: некорректный id %q (только буквы/цифры/._-, без ведущей точки)", i, id)
+			}
 			if seenVoice[id] {
 				addErr("localization.tts.voices: дублирующийся id %q", id)
 			}
 			seenVoice[id] = true
-			if !isHTTPURL(voice.ArchiveURL) {
-				addErr("localization.tts.voices.%s: archive_url должен быть абсолютным http(s) URL", id)
+			binaryKind := strings.ToLower(strings.TrimSpace(voice.Binary))
+			if binaryKind == "" {
+				binaryKind = "embedded"
 			}
-			if strings.TrimSpace(voice.SHA256) != "" && len(strings.TrimSpace(voice.SHA256)) != 64 {
-				addErr("localization.tts.voices.%s: sha256 должен быть 64 hex-символа", id)
+			if binaryKind != "embedded" && binaryKind != "external" {
+				addErr("localization.tts.voices.%s: binary должен быть embedded или external", id)
+			}
+			directModel := strings.TrimSpace(voice.ModelURL) != "" || strings.TrimSpace(voice.ConfigURL) != ""
+			if strings.TrimSpace(voice.ArchiveURL) == "" && !directModel {
+				addErr("localization.tts.voices.%s: нужен archive_url или model_url+config_url", id)
+			}
+			archiveURL := strings.TrimSpace(voice.ArchiveURL)
+			if archiveURL != "" {
+				if !isPublicHTTPSURL(archiveURL) || IsPlaceholder(archiveURL) {
+					addErr("localization.tts.voices.%s: archive_url должен быть публичным https:// URL", id)
+				}
+				if !sha256Re.MatchString(strings.ToLower(strings.TrimSpace(voice.SHA256))) {
+					addErr("localization.tts.voices.%s: sha256 архива голоса обязателен (64 hex-символа)", id)
+				}
+			}
+			if directModel {
+				if !isPublicHTTPSURL(voice.ModelURL) || IsPlaceholder(voice.ModelURL) || !isPublicHTTPSURL(voice.ConfigURL) || IsPlaceholder(voice.ConfigURL) {
+					addErr("localization.tts.voices.%s: model_url и config_url должны быть публичными https:// URL", id)
+				}
+				if !sha256Re.MatchString(strings.ToLower(strings.TrimSpace(voice.ModelSHA256))) {
+					addErr("localization.tts.voices.%s: model_sha256 обязателен (64 hex-символа)", id)
+				}
+				if !sha256Re.MatchString(strings.ToLower(strings.TrimSpace(voice.ConfigSHA256))) {
+					addErr("localization.tts.voices.%s: config_sha256 обязателен (64 hex-символа)", id)
+				}
+			}
+			for _, hash := range []string{voice.SHA256, voice.ModelSHA256, voice.ConfigSHA256} {
+				if trimmed := strings.TrimSpace(hash); trimmed != "" && !sha256Re.MatchString(strings.ToLower(trimmed)) {
+					addErr("localization.tts.voices.%s: sha256 должен быть 64 hex-символа", id)
+				}
 			}
 		}
 		if len(seenVoice) > 0 && !seenVoice[strings.TrimSpace(loc.TTS.DefaultVoice)] {
 			addErr("localization.tts.default_voice %q не найден в voices", loc.TTS.DefaultVoice)
 		}
+		hasExternalVoice := false
+		for _, voice := range loc.TTS.Voices {
+			if strings.EqualFold(strings.TrimSpace(voice.Binary), "external") {
+				hasExternalVoice = true
+			}
+		}
+		if hasExternalVoice && len(loc.TTS.Binaries) == 0 {
+			addErr("localization.tts.binaries: для голосов с binary=external нужен хотя бы один бинарник Piper 1.9+")
+		}
+		seenBinaryOS := map[string]bool{}
+		for i, bin := range loc.TTS.Binaries {
+			osName := strings.ToLower(strings.TrimSpace(bin.OS))
+			if osName != "windows" && osName != "linux" {
+				addErr("localization.tts.binaries[%d]: os должен быть windows или linux", i)
+			}
+			if seenBinaryOS[osName] {
+				addErr("localization.tts.binaries: дублирующийся os %q", osName)
+			}
+			seenBinaryOS[osName] = true
+			if !isPublicHTTPSURL(bin.URL) || IsPlaceholder(bin.URL) {
+				addErr("localization.tts.binaries[%d]: url должен быть публичным https:// URL", i)
+			}
+			if !sha256Re.MatchString(strings.ToLower(strings.TrimSpace(bin.SHA256))) {
+				addErr("localization.tts.binaries[%d]: sha256 обязателен (64 hex-символа)", i)
+			}
+			archive := strings.ToLower(strings.TrimSpace(bin.Archive))
+			if archive != "zip" && archive != "tar.gz" {
+				addErr("localization.tts.binaries[%d]: archive должен быть zip или tar.gz", i)
+			}
+			if !isSafeRelativePath(bin.Exe) {
+				addErr("localization.tts.binaries[%d]: exe должен быть безопасным относительным путём", i)
+			}
+			if strings.TrimSpace(bin.EspeakData) != "" && !isSafeRelativePath(bin.EspeakData) {
+				addErr("localization.tts.binaries[%d]: espeak_data должен быть безопасным относительным путём", i)
+			}
+			if bin.MaxArchiveBytes < 0 || bin.MaxArchiveBytes > 200<<20 {
+				addErr("localization.tts.binaries[%d]: max_archive_bytes вне диапазона 0..209715200", i)
+			}
+			if bin.MaxExtractedBytes < 0 || bin.MaxExtractedBytes > 400<<20 {
+				addErr("localization.tts.binaries[%d]: max_extracted_bytes вне диапазона 0..419430400", i)
+			}
+		}
 		if loc.Limits.MaxCues < 0 || loc.Limits.MaxSubtitleBytes < 0 || loc.Limits.MaxJobs < 0 || loc.Limits.JobTTLHours < 0 {
 			addErr("localization.limits: отрицательные значения недопустимы")
+		}
+		if loc.Limits.TTSWorkers < 0 || loc.Limits.TTSWorkers > 4 {
+			addErr("localization.limits.tts_workers должен быть 0..4")
+		}
+		if loc.Limits.TTSConcurrency < 0 || loc.Limits.TTSConcurrency > 8 {
+			addErr("localization.limits.tts_concurrency должен быть 0..8")
+		}
+		if loc.Limits.MaxClipSeconds < 0 || loc.Limits.MaxClipSeconds > 120 {
+			addErr("localization.limits.max_clip_seconds должен быть 0..120")
+		}
+		if loc.Limits.MaxAudioBytes < 0 || loc.Limits.MaxAudioBytes > 2<<30 {
+			addErr("localization.limits.max_audio_bytes должен быть 0..2147483648")
 		}
 	}
 

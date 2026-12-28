@@ -2846,6 +2846,54 @@ class $LocalizationCacheTable extends LocalizationCache
     requiredDuringInsert: false,
     defaultValue: const Constant(''),
   );
+  static const VerificationMeta _voiceManifestUrlMeta = const VerificationMeta(
+    'voiceManifestUrl',
+  );
+  @override
+  late final GeneratedColumn<String> voiceManifestUrl = GeneratedColumn<String>(
+    'voice_manifest_url',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _voiceManifestMeta = const VerificationMeta(
+    'voiceManifest',
+  );
+  @override
+  late final GeneratedColumn<String> voiceManifest = GeneratedColumn<String>(
+    'voice_manifest',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _voiceFormatMeta = const VerificationMeta(
+    'voiceFormat',
+  );
+  @override
+  late final GeneratedColumn<String> voiceFormat = GeneratedColumn<String>(
+    'voice_format',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _voiceCuesMeta = const VerificationMeta(
+    'voiceCues',
+  );
+  @override
+  late final GeneratedColumn<int> voiceCues = GeneratedColumn<int>(
+    'voice_cues',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
   static const VerificationMeta _degradedMeta = const VerificationMeta(
     'degraded',
   );
@@ -2928,6 +2976,10 @@ class $LocalizationCacheTable extends LocalizationCache
     speed,
     subtitleUrl,
     audioUrl,
+    voiceManifestUrl,
+    voiceManifest,
+    voiceFormat,
+    voiceCues,
     degraded,
     degradedReason,
     createdAt,
@@ -3000,6 +3052,39 @@ class $LocalizationCacheTable extends LocalizationCache
       context.handle(
         _audioUrlMeta,
         audioUrl.isAcceptableOrUnknown(data['audio_url']!, _audioUrlMeta),
+      );
+    }
+    if (data.containsKey('voice_manifest_url')) {
+      context.handle(
+        _voiceManifestUrlMeta,
+        voiceManifestUrl.isAcceptableOrUnknown(
+          data['voice_manifest_url']!,
+          _voiceManifestUrlMeta,
+        ),
+      );
+    }
+    if (data.containsKey('voice_manifest')) {
+      context.handle(
+        _voiceManifestMeta,
+        voiceManifest.isAcceptableOrUnknown(
+          data['voice_manifest']!,
+          _voiceManifestMeta,
+        ),
+      );
+    }
+    if (data.containsKey('voice_format')) {
+      context.handle(
+        _voiceFormatMeta,
+        voiceFormat.isAcceptableOrUnknown(
+          data['voice_format']!,
+          _voiceFormatMeta,
+        ),
+      );
+    }
+    if (data.containsKey('voice_cues')) {
+      context.handle(
+        _voiceCuesMeta,
+        voiceCues.isAcceptableOrUnknown(data['voice_cues']!, _voiceCuesMeta),
       );
     }
     if (data.containsKey('degraded')) {
@@ -3094,6 +3179,22 @@ class $LocalizationCacheTable extends LocalizationCache
         DriftSqlType.string,
         data['${effectivePrefix}audio_url'],
       )!,
+      voiceManifestUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}voice_manifest_url'],
+      )!,
+      voiceManifest: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}voice_manifest'],
+      )!,
+      voiceFormat: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}voice_format'],
+      )!,
+      voiceCues: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}voice_cues'],
+      )!,
       degraded: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}degraded'],
@@ -3137,6 +3238,10 @@ class LocalizationCacheData extends DataClass
   final double speed;
   final String subtitleUrl;
   final String audioUrl;
+  final String voiceManifestUrl;
+  final String voiceManifest;
+  final String voiceFormat;
+  final int voiceCues;
   final bool degraded;
   final String degradedReason;
   final int createdAt;
@@ -3152,6 +3257,10 @@ class LocalizationCacheData extends DataClass
     required this.speed,
     required this.subtitleUrl,
     required this.audioUrl,
+    required this.voiceManifestUrl,
+    required this.voiceManifest,
+    required this.voiceFormat,
+    required this.voiceCues,
     required this.degraded,
     required this.degradedReason,
     required this.createdAt,
@@ -3170,6 +3279,10 @@ class LocalizationCacheData extends DataClass
     map['speed'] = Variable<double>(speed);
     map['subtitle_url'] = Variable<String>(subtitleUrl);
     map['audio_url'] = Variable<String>(audioUrl);
+    map['voice_manifest_url'] = Variable<String>(voiceManifestUrl);
+    map['voice_manifest'] = Variable<String>(voiceManifest);
+    map['voice_format'] = Variable<String>(voiceFormat);
+    map['voice_cues'] = Variable<int>(voiceCues);
     map['degraded'] = Variable<bool>(degraded);
     map['degraded_reason'] = Variable<String>(degradedReason);
     map['created_at'] = Variable<int>(createdAt);
@@ -3189,6 +3302,10 @@ class LocalizationCacheData extends DataClass
       speed: Value(speed),
       subtitleUrl: Value(subtitleUrl),
       audioUrl: Value(audioUrl),
+      voiceManifestUrl: Value(voiceManifestUrl),
+      voiceManifest: Value(voiceManifest),
+      voiceFormat: Value(voiceFormat),
+      voiceCues: Value(voiceCues),
       degraded: Value(degraded),
       degradedReason: Value(degradedReason),
       createdAt: Value(createdAt),
@@ -3212,6 +3329,10 @@ class LocalizationCacheData extends DataClass
       speed: serializer.fromJson<double>(json['speed']),
       subtitleUrl: serializer.fromJson<String>(json['subtitleUrl']),
       audioUrl: serializer.fromJson<String>(json['audioUrl']),
+      voiceManifestUrl: serializer.fromJson<String>(json['voiceManifestUrl']),
+      voiceManifest: serializer.fromJson<String>(json['voiceManifest']),
+      voiceFormat: serializer.fromJson<String>(json['voiceFormat']),
+      voiceCues: serializer.fromJson<int>(json['voiceCues']),
       degraded: serializer.fromJson<bool>(json['degraded']),
       degradedReason: serializer.fromJson<String>(json['degradedReason']),
       createdAt: serializer.fromJson<int>(json['createdAt']),
@@ -3232,6 +3353,10 @@ class LocalizationCacheData extends DataClass
       'speed': serializer.toJson<double>(speed),
       'subtitleUrl': serializer.toJson<String>(subtitleUrl),
       'audioUrl': serializer.toJson<String>(audioUrl),
+      'voiceManifestUrl': serializer.toJson<String>(voiceManifestUrl),
+      'voiceManifest': serializer.toJson<String>(voiceManifest),
+      'voiceFormat': serializer.toJson<String>(voiceFormat),
+      'voiceCues': serializer.toJson<int>(voiceCues),
       'degraded': serializer.toJson<bool>(degraded),
       'degradedReason': serializer.toJson<String>(degradedReason),
       'createdAt': serializer.toJson<int>(createdAt),
@@ -3250,6 +3375,10 @@ class LocalizationCacheData extends DataClass
     double? speed,
     String? subtitleUrl,
     String? audioUrl,
+    String? voiceManifestUrl,
+    String? voiceManifest,
+    String? voiceFormat,
+    int? voiceCues,
     bool? degraded,
     String? degradedReason,
     int? createdAt,
@@ -3265,6 +3394,10 @@ class LocalizationCacheData extends DataClass
     speed: speed ?? this.speed,
     subtitleUrl: subtitleUrl ?? this.subtitleUrl,
     audioUrl: audioUrl ?? this.audioUrl,
+    voiceManifestUrl: voiceManifestUrl ?? this.voiceManifestUrl,
+    voiceManifest: voiceManifest ?? this.voiceManifest,
+    voiceFormat: voiceFormat ?? this.voiceFormat,
+    voiceCues: voiceCues ?? this.voiceCues,
     degraded: degraded ?? this.degraded,
     degradedReason: degradedReason ?? this.degradedReason,
     createdAt: createdAt ?? this.createdAt,
@@ -3284,6 +3417,16 @@ class LocalizationCacheData extends DataClass
           ? data.subtitleUrl.value
           : this.subtitleUrl,
       audioUrl: data.audioUrl.present ? data.audioUrl.value : this.audioUrl,
+      voiceManifestUrl: data.voiceManifestUrl.present
+          ? data.voiceManifestUrl.value
+          : this.voiceManifestUrl,
+      voiceManifest: data.voiceManifest.present
+          ? data.voiceManifest.value
+          : this.voiceManifest,
+      voiceFormat: data.voiceFormat.present
+          ? data.voiceFormat.value
+          : this.voiceFormat,
+      voiceCues: data.voiceCues.present ? data.voiceCues.value : this.voiceCues,
       degraded: data.degraded.present ? data.degraded.value : this.degraded,
       degradedReason: data.degradedReason.present
           ? data.degradedReason.value
@@ -3310,6 +3453,10 @@ class LocalizationCacheData extends DataClass
           ..write('speed: $speed, ')
           ..write('subtitleUrl: $subtitleUrl, ')
           ..write('audioUrl: $audioUrl, ')
+          ..write('voiceManifestUrl: $voiceManifestUrl, ')
+          ..write('voiceManifest: $voiceManifest, ')
+          ..write('voiceFormat: $voiceFormat, ')
+          ..write('voiceCues: $voiceCues, ')
           ..write('degraded: $degraded, ')
           ..write('degradedReason: $degradedReason, ')
           ..write('createdAt: $createdAt, ')
@@ -3330,6 +3477,10 @@ class LocalizationCacheData extends DataClass
     speed,
     subtitleUrl,
     audioUrl,
+    voiceManifestUrl,
+    voiceManifest,
+    voiceFormat,
+    voiceCues,
     degraded,
     degradedReason,
     createdAt,
@@ -3349,6 +3500,10 @@ class LocalizationCacheData extends DataClass
           other.speed == this.speed &&
           other.subtitleUrl == this.subtitleUrl &&
           other.audioUrl == this.audioUrl &&
+          other.voiceManifestUrl == this.voiceManifestUrl &&
+          other.voiceManifest == this.voiceManifest &&
+          other.voiceFormat == this.voiceFormat &&
+          other.voiceCues == this.voiceCues &&
           other.degraded == this.degraded &&
           other.degradedReason == this.degradedReason &&
           other.createdAt == this.createdAt &&
@@ -3367,6 +3522,10 @@ class LocalizationCacheCompanion
   final Value<double> speed;
   final Value<String> subtitleUrl;
   final Value<String> audioUrl;
+  final Value<String> voiceManifestUrl;
+  final Value<String> voiceManifest;
+  final Value<String> voiceFormat;
+  final Value<int> voiceCues;
   final Value<bool> degraded;
   final Value<String> degradedReason;
   final Value<int> createdAt;
@@ -3383,6 +3542,10 @@ class LocalizationCacheCompanion
     this.speed = const Value.absent(),
     this.subtitleUrl = const Value.absent(),
     this.audioUrl = const Value.absent(),
+    this.voiceManifestUrl = const Value.absent(),
+    this.voiceManifest = const Value.absent(),
+    this.voiceFormat = const Value.absent(),
+    this.voiceCues = const Value.absent(),
     this.degraded = const Value.absent(),
     this.degradedReason = const Value.absent(),
     this.createdAt = const Value.absent(),
@@ -3400,6 +3563,10 @@ class LocalizationCacheCompanion
     this.speed = const Value.absent(),
     this.subtitleUrl = const Value.absent(),
     this.audioUrl = const Value.absent(),
+    this.voiceManifestUrl = const Value.absent(),
+    this.voiceManifest = const Value.absent(),
+    this.voiceFormat = const Value.absent(),
+    this.voiceCues = const Value.absent(),
     this.degraded = const Value.absent(),
     this.degradedReason = const Value.absent(),
     required int createdAt,
@@ -3421,6 +3588,10 @@ class LocalizationCacheCompanion
     Expression<double>? speed,
     Expression<String>? subtitleUrl,
     Expression<String>? audioUrl,
+    Expression<String>? voiceManifestUrl,
+    Expression<String>? voiceManifest,
+    Expression<String>? voiceFormat,
+    Expression<int>? voiceCues,
     Expression<bool>? degraded,
     Expression<String>? degradedReason,
     Expression<int>? createdAt,
@@ -3438,6 +3609,10 @@ class LocalizationCacheCompanion
       if (speed != null) 'speed': speed,
       if (subtitleUrl != null) 'subtitle_url': subtitleUrl,
       if (audioUrl != null) 'audio_url': audioUrl,
+      if (voiceManifestUrl != null) 'voice_manifest_url': voiceManifestUrl,
+      if (voiceManifest != null) 'voice_manifest': voiceManifest,
+      if (voiceFormat != null) 'voice_format': voiceFormat,
+      if (voiceCues != null) 'voice_cues': voiceCues,
       if (degraded != null) 'degraded': degraded,
       if (degradedReason != null) 'degraded_reason': degradedReason,
       if (createdAt != null) 'created_at': createdAt,
@@ -3457,6 +3632,10 @@ class LocalizationCacheCompanion
     Value<double>? speed,
     Value<String>? subtitleUrl,
     Value<String>? audioUrl,
+    Value<String>? voiceManifestUrl,
+    Value<String>? voiceManifest,
+    Value<String>? voiceFormat,
+    Value<int>? voiceCues,
     Value<bool>? degraded,
     Value<String>? degradedReason,
     Value<int>? createdAt,
@@ -3474,6 +3653,10 @@ class LocalizationCacheCompanion
       speed: speed ?? this.speed,
       subtitleUrl: subtitleUrl ?? this.subtitleUrl,
       audioUrl: audioUrl ?? this.audioUrl,
+      voiceManifestUrl: voiceManifestUrl ?? this.voiceManifestUrl,
+      voiceManifest: voiceManifest ?? this.voiceManifest,
+      voiceFormat: voiceFormat ?? this.voiceFormat,
+      voiceCues: voiceCues ?? this.voiceCues,
       degraded: degraded ?? this.degraded,
       degradedReason: degradedReason ?? this.degradedReason,
       createdAt: createdAt ?? this.createdAt,
@@ -3511,6 +3694,18 @@ class LocalizationCacheCompanion
     if (audioUrl.present) {
       map['audio_url'] = Variable<String>(audioUrl.value);
     }
+    if (voiceManifestUrl.present) {
+      map['voice_manifest_url'] = Variable<String>(voiceManifestUrl.value);
+    }
+    if (voiceManifest.present) {
+      map['voice_manifest'] = Variable<String>(voiceManifest.value);
+    }
+    if (voiceFormat.present) {
+      map['voice_format'] = Variable<String>(voiceFormat.value);
+    }
+    if (voiceCues.present) {
+      map['voice_cues'] = Variable<int>(voiceCues.value);
+    }
     if (degraded.present) {
       map['degraded'] = Variable<bool>(degraded.value);
     }
@@ -3546,12 +3741,431 @@ class LocalizationCacheCompanion
           ..write('speed: $speed, ')
           ..write('subtitleUrl: $subtitleUrl, ')
           ..write('audioUrl: $audioUrl, ')
+          ..write('voiceManifestUrl: $voiceManifestUrl, ')
+          ..write('voiceManifest: $voiceManifest, ')
+          ..write('voiceFormat: $voiceFormat, ')
+          ..write('voiceCues: $voiceCues, ')
           ..write('degraded: $degraded, ')
           ..write('degradedReason: $degradedReason, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('lastUsedAt: $lastUsedAt, ')
           ..write('artifactVersion: $artifactVersion, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $LocalizationClipsTable extends LocalizationClips
+    with TableInfo<$LocalizationClipsTable, LocalizationClip> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $LocalizationClipsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _cacheKeyMeta = const VerificationMeta(
+    'cacheKey',
+  );
+  @override
+  late final GeneratedColumn<String> cacheKey = GeneratedColumn<String>(
+    'cache_key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _clipNameMeta = const VerificationMeta(
+    'clipName',
+  );
+  @override
+  late final GeneratedColumn<String> clipName = GeneratedColumn<String>(
+    'clip_name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _localPathMeta = const VerificationMeta(
+    'localPath',
+  );
+  @override
+  late final GeneratedColumn<String> localPath = GeneratedColumn<String>(
+    'local_path',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _dataMeta = const VerificationMeta('data');
+  @override
+  late final GeneratedColumn<Uint8List> data = GeneratedColumn<Uint8List>(
+    'data',
+    aliasedName,
+    true,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _sizeBytesMeta = const VerificationMeta(
+    'sizeBytes',
+  );
+  @override
+  late final GeneratedColumn<int> sizeBytes = GeneratedColumn<int>(
+    'size_bytes',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    cacheKey,
+    clipName,
+    localPath,
+    data,
+    sizeBytes,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'localization_clips';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<LocalizationClip> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('cache_key')) {
+      context.handle(
+        _cacheKeyMeta,
+        cacheKey.isAcceptableOrUnknown(data['cache_key']!, _cacheKeyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_cacheKeyMeta);
+    }
+    if (data.containsKey('clip_name')) {
+      context.handle(
+        _clipNameMeta,
+        clipName.isAcceptableOrUnknown(data['clip_name']!, _clipNameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_clipNameMeta);
+    }
+    if (data.containsKey('local_path')) {
+      context.handle(
+        _localPathMeta,
+        localPath.isAcceptableOrUnknown(data['local_path']!, _localPathMeta),
+      );
+    }
+    if (data.containsKey('data')) {
+      context.handle(
+        _dataMeta,
+        this.data.isAcceptableOrUnknown(data['data']!, _dataMeta),
+      );
+    }
+    if (data.containsKey('size_bytes')) {
+      context.handle(
+        _sizeBytesMeta,
+        sizeBytes.isAcceptableOrUnknown(data['size_bytes']!, _sizeBytesMeta),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {cacheKey, clipName};
+  @override
+  LocalizationClip map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return LocalizationClip(
+      cacheKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cache_key'],
+      )!,
+      clipName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}clip_name'],
+      )!,
+      localPath: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_path'],
+      )!,
+      data: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}data'],
+      ),
+      sizeBytes: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}size_bytes'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $LocalizationClipsTable createAlias(String alias) {
+    return $LocalizationClipsTable(attachedDatabase, alias);
+  }
+}
+
+class LocalizationClip extends DataClass
+    implements Insertable<LocalizationClip> {
+  final String cacheKey;
+  final String clipName;
+  final String localPath;
+  final Uint8List? data;
+  final int sizeBytes;
+  final int updatedAt;
+  const LocalizationClip({
+    required this.cacheKey,
+    required this.clipName,
+    required this.localPath,
+    this.data,
+    required this.sizeBytes,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['cache_key'] = Variable<String>(cacheKey);
+    map['clip_name'] = Variable<String>(clipName);
+    map['local_path'] = Variable<String>(localPath);
+    if (!nullToAbsent || data != null) {
+      map['data'] = Variable<Uint8List>(data);
+    }
+    map['size_bytes'] = Variable<int>(sizeBytes);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  LocalizationClipsCompanion toCompanion(bool nullToAbsent) {
+    return LocalizationClipsCompanion(
+      cacheKey: Value(cacheKey),
+      clipName: Value(clipName),
+      localPath: Value(localPath),
+      data: data == null && nullToAbsent ? const Value.absent() : Value(data),
+      sizeBytes: Value(sizeBytes),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory LocalizationClip.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return LocalizationClip(
+      cacheKey: serializer.fromJson<String>(json['cacheKey']),
+      clipName: serializer.fromJson<String>(json['clipName']),
+      localPath: serializer.fromJson<String>(json['localPath']),
+      data: serializer.fromJson<Uint8List?>(json['data']),
+      sizeBytes: serializer.fromJson<int>(json['sizeBytes']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'cacheKey': serializer.toJson<String>(cacheKey),
+      'clipName': serializer.toJson<String>(clipName),
+      'localPath': serializer.toJson<String>(localPath),
+      'data': serializer.toJson<Uint8List?>(data),
+      'sizeBytes': serializer.toJson<int>(sizeBytes),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  LocalizationClip copyWith({
+    String? cacheKey,
+    String? clipName,
+    String? localPath,
+    Value<Uint8List?> data = const Value.absent(),
+    int? sizeBytes,
+    int? updatedAt,
+  }) => LocalizationClip(
+    cacheKey: cacheKey ?? this.cacheKey,
+    clipName: clipName ?? this.clipName,
+    localPath: localPath ?? this.localPath,
+    data: data.present ? data.value : this.data,
+    sizeBytes: sizeBytes ?? this.sizeBytes,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  LocalizationClip copyWithCompanion(LocalizationClipsCompanion data) {
+    return LocalizationClip(
+      cacheKey: data.cacheKey.present ? data.cacheKey.value : this.cacheKey,
+      clipName: data.clipName.present ? data.clipName.value : this.clipName,
+      localPath: data.localPath.present ? data.localPath.value : this.localPath,
+      data: data.data.present ? data.data.value : this.data,
+      sizeBytes: data.sizeBytes.present ? data.sizeBytes.value : this.sizeBytes,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LocalizationClip(')
+          ..write('cacheKey: $cacheKey, ')
+          ..write('clipName: $clipName, ')
+          ..write('localPath: $localPath, ')
+          ..write('data: $data, ')
+          ..write('sizeBytes: $sizeBytes, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    cacheKey,
+    clipName,
+    localPath,
+    $driftBlobEquality.hash(data),
+    sizeBytes,
+    updatedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is LocalizationClip &&
+          other.cacheKey == this.cacheKey &&
+          other.clipName == this.clipName &&
+          other.localPath == this.localPath &&
+          $driftBlobEquality.equals(other.data, this.data) &&
+          other.sizeBytes == this.sizeBytes &&
+          other.updatedAt == this.updatedAt);
+}
+
+class LocalizationClipsCompanion extends UpdateCompanion<LocalizationClip> {
+  final Value<String> cacheKey;
+  final Value<String> clipName;
+  final Value<String> localPath;
+  final Value<Uint8List?> data;
+  final Value<int> sizeBytes;
+  final Value<int> updatedAt;
+  final Value<int> rowid;
+  const LocalizationClipsCompanion({
+    this.cacheKey = const Value.absent(),
+    this.clipName = const Value.absent(),
+    this.localPath = const Value.absent(),
+    this.data = const Value.absent(),
+    this.sizeBytes = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  LocalizationClipsCompanion.insert({
+    required String cacheKey,
+    required String clipName,
+    this.localPath = const Value.absent(),
+    this.data = const Value.absent(),
+    this.sizeBytes = const Value.absent(),
+    required int updatedAt,
+    this.rowid = const Value.absent(),
+  }) : cacheKey = Value(cacheKey),
+       clipName = Value(clipName),
+       updatedAt = Value(updatedAt);
+  static Insertable<LocalizationClip> custom({
+    Expression<String>? cacheKey,
+    Expression<String>? clipName,
+    Expression<String>? localPath,
+    Expression<Uint8List>? data,
+    Expression<int>? sizeBytes,
+    Expression<int>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (cacheKey != null) 'cache_key': cacheKey,
+      if (clipName != null) 'clip_name': clipName,
+      if (localPath != null) 'local_path': localPath,
+      if (data != null) 'data': data,
+      if (sizeBytes != null) 'size_bytes': sizeBytes,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  LocalizationClipsCompanion copyWith({
+    Value<String>? cacheKey,
+    Value<String>? clipName,
+    Value<String>? localPath,
+    Value<Uint8List?>? data,
+    Value<int>? sizeBytes,
+    Value<int>? updatedAt,
+    Value<int>? rowid,
+  }) {
+    return LocalizationClipsCompanion(
+      cacheKey: cacheKey ?? this.cacheKey,
+      clipName: clipName ?? this.clipName,
+      localPath: localPath ?? this.localPath,
+      data: data ?? this.data,
+      sizeBytes: sizeBytes ?? this.sizeBytes,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (cacheKey.present) {
+      map['cache_key'] = Variable<String>(cacheKey.value);
+    }
+    if (clipName.present) {
+      map['clip_name'] = Variable<String>(clipName.value);
+    }
+    if (localPath.present) {
+      map['local_path'] = Variable<String>(localPath.value);
+    }
+    if (data.present) {
+      map['data'] = Variable<Uint8List>(data.value);
+    }
+    if (sizeBytes.present) {
+      map['size_bytes'] = Variable<int>(sizeBytes.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LocalizationClipsCompanion(')
+          ..write('cacheKey: $cacheKey, ')
+          ..write('clipName: $clipName, ')
+          ..write('localPath: $localPath, ')
+          ..write('data: $data, ')
+          ..write('sizeBytes: $sizeBytes, ')
+          ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -3567,6 +4181,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $DownloadTasksTable downloadTasks = $DownloadTasksTable(this);
   late final $LocalizationCacheTable localizationCache =
       $LocalizationCacheTable(this);
+  late final $LocalizationClipsTable localizationClips =
+      $LocalizationClipsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -3577,6 +4193,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     appSettings,
     downloadTasks,
     localizationCache,
+    localizationClips,
   ];
 }
 
@@ -4961,6 +5578,10 @@ typedef $$LocalizationCacheTableCreateCompanionBuilder =
       Value<double> speed,
       Value<String> subtitleUrl,
       Value<String> audioUrl,
+      Value<String> voiceManifestUrl,
+      Value<String> voiceManifest,
+      Value<String> voiceFormat,
+      Value<int> voiceCues,
       Value<bool> degraded,
       Value<String> degradedReason,
       required int createdAt,
@@ -4979,6 +5600,10 @@ typedef $$LocalizationCacheTableUpdateCompanionBuilder =
       Value<double> speed,
       Value<String> subtitleUrl,
       Value<String> audioUrl,
+      Value<String> voiceManifestUrl,
+      Value<String> voiceManifest,
+      Value<String> voiceFormat,
+      Value<int> voiceCues,
       Value<bool> degraded,
       Value<String> degradedReason,
       Value<int> createdAt,
@@ -5034,6 +5659,26 @@ class $$LocalizationCacheTableFilterComposer
 
   ColumnFilters<String> get audioUrl => $composableBuilder(
     column: $table.audioUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get voiceManifestUrl => $composableBuilder(
+    column: $table.voiceManifestUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get voiceManifest => $composableBuilder(
+    column: $table.voiceManifest,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get voiceFormat => $composableBuilder(
+    column: $table.voiceFormat,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get voiceCues => $composableBuilder(
+    column: $table.voiceCues,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -5117,6 +5762,26 @@ class $$LocalizationCacheTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get voiceManifestUrl => $composableBuilder(
+    column: $table.voiceManifestUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get voiceManifest => $composableBuilder(
+    column: $table.voiceManifest,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get voiceFormat => $composableBuilder(
+    column: $table.voiceFormat,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get voiceCues => $composableBuilder(
+    column: $table.voiceCues,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get degraded => $composableBuilder(
     column: $table.degraded,
     builder: (column) => ColumnOrderings(column),
@@ -5182,6 +5847,24 @@ class $$LocalizationCacheTableAnnotationComposer
 
   GeneratedColumn<String> get audioUrl =>
       $composableBuilder(column: $table.audioUrl, builder: (column) => column);
+
+  GeneratedColumn<String> get voiceManifestUrl => $composableBuilder(
+    column: $table.voiceManifestUrl,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get voiceManifest => $composableBuilder(
+    column: $table.voiceManifest,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get voiceFormat => $composableBuilder(
+    column: $table.voiceFormat,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get voiceCues =>
+      $composableBuilder(column: $table.voiceCues, builder: (column) => column);
 
   GeneratedColumn<bool> get degraded =>
       $composableBuilder(column: $table.degraded, builder: (column) => column);
@@ -5256,6 +5939,10 @@ class $$LocalizationCacheTableTableManager
                 Value<double> speed = const Value.absent(),
                 Value<String> subtitleUrl = const Value.absent(),
                 Value<String> audioUrl = const Value.absent(),
+                Value<String> voiceManifestUrl = const Value.absent(),
+                Value<String> voiceManifest = const Value.absent(),
+                Value<String> voiceFormat = const Value.absent(),
+                Value<int> voiceCues = const Value.absent(),
                 Value<bool> degraded = const Value.absent(),
                 Value<String> degradedReason = const Value.absent(),
                 Value<int> createdAt = const Value.absent(),
@@ -5272,6 +5959,10 @@ class $$LocalizationCacheTableTableManager
                 speed: speed,
                 subtitleUrl: subtitleUrl,
                 audioUrl: audioUrl,
+                voiceManifestUrl: voiceManifestUrl,
+                voiceManifest: voiceManifest,
+                voiceFormat: voiceFormat,
+                voiceCues: voiceCues,
                 degraded: degraded,
                 degradedReason: degradedReason,
                 createdAt: createdAt,
@@ -5290,6 +5981,10 @@ class $$LocalizationCacheTableTableManager
                 Value<double> speed = const Value.absent(),
                 Value<String> subtitleUrl = const Value.absent(),
                 Value<String> audioUrl = const Value.absent(),
+                Value<String> voiceManifestUrl = const Value.absent(),
+                Value<String> voiceManifest = const Value.absent(),
+                Value<String> voiceFormat = const Value.absent(),
+                Value<int> voiceCues = const Value.absent(),
                 Value<bool> degraded = const Value.absent(),
                 Value<String> degradedReason = const Value.absent(),
                 required int createdAt,
@@ -5306,6 +6001,10 @@ class $$LocalizationCacheTableTableManager
                 speed: speed,
                 subtitleUrl: subtitleUrl,
                 audioUrl: audioUrl,
+                voiceManifestUrl: voiceManifestUrl,
+                voiceManifest: voiceManifest,
+                voiceFormat: voiceFormat,
+                voiceCues: voiceCues,
                 degraded: degraded,
                 degradedReason: degradedReason,
                 createdAt: createdAt,
@@ -5354,6 +6053,247 @@ typedef $$LocalizationCacheTableProcessedTableManager =
       LocalizationCacheData,
       PrefetchHooks Function()
     >;
+typedef $$LocalizationClipsTableCreateCompanionBuilder =
+    LocalizationClipsCompanion Function({
+      required String cacheKey,
+      required String clipName,
+      Value<String> localPath,
+      Value<Uint8List?> data,
+      Value<int> sizeBytes,
+      required int updatedAt,
+      Value<int> rowid,
+    });
+typedef $$LocalizationClipsTableUpdateCompanionBuilder =
+    LocalizationClipsCompanion Function({
+      Value<String> cacheKey,
+      Value<String> clipName,
+      Value<String> localPath,
+      Value<Uint8List?> data,
+      Value<int> sizeBytes,
+      Value<int> updatedAt,
+      Value<int> rowid,
+    });
+
+class $$LocalizationClipsTableFilterComposer
+    extends Composer<_$AppDatabase, $LocalizationClipsTable> {
+  $$LocalizationClipsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get cacheKey => $composableBuilder(
+    column: $table.cacheKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get clipName => $composableBuilder(
+    column: $table.clipName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get localPath => $composableBuilder(
+    column: $table.localPath,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get data => $composableBuilder(
+    column: $table.data,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get sizeBytes => $composableBuilder(
+    column: $table.sizeBytes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$LocalizationClipsTableOrderingComposer
+    extends Composer<_$AppDatabase, $LocalizationClipsTable> {
+  $$LocalizationClipsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get cacheKey => $composableBuilder(
+    column: $table.cacheKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get clipName => $composableBuilder(
+    column: $table.clipName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get localPath => $composableBuilder(
+    column: $table.localPath,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get data => $composableBuilder(
+    column: $table.data,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get sizeBytes => $composableBuilder(
+    column: $table.sizeBytes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$LocalizationClipsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $LocalizationClipsTable> {
+  $$LocalizationClipsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get cacheKey =>
+      $composableBuilder(column: $table.cacheKey, builder: (column) => column);
+
+  GeneratedColumn<String> get clipName =>
+      $composableBuilder(column: $table.clipName, builder: (column) => column);
+
+  GeneratedColumn<String> get localPath =>
+      $composableBuilder(column: $table.localPath, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get data =>
+      $composableBuilder(column: $table.data, builder: (column) => column);
+
+  GeneratedColumn<int> get sizeBytes =>
+      $composableBuilder(column: $table.sizeBytes, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$LocalizationClipsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $LocalizationClipsTable,
+          LocalizationClip,
+          $$LocalizationClipsTableFilterComposer,
+          $$LocalizationClipsTableOrderingComposer,
+          $$LocalizationClipsTableAnnotationComposer,
+          $$LocalizationClipsTableCreateCompanionBuilder,
+          $$LocalizationClipsTableUpdateCompanionBuilder,
+          (
+            LocalizationClip,
+            BaseReferences<
+              _$AppDatabase,
+              $LocalizationClipsTable,
+              LocalizationClip
+            >,
+          ),
+          LocalizationClip,
+          PrefetchHooks Function()
+        > {
+  $$LocalizationClipsTableTableManager(
+    _$AppDatabase db,
+    $LocalizationClipsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$LocalizationClipsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$LocalizationClipsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$LocalizationClipsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> cacheKey = const Value.absent(),
+                Value<String> clipName = const Value.absent(),
+                Value<String> localPath = const Value.absent(),
+                Value<Uint8List?> data = const Value.absent(),
+                Value<int> sizeBytes = const Value.absent(),
+                Value<int> updatedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => LocalizationClipsCompanion(
+                cacheKey: cacheKey,
+                clipName: clipName,
+                localPath: localPath,
+                data: data,
+                sizeBytes: sizeBytes,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String cacheKey,
+                required String clipName,
+                Value<String> localPath = const Value.absent(),
+                Value<Uint8List?> data = const Value.absent(),
+                Value<int> sizeBytes = const Value.absent(),
+                required int updatedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => LocalizationClipsCompanion.insert(
+                cacheKey: cacheKey,
+                clipName: clipName,
+                localPath: localPath,
+                data: data,
+                sizeBytes: sizeBytes,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$LocalizationClipsTable, LocalizationClip>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $LocalizationClipsTable,
+                    LocalizationClip
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$LocalizationClipsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $LocalizationClipsTable,
+      LocalizationClip,
+      $$LocalizationClipsTableFilterComposer,
+      $$LocalizationClipsTableOrderingComposer,
+      $$LocalizationClipsTableAnnotationComposer,
+      $$LocalizationClipsTableCreateCompanionBuilder,
+      $$LocalizationClipsTableUpdateCompanionBuilder,
+      (
+        LocalizationClip,
+        BaseReferences<
+          _$AppDatabase,
+          $LocalizationClipsTable,
+          LocalizationClip
+        >,
+      ),
+      LocalizationClip,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -5368,4 +6308,6 @@ class $AppDatabaseManager {
       $$DownloadTasksTableTableManager(_db, _db.downloadTasks);
   $$LocalizationCacheTableTableManager get localizationCache =>
       $$LocalizationCacheTableTableManager(_db, _db.localizationCache);
+  $$LocalizationClipsTableTableManager get localizationClips =>
+      $$LocalizationClipsTableTableManager(_db, _db.localizationClips);
 }

@@ -330,6 +330,10 @@ class LibraryRepository {
     double speed = 1.0,
     String subtitleUrl = '',
     String audioUrl = '',
+    String voiceManifestUrl = '',
+    String voiceManifest = '',
+    String voiceFormat = '',
+    int voiceCues = 0,
     bool degraded = false,
     String degradedReason = '',
   }) async {
@@ -346,6 +350,10 @@ class LibraryRepository {
             speed: Value(speed),
             subtitleUrl: Value(subtitleUrl),
             audioUrl: Value(audioUrl),
+            voiceManifestUrl: Value(voiceManifestUrl),
+            voiceManifest: Value(voiceManifest),
+            voiceFormat: Value(voiceFormat),
+            voiceCues: Value(voiceCues),
             degraded: Value(degraded),
             degradedReason: Value(degradedReason),
             createdAt: Value(now),
@@ -353,6 +361,88 @@ class LibraryRepository {
             lastUsedAt: Value(now),
           ),
         );
+  }
+
+  Future<void> saveLocalizationClip(
+    String cacheKey,
+    String clipName, {
+    String filePath = '',
+    Uint8List? data,
+    int sizeBytes = 0,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final effectiveSize = sizeBytes > 0 ? sizeBytes : (data?.length ?? 0);
+    await db
+        .into(db.localizationClips)
+        .insertOnConflictUpdate(
+          LocalizationClipsCompanion(
+            cacheKey: Value(cacheKey),
+            clipName: Value(clipName),
+            localPath: Value(filePath),
+            data: Value(data),
+            sizeBytes: Value(effectiveSize),
+            updatedAt: Value(now),
+          ),
+        );
+  }
+
+  Future<LocalizationClip?> getLocalizationClip(
+    String cacheKey,
+    String clipName,
+  ) {
+    return (db.select(db.localizationClips)..where(
+          (t) => t.cacheKey.equals(cacheKey) & t.clipName.equals(clipName),
+        ))
+        .getSingleOrNull();
+  }
+
+  Future<List<LocalizationClip>> listLocalizationClips(String cacheKey) {
+    final query = db.select(db.localizationClips)
+      ..where((t) => t.cacheKey.equals(cacheKey))
+      ..orderBy([(t) => OrderingTerm.asc(t.clipName)]);
+    return query.get();
+  }
+
+  Future<void> deleteLocalizationClips(String cacheKey) async {
+    await (db.delete(
+      db.localizationClips,
+    )..where((t) => t.cacheKey.equals(cacheKey))).go();
+  }
+
+  Future<void> deleteLocalizationCache(String cacheKey) async {
+    await (db.delete(
+      db.localizationCache,
+    )..where((t) => t.cacheKey.equals(cacheKey))).go();
+    await deleteLocalizationClips(cacheKey);
+  }
+
+  Future<int> localizationClipsTotalBytes() async {
+    final rows = await db
+        .customSelect(
+          'SELECT COALESCE(SUM(size_bytes), 0) AS total FROM localization_clips',
+        )
+        .get();
+    if (rows.isEmpty) return 0;
+    return rows.first.read<int>('total');
+  }
+
+  Future<void> pruneLocalizationClips(int maxBytes) async {
+    if (maxBytes <= 0) return;
+    var remaining = await localizationClipsTotalBytes();
+    if (remaining <= maxBytes) return;
+    final rows = await (db.select(
+      db.localizationClips,
+    )..orderBy([(t) => OrderingTerm.asc(t.updatedAt)])).get();
+    for (final row in rows) {
+      if (remaining <= maxBytes) break;
+      await (db.delete(db.localizationClips)..where(
+            (t) =>
+                t.cacheKey.equals(row.cacheKey) &
+                t.clipName.equals(row.clipName),
+          ))
+          .go();
+      remaining -= row.sizeBytes;
+    }
   }
 
   Future<void> touchLocalizationCache(String cacheKey) async {
@@ -365,8 +455,13 @@ class LibraryRepository {
     );
   }
 
+  Future<void> clearAllLocalizationClips() async {
+    await db.delete(db.localizationClips).go();
+  }
+
   Future<void> clearLocalizationCache() async {
     await db.delete(db.localizationCache).go();
+    await db.delete(db.localizationClips).go();
   }
 
   Future<void> close() => db.close();

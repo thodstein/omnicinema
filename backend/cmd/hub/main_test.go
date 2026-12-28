@@ -165,6 +165,87 @@ func TestBuildLocalizationComponents(t *testing.T) {
 	}
 }
 
+func TestBuildLocalizationComponentsLLMSelection(t *testing.T) {
+	split, err := transport.New("", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer split.CloseIdleConnections()
+	baseManifest := func() *manifest.Manifest {
+		return &manifest.Manifest{
+			Localization: manifest.LocalizationConfig{
+				Enabled:        true,
+				TargetLanguage: "ru",
+				Translation: manifest.LocalizationTranslation{
+					Engine: "llm",
+					Models: []manifest.LocalizationModel{{From: "en", To: "ru"}},
+					LLM: &manifest.LocalizationLLM{
+						Enabled:    true,
+						BaseURL:    "https://api.example.org/v1",
+						APIKeyEnv:  "LLM_TRANSLATION_API_KEY",
+						Model:      "test-model",
+						TimeoutMS:  5000,
+						MaxRetries: intPtr(1),
+					},
+				},
+				TTS: manifest.LocalizationTTS{
+					Engine:       "piper",
+					DefaultVoice: "ru-test",
+					Voices:       []manifest.LocalizationVoice{{ID: "ru-test", ArchiveURL: "https://voices.example/v.tar.gz"}},
+				},
+			},
+		}
+	}
+
+	t.Setenv("LLM_TRANSLATION_API_KEY", "test-key-value")
+	comp := buildLocalizationComponents(config.Config{LocalizationDir: t.TempDir()}, baseManifest(), split, zap.NewNop())
+	if comp.Translator == nil || comp.TranslationEngine != "llm+bergamot" || !comp.TranslationFallback {
+		t.Fatalf("LLM + Bergamot fallback not configured: engine=%q fallback=%v translator=%T", comp.TranslationEngine, comp.TranslationFallback, comp.Translator)
+	}
+
+	// Missing API key must not create an LLM client or send subtitles anywhere;
+	// the embedded Bergamot fallback remains active.
+	t.Setenv("LLM_TRANSLATION_API_KEY", "")
+	comp = buildLocalizationComponents(config.Config{LocalizationDir: t.TempDir()}, baseManifest(), split, zap.NewNop())
+	if comp.Translator == nil || comp.TranslationEngine != "bergamot" || comp.TranslationFallback {
+		t.Fatalf("missing key must fall back to Bergamot: engine=%q fallback=%v translator=%T", comp.TranslationEngine, comp.TranslationFallback, comp.Translator)
+	}
+
+	// Engine=llm without Bergamot fallback and explicit key uses LLM only.
+	t.Setenv("LLM_TRANSLATION_API_KEY", "test-key-value")
+	m := baseManifest()
+	fallback := false
+	m.Localization.Translation.FallbackToBergamot = &fallback
+	comp = buildLocalizationComponents(config.Config{LocalizationDir: t.TempDir()}, m, split, zap.NewNop())
+	if comp.Translator == nil || comp.TranslationEngine != "llm" || comp.TranslationFallback {
+		t.Fatalf("LLM-only not configured: engine=%q fallback=%v translator=%T", comp.TranslationEngine, comp.TranslationFallback, comp.Translator)
+	}
+}
+
+func intPtr(value int) *int { return &value }
+
+func TestLLMHTTPClientUsesSplitTunnelPolicy(t *testing.T) {
+	split, err := transport.New("socks5://127.0.0.1:1", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer split.CloseIdleConnections()
+	for _, local := range []string{
+		"http://localhost:11434/v1",
+		"http://host.docker.internal:11434/v1",
+		"http://prowlarr:9696/v1",
+		"http://192.168.1.20:11434/v1",
+		"http://127.0.0.1:11434/v1",
+	} {
+		if got := llmHTTPClient(split, local); got != split.Direct() {
+			t.Errorf("llmHTTPClient(%q) must use direct client", local)
+		}
+	}
+	if got := llmHTTPClient(split, "https://api.openai.com/v1"); got != split.Proxied() {
+		t.Fatal("public LLM endpoint must use proxied client")
+	}
+}
+
 func TestIsolatedTrackerNamesAndManifestNamespace(t *testing.T) {
 	m := &manifest.Manifest{
 		ManifestVersion: "1.0.0",

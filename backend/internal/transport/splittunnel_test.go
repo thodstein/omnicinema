@@ -122,8 +122,10 @@ func TestSplitTunnelRoutesParsersThroughProxyAndLocalDirect(t *testing.T) {
 	if !st.HasProxy() {
 		t.Fatal("expected proxy")
 	}
-	if st.ShouldProxy("torrserver") || st.ShouldProxy("prowlarr") || st.ShouldProxy("127.0.0.1") || st.ShouldProxy("localhost") {
-		t.Fatal("local hosts must never be proxied")
+	if st.ShouldProxy("torrserver") || st.ShouldProxy("prowlarr") || st.ShouldProxy("127.0.0.1") ||
+		st.ShouldProxy("localhost") || st.ShouldProxy("host.docker.internal") || st.ShouldProxy("192.168.1.10") ||
+		st.ShouldProxy("10.0.0.5") {
+		t.Fatal("local hosts and private networks must never be proxied")
 	}
 	if !st.ShouldProxy("tracker.example") {
 		t.Fatal("remote parser hosts must be proxied")

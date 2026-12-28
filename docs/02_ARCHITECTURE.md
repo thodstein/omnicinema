@@ -149,7 +149,15 @@ D:\OmniCinema
 | `GET /catalog/search`                 | Единый поиск и дедупликация                                             | `q` (обяз.), `category`, `profile_type`                                                                                     |
 | `POST /streams/resolve`               | Параллельный поиск потоков                                              | Тело: `media_id`, `title` (обяз.), `imdb_id`, `original_title`, `year`, `category`, `season`, `episode`, `preferred_studio` |
 | `POST /torrents/stream`               | Регистрация magnet в TorrServer с RAM-профилем                          | Тело: `magnet_uri`, `device_class` (`mobile\|desktop\|tv`), `file_index` (default 0)                                        |
-| `GET /iptv/channels`                  | Дедуплицированные каналы с зеркалами и текущим EPG                      | `group`                                                                                                                     |
+| `GET /torrents/stats`                 | Живой HUD TorrServer (`cache_stats`) для активного hash                 | `hash`; 400/404/502/503                                                                                                     |
+| `GET /iptv/channels`                  | Дедуплицированные каналы с зеркалами, EPG и catch-up                    | `group`                                                                                                                     |
+| `GET /subtitles/search`               | Поиск субтитров (OpenSubtitles v3/Stremio-аддоны)                       | `imdb_id` или `title`, `season`, `episode`                                                                                  |
+| `POST /subtitles/translate`           | Перевод SRT/VTT/ASS en→ru                                               | Bergamot WASM или опциональный OpenAI-совместимый LLM + fallback                                                            |
+| `GET /localization/config`            | Доступные движки, голоса, лимиты и формат cue-стриминга                 | `translation_engine`, `translation_fallback`, `voice_streaming`                                                             |
+| `POST /localization/jobs`             | Асинхронная RU-локализация (`subtitles\|voice\|both`)                   | `voice`, `speed`, `duration_seconds`, субтитры/`imdb_id`/`title`; параллельно до `limits.max_jobs`                          |
+| `GET /localization/jobs/{id}`         | Статус, прогресс, результат job'а                                       | `result.voice_manifest_url`, `voice_cues`, `audio_url`                                                                      |
+| `GET /localization/files/{id}/{name}` | Выдача артефактов job'а                                                 | Allowlist; `voice.cues.json`, `voice.cue.NNNNN.wav`, виртуальный `voice.ru.wav` с Range/206                                 |
+| `GET /intro/markers`                  | Маркеры пропуска интро/титров TheIntroDB                                | `imdb_id`/`tmdb_id`, `season`, `episode`; кэш SQLite                                                                        |
 | `GET /vault/adult/catalog`            | Изолированный 18+ каталог                                               | Только с `X-Vault-Token`; `q`, `page`                                                                                       |
 | `GET /sources/manifest`               | Активный манифест и статус/латентность провайдеров                      | Без секретов                                                                                                                |
 
@@ -174,7 +182,9 @@ D:\OmniCinema
 | Локальная БД             | Drift (SQLite), offline-first                                                                                                             | Версионированные миграции Drift, генерация `build_runner`; таймкоды, история, закладки, настройки                    |
 | Синхронизация            | PocketBase через WebSocket/SSE, LWW                                                                                                       | `SyncService` с дельтами и разрешением конфликтов; Vault исключён                                                    |
 | Офлайн-загрузки          | Mobile — фоновая загрузка в изолированный sandbox; Desktop — выбор директории; TV — отключено                                             | `DownloadManager` с платформенными реализациями (M5)                                                                 |
-| Локализация              | Русский язык всех строк                                                                                                                   | Единый слой строк; запрет «сырых» строк вне словаря/локализации                                                      |
+| Язык интерфейса          | Русский язык всех строк                                                                                                                   | Все UI-строки на русском; единый слой строк                                                                          |
+| RU-локализация контента  | Автоперевод субтитров и voice-over для потоков без RU                                                                                     | `features/localization/*` + плеер: Bergamot/LLM, Piper 1.9.2/cue-клипы, `VoiceCueScheduler`, ducking 35 %, Drift v3  |
+| Встроенный VPN           | Android libbox (arm64), Desktop sidecar sing-box + системный прокси, генератор профилей (M7.6)                                            | `features/vpn/*`: `VpnController`, `vpn_warp`, `vpn_worker`, `vpn_singbox_generator` (sing-box 1.15), PAC            |
 
 Стек-решения, не зафиксированные ТЗ (state management, DI, структура модулей `apps/client/lib/`), принимаются на M4 и
 фиксируются в этом документе и в `docs/AGENTS-MEMORY.md`.
@@ -192,8 +202,13 @@ D:\OmniCinema
    прокси-трафика в обход правил.
 5. **Валидация входа:** Hub не принимает произвольные URL (magnet, `play_url`) от клиента без валидации схемы и
    источника; защита от SSRF к внутренним сервисам (TorrServer/PocketBase) и path traversal.
-6. **Секреты:** только через env/`.env`; `.env*` в `.gitignore`; guard `secrets` и `no-python` в `tools/oc-guard`.
+6. **Секреты:** только через env/`.env`; `.env*` в `.gitignore`; guard `secrets` и `no-python` в `tools/oc-guard`;
+   ключ LLM-переводчика (`LLM_TRANSLATION_API_KEY`) запрещено хранить inline в манифесте (проверяют Go и Rust guard).
 7. **Логи:** не логировать токены, `X-Vault-Token`, magnet-ссылки Vault, содержимое Vault-запросов.
+8. **Внешние бинарники/голоса:** Piper 1.9.2, голоса и модели скачиваются только по HTTPS с проверкой SHA-256 и
+   безопасной распаковкой в `LOCALIZATION_DIR`; артефакты job'ов отдаются по allowlist, виртуальный `voice.ru.wav`
+   поддерживает Range без записи полного файла на диск. LLM-запросы идут через split-tunnel (локальные endpoint'ы —
+   напрямую), голосовой/видео-трафик — напрямую клиенту.
 
 ## 9. Качество, тестируемость и наблюдаемость
 

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +28,63 @@ const _card = MediaCard(
   imdbId: 'tt0133093',
   year: 1999,
 );
+
+const _cueJobId = 'abcdef0123456789';
+const _cueManifestPath =
+    '/api/v1/localization/files/$_cueJobId/voice.cues.json';
+
+Map<String, dynamic> _manifestCue(
+  int index, {
+  required int startMs,
+  int durationMs = 400,
+  int? endMs,
+}) {
+  final samples = durationMs * 22050 ~/ 1000;
+  return {
+    'index': index,
+    'cue_index': index - 1,
+    'start_ms': startMs,
+    'end_ms': endMs ?? startMs + durationMs,
+    'start_sample': startMs * 22050 ~/ 1000,
+    'samples': samples,
+    'duration_ms': durationMs,
+    'bytes': 44 + samples * 2,
+    'trimmed': false,
+    'clip': 'voice.cue.${index.toString().padLeft(5, '0')}.wav',
+  };
+}
+
+String _cueManifestJson(List<Map<String, dynamic>> cues) => jsonEncode({
+  'format': 'oc-voice-cues-v1',
+  'version': 1,
+  'job_id': _cueJobId,
+  'voice': 'ru-irinia-medium',
+  'speed': 1.0,
+  'sample_rate': 22050,
+  'channels': 1,
+  'bits_per_sample': 16,
+  'container': 'wav',
+  'encoding': 'pcm_s16le',
+  'total_duration_ms': 600000,
+  'total_speech_ms': 10000,
+  'spoken_cues': cues.length,
+  'total_cues': cues.length,
+  'trimmed_cues': 0,
+  'total_bytes': 123456,
+  'cues': cues,
+});
+
+Map<String, dynamic> _cueJobResult({bool withAudio = true}) => {
+  'mode': 'both',
+  'subtitle_url': '/api/v1/localization/files/job1/subs.ru.srt',
+  if (withAudio)
+    'audio_url': '/api/v1/localization/files/$_cueJobId/voice.ru.wav',
+  'audio_format': 'wav',
+  'voice_manifest_url': _cueManifestPath,
+  'voice_manifest_format': 'oc-voice-cues-v1',
+  'voice_cues': 2,
+  'degraded': false,
+};
 
 MediaCard _cardWith({String id = 'yts:1', String mediaType = 'movie'}) =>
     MediaCard(
@@ -64,6 +122,15 @@ class _HubMock {
   int getJobCalls = 0;
   int markerCalls = 0;
   int statsCalls = 0;
+  int manifestCalls = 0;
+  int manifestStatus = 200;
+  String? manifestBody;
+  int clipCalls = 0;
+  int clipStatus = 200;
+  final List<String> clipRequests = [];
+  Uint8List clipBytes = Uint8List.fromList(
+    List<int>.generate(64, (index) => index),
+  );
   final List<String> statsHashes = [];
   final List<Map<String, String>> markerRequests = [];
   final List<Map<String, dynamic>> resolveRequests = [];
@@ -136,6 +203,40 @@ class _HubMock {
         headers: {
           'content-type': 'text/plain; charset=utf-8',
           'content-length': '${_srtFixture.length}',
+        },
+      );
+    }
+    if (path == _cueManifestPath) {
+      manifestCalls++;
+      if (manifestStatus != 200) {
+        return http.Response(
+          jsonEncode({'error': 'манифест недоступен'}),
+          manifestStatus,
+          headers: _jsonHeaders(),
+        );
+      }
+      return http.Response(
+        manifestBody ?? _cueManifestJson([_manifestCue(1, startMs: 1000)]),
+        200,
+        headers: _jsonHeaders(),
+      );
+    }
+    if (path.startsWith('/api/v1/localization/files/$_cueJobId/voice.cue.')) {
+      clipCalls++;
+      clipRequests.add(path);
+      if (clipStatus != 200) {
+        return http.Response(
+          jsonEncode({'error': 'клип недоступен'}),
+          clipStatus,
+          headers: _jsonHeaders(),
+        );
+      }
+      return http.Response.bytes(
+        clipBytes,
+        200,
+        headers: {
+          'content-type': 'audio/wav',
+          'content-length': '${clipBytes.length}',
         },
       );
     }
@@ -248,6 +349,7 @@ class _Harness {
   Future<void> setUp({
     PlaybackRequest? request,
     Duration statsPollInterval = const Duration(seconds: 3),
+    Duration cueTickInterval = const Duration(milliseconds: 10),
   }) async {
     db = openMemoryDatabase();
     repo = LibraryRepository(db);
@@ -267,6 +369,7 @@ class _Harness {
       backendFactory: () => primary,
       voiceBackendFactory: () => voice,
       voiceResolver: resolver,
+      cueTickInterval: cueTickInterval,
       deviceClass: 'desktop',
       statsPollInterval: statsPollInterval,
     );
@@ -279,6 +382,13 @@ class _Harness {
     player.dispose();
     hub.dispose();
     await db.close();
+  }
+}
+
+Future<void> _waitFor(bool Function() condition, {int attempts = 300}) async {
+  for (var i = 0; i < attempts; i++) {
+    if (condition()) return;
+    await Future<void>.delayed(const Duration(milliseconds: 10));
   }
 }
 
@@ -984,4 +1094,346 @@ Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\i1}Привет\\Nмир
       await h.dispose();
     },
   );
+
+  test('cue voice: opens clips per cue, ducks original, syncs seek and disables cleanly', () async {
+    final mock = _HubMock()
+      ..jobResult = _cueJobResult()
+      ..manifestBody = _cueManifestJson([
+        _manifestCue(1, startMs: 1000, durationMs: 1000, endMs: 2000),
+        _manifestCue(2, startMs: 5000, durationMs: 1000, endMs: 6000),
+      ]);
+    final h = _Harness(mock);
+    await h.setUp();
+    await h.player.open(_directRequest());
+    h.primary.emit(
+      playing: true,
+      position: const Duration(milliseconds: 1200),
+      duration: const Duration(minutes: 10),
+    );
+    await h.player.startLocalization(mode: LocalizationMode.both);
+    expect(mock.createJobCalls, 1);
+    expect(mock.manifestCalls, 1);
+    expect(h.player.localizationPhase, LocalizationPhase.ready);
+    expect(h.player.ruSubtitleAttached, isTrue);
+    expect(h.player.ruVoiceAttached, isTrue);
+    expect(h.resolver.resolvedPaths, isEmpty);
+    expect(h.primary.volumes.last, closeTo(35, 0.01));
+    expect(h.voice.volumes.last, closeTo(100, 0.01));
+
+    await _waitFor(() => h.voice.openedUrls.isNotEmpty);
+    expect(mock.clipCalls, 1);
+    expect(
+      mock.clipRequests.single,
+      '/api/v1/localization/files/$_cueJobId/voice.cue.00001.wav',
+    );
+    expect(h.voice.openedUrls.last, endsWith('voice.cue.00001.wav'));
+    expect(h.voice.openedPositions.last, const Duration(milliseconds: 200));
+    expect(h.voice.openedAutoPlay.last, isTrue);
+    expect(h.voice.snapshot.playing, isTrue);
+
+    // Seek to cue 2 => scheduler reopens clip 2 at the right offset.
+    await h.player.seek(const Duration(milliseconds: 5200));
+    await _waitFor(
+      () =>
+          h.voice.openedUrls.length >= 2 &&
+          h.voice.openedUrls.last.endsWith('voice.cue.00002.wav'),
+    );
+    expect(mock.clipRequests.last, endsWith('voice.cue.00002.wav'));
+    expect(h.voice.openedPositions.last, const Duration(milliseconds: 200));
+    expect(h.voice.openedAutoPlay.last, isTrue);
+    expect(h.voice.snapshot.playing, isTrue);
+
+    await h.player.disableVoiceOver();
+    expect(h.player.ruVoiceAttached, isFalse);
+    expect(h.player.ruSubtitleAttached, isTrue);
+    expect(h.primary.volumes.last, closeTo(100, 0.01));
+    expect(h.voice.snapshot.playing, isFalse);
+    final clipsAfterDisable = mock.clipCalls;
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(mock.clipCalls, clipsAfterDisable);
+    await h.dispose();
+  });
+
+  test('manifest failure falls back to legacy audio_url when present', () async {
+    final mock = _HubMock()
+      ..jobResult = _cueJobResult()
+      ..manifestStatus = 500;
+    final h = _Harness(mock);
+    await h.setUp();
+    await h.player.open(_directRequest());
+    h.primary.emit(playing: true);
+    await h.player.startLocalization(mode: LocalizationMode.both);
+    expect(mock.manifestCalls, 1);
+    expect(h.player.localizationPhase, LocalizationPhase.ready);
+    expect(h.player.ruSubtitleAttached, isTrue);
+    expect(h.player.ruVoiceAttached, isTrue);
+    expect(h.resolver.resolvedPaths, [
+      '/api/v1/localization/files/$_cueJobId/voice.ru.wav',
+    ]);
+    expect(
+      h.voice.openedUrls.single,
+      'http://hub.example:8080/api/v1/localization/files/$_cueJobId/voice.ru.wav',
+    );
+    expect(mock.clipCalls, 0);
+    await h.dispose();
+  });
+
+  test('manifest 500 or invalid without legacy audio degrades both and fails voice', () async {
+    Future<void> checkFailure(_HubMock mock) async {
+      final h = _Harness(mock);
+      await h.setUp();
+      await h.player.open(_directRequest());
+      await h.player.startLocalization(mode: LocalizationMode.both);
+      expect(h.player.localizationPhase, LocalizationPhase.degraded);
+      expect(h.player.ruSubtitleAttached, isTrue);
+      expect(h.player.ruVoiceAttached, isFalse);
+      expect(h.player.localizationMessage, contains('Озвучка недоступна'));
+      expect(h.player.selectedSubtitleTrackId, 'ru-localization');
+
+      await h.player.startLocalization(mode: LocalizationMode.voice);
+      expect(h.player.localizationPhase, LocalizationPhase.failed);
+      expect(h.player.ruVoiceAttached, isFalse);
+      expect(h.player.fatalError, isNull);
+      await h.dispose();
+    }
+
+    final statusMock = _HubMock()
+      ..jobResult = _cueJobResult(withAudio: false)
+      ..manifestStatus = 500;
+    await checkFailure(statusMock);
+
+    final invalidMock = _HubMock()
+      ..jobResult = _cueJobResult(withAudio: false)
+      ..manifestBody = '{"format":"wrong"}';
+    await checkFailure(invalidMock);
+  });
+
+  test(
+    'clip errors after cue attach degrade both mode but keep subtitles',
+    () async {
+      final mock = _HubMock()
+        ..jobResult = _cueJobResult(withAudio: false)
+        ..manifestBody = _cueManifestJson([
+          _manifestCue(1, startMs: 1000, durationMs: 400),
+          _manifestCue(2, startMs: 2000, durationMs: 400),
+          _manifestCue(3, startMs: 3000, durationMs: 400),
+        ])
+        ..clipStatus = 404;
+      final h = _Harness(mock);
+      await h.setUp();
+      await h.player.open(_directRequest());
+      h.primary.emit(
+        playing: true,
+        position: const Duration(milliseconds: 500),
+        duration: const Duration(minutes: 10),
+      );
+      await h.player.startLocalization(mode: LocalizationMode.both);
+      expect(h.player.localizationPhase, LocalizationPhase.ready);
+      expect(h.player.ruSubtitleAttached, isTrue);
+      expect(h.player.ruVoiceAttached, isTrue);
+
+      h.primary.emit(position: const Duration(milliseconds: 1100));
+      await _waitFor(() => mock.clipCalls >= 1);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(h.player.localizationPhase, LocalizationPhase.ready);
+
+      h.primary.emit(position: const Duration(milliseconds: 2100));
+      await _waitFor(() => mock.clipCalls >= 2);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(h.player.localizationPhase, LocalizationPhase.ready);
+
+      h.primary.emit(position: const Duration(milliseconds: 3100));
+      await _waitFor(
+        () => h.player.localizationPhase == LocalizationPhase.degraded,
+      );
+      expect(h.player.localizationPhase, LocalizationPhase.degraded);
+      expect(h.player.ruSubtitleAttached, isTrue);
+      expect(h.player.ruVoiceAttached, isFalse);
+      expect(
+        h.player.localizationMessage,
+        'Озвучка недоступна — показаны субтитры',
+      );
+      expect(h.player.selectedSubtitleTrackId, 'ru-localization');
+      expect(h.primary.volumes.last, closeTo(100, 0.01));
+      await h.dispose();
+    },
+  );
+
+  test(
+    'voice backend error in cue mode degrades both mode and keeps subtitles',
+    () async {
+      final mock = _HubMock()
+        ..jobResult = _cueJobResult(withAudio: false)
+        ..manifestBody = _cueManifestJson([
+          _manifestCue(1, startMs: 1000, durationMs: 2000),
+        ]);
+      final h = _Harness(mock);
+      await h.setUp();
+      await h.player.open(_directRequest());
+      h.primary.emit(
+        playing: true,
+        position: const Duration(milliseconds: 1200),
+        duration: const Duration(minutes: 10),
+      );
+      await h.player.startLocalization(mode: LocalizationMode.both);
+      expect(h.player.localizationPhase, LocalizationPhase.ready);
+      await _waitFor(() => h.voice.openedUrls.isNotEmpty);
+      h.voice.emit(error: 'ошибка аудиодвижка');
+      await _waitFor(
+        () => h.player.localizationPhase == LocalizationPhase.degraded,
+      );
+      expect(h.player.localizationPhase, LocalizationPhase.degraded);
+      expect(h.player.ruVoiceAttached, isFalse);
+      expect(h.player.ruSubtitleAttached, isTrue);
+      expect(h.player.selectedSubtitleTrackId, 'ru-localization');
+      await h.dispose();
+    },
+  );
+
+  test(
+    'cache hit with Drift voice manifest attaches cue voice without createJob',
+    () async {
+      final mock = _HubMock();
+      final h = _Harness(mock);
+      await h.setUp();
+      final key = LibraryRepository.localizationKey(
+        imdbId: 'tt0133093',
+        title: 'Матрица',
+        mode: 'both',
+        voice: 'ru-irinia-medium',
+        speed: 1.0,
+      );
+      final manifest = _cueManifestJson([
+        _manifestCue(1, startMs: 1000, durationMs: 1000, endMs: 2000),
+      ]);
+      await h.repo.saveLocalizationCache(
+        cacheKey: key,
+        imdbId: 'tt0133093',
+        title: 'Матрица',
+        mode: 'both',
+        voice: 'ru-irinia-medium',
+        subtitleUrl: '/api/v1/localization/files/job1/subs.ru.srt',
+        audioUrl: '/api/v1/localization/files/$_cueJobId/voice.ru.wav',
+        voiceManifestUrl: _cueManifestPath,
+        voiceManifest: manifest,
+        voiceFormat: 'oc-voice-cues-v1',
+        voiceCues: 1,
+      );
+      await h.player.open(_directRequest());
+      h.primary.emit(
+        playing: true,
+        position: const Duration(milliseconds: 1200),
+        duration: const Duration(minutes: 10),
+      );
+      await h.player.startLocalization(mode: LocalizationMode.both);
+      expect(mock.createJobCalls, 0);
+      expect(mock.manifestCalls, 0);
+      expect(h.player.localizationPhase, LocalizationPhase.ready);
+      expect(h.player.ruSubtitleAttached, isTrue);
+      expect(h.player.ruVoiceAttached, isTrue);
+      expect(h.resolver.resolvedPaths, isEmpty);
+      await _waitFor(() => h.voice.openedUrls.isNotEmpty);
+      expect(h.voice.openedUrls.last, endsWith('voice.cue.00001.wav'));
+      expect(h.voice.openedPositions.last, const Duration(milliseconds: 200));
+      expect(mock.clipCalls, 1);
+      await h.dispose();
+    },
+  );
+
+  test(
+    'cached cue failure invalidates stale cache and retries a fresh job',
+    () async {
+      final mock = _HubMock()
+        ..jobError = 'нет субтитров'
+        ..clipStatus = 404;
+      final h = _Harness(mock);
+      await h.setUp();
+      final key = LibraryRepository.localizationKey(
+        imdbId: 'tt0133093',
+        title: 'Матрица',
+        mode: 'both',
+        voice: 'ru-irinia-medium',
+        speed: 1.0,
+      );
+      final manifest = _cueManifestJson([
+        _manifestCue(1, startMs: 1000, durationMs: 400),
+        _manifestCue(2, startMs: 2000, durationMs: 400),
+        _manifestCue(3, startMs: 3000, durationMs: 400),
+      ]);
+      await h.repo.saveLocalizationCache(
+        cacheKey: key,
+        imdbId: 'tt0133093',
+        title: 'Матрица',
+        mode: 'both',
+        voice: 'ru-irinia-medium',
+        subtitleUrl: '/api/v1/localization/files/job1/subs.ru.srt',
+        audioUrl: '/api/v1/localization/files/$_cueJobId/voice.ru.wav',
+        voiceManifestUrl: _cueManifestPath,
+        voiceManifest: manifest,
+        voiceFormat: 'oc-voice-cues-v1',
+        voiceCues: 3,
+      );
+      await h.player.open(_directRequest());
+      h.primary.emit(
+        playing: true,
+        position: const Duration(milliseconds: 1100),
+        duration: const Duration(minutes: 10),
+      );
+      await h.player.startLocalization(mode: LocalizationMode.both);
+      expect(mock.createJobCalls, 0);
+      expect(h.player.ruVoiceAttached, isTrue);
+
+      await _waitFor(() => mock.clipCalls >= 1);
+      h.primary.emit(position: const Duration(milliseconds: 2100));
+      await _waitFor(() => mock.clipCalls >= 2);
+      h.primary.emit(position: const Duration(milliseconds: 3100));
+      await _waitFor(() => mock.createJobCalls == 1);
+      expect(mock.createJobCalls, 1);
+      await _waitFor(
+        () => h.player.localizationPhase == LocalizationPhase.failed,
+      );
+      expect(h.player.localizationPhase, LocalizationPhase.failed);
+      expect(await h.repo.getLocalizationCache(key), isNull);
+      await h.dispose();
+    },
+  );
+
+  test('legacy cache row with audioUrl only keeps using WAV path', () async {
+    final mock = _HubMock();
+    final h = _Harness(mock);
+    await h.setUp();
+    final key = LibraryRepository.localizationKey(
+      imdbId: 'tt0133093',
+      title: 'Матрица',
+      mode: 'both',
+      voice: 'ru-irinia-medium',
+      speed: 1.0,
+    );
+    await h.repo.saveLocalizationCache(
+      cacheKey: key,
+      imdbId: 'tt0133093',
+      title: 'Матрица',
+      mode: 'both',
+      voice: 'ru-irinia-medium',
+      subtitleUrl: '/api/v1/localization/files/job1/subs.ru.srt',
+      audioUrl: '/api/v1/localization/files/$_cueJobId/voice.ru.wav',
+    );
+    await h.player.open(_directRequest());
+    h.primary.emit(playing: true);
+    await h.player.startLocalization(mode: LocalizationMode.both);
+    expect(mock.createJobCalls, 0);
+    expect(mock.manifestCalls, 0);
+    expect(h.player.localizationPhase, LocalizationPhase.ready);
+    expect(h.player.ruSubtitleAttached, isTrue);
+    expect(h.player.ruVoiceAttached, isTrue);
+    expect(h.resolver.resolvedPaths, [
+      '/api/v1/localization/files/$_cueJobId/voice.ru.wav',
+    ]);
+    expect(
+      h.voice.openedUrls.single,
+      'http://hub.example:8080/api/v1/localization/files/$_cueJobId/voice.ru.wav',
+    );
+    expect(mock.clipCalls, 0);
+    await h.dispose();
+  });
 }

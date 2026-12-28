@@ -183,7 +183,7 @@ pub fn run_secrets(root: &Path) -> i32 {
     let private_key =
         Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").expect("валидная regex-строка");
     let hardcoded = Regex::new(
-        r#"(?i)(api[_-]?key|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*["']([A-Za-z0-9_\-+/=]{16,})["']"#,
+        r#"(?i)["']?(api[_-]?key|client[_-]?secret|secret|password|passwd|token)["']?\s*[:=]\s*["']([A-Za-z0-9_\-+/=]{16,})["']"#,
     )
     .expect("валидная regex-строка");
     let placeholder_markers = [

@@ -23,10 +23,14 @@ class FakeBackend extends PlaybackBackend {
   final List<String> openedUrls = [];
   final List<Duration?> openedPositions = [];
   final List<Map<String, String>?> openedHeaders = [];
+  final List<bool> openedAutoPlay = [];
   final List<String> selectedAudio = [];
   final List<String> selectedSubtitles = [];
   final List<double> volumes = [];
   final List<double> rates = [];
+  final List<Duration> seekPositions = [];
+  int playCalls = 0;
+  int pauseCalls = 0;
   final Map<String, String> externalSubtitles = {};
   final List<String> externalSubtitleTitles = [];
   final Set<String> failUrls = {};
@@ -47,6 +51,7 @@ class FakeBackend extends PlaybackBackend {
     Duration? startPosition,
     Map<String, String>? headers,
     String? title,
+    bool autoPlay = true,
   }) async {
     if (failNextOpen || failUrls.contains(url)) {
       failNextOpen = false;
@@ -55,10 +60,12 @@ class FakeBackend extends PlaybackBackend {
     openedUrls.add(url);
     openedPositions.add(startPosition);
     openedHeaders.add(headers);
+    openedAutoPlay.add(autoPlay);
     externalSubtitles.clear();
     externalSubtitleTitles.clear();
     _snapshot = PlaybackSnapshot(
       ready: true,
+      playing: autoPlay,
       position: startPosition ?? Duration.zero,
       volume: _snapshot.volume,
       rate: _snapshot.rate,
@@ -102,13 +109,22 @@ class FakeBackend extends PlaybackBackend {
   }
 
   @override
-  Future<void> play() async => emit(playing: true);
+  Future<void> play() async {
+    playCalls++;
+    emit(playing: true);
+  }
 
   @override
-  Future<void> pause() async => emit(playing: false);
+  Future<void> pause() async {
+    pauseCalls++;
+    emit(playing: false);
+  }
 
   @override
-  Future<void> seek(Duration position) async => emit(position: position);
+  Future<void> seek(Duration position) async {
+    seekPositions.add(position);
+    emit(position: position);
+  }
 
   @override
   Future<void> setVolume(double value) async {

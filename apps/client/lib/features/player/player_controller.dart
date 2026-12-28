@@ -6,10 +6,13 @@ import '../../api/hub_models.dart';
 import '../../api/omni_hub_client.dart';
 import '../../data/library_repository.dart';
 import '../localization/localization_api.dart';
+import '../localization/localization_clip_cache.dart';
 import '../localization/localization_controller.dart';
 import '../localization/localization_models.dart';
 import 'playback_backend.dart';
 import 'subtitle_format.dart';
+import 'voice_clip_loader.dart';
+import 'voice_cue_scheduler.dart';
 import 'voice_track_resolver.dart';
 
 /// A unified playable stream (from Hub resolve, TorrServer or IPTV mirrors).
@@ -150,9 +153,12 @@ class PlayerController extends ChangeNotifier {
     PlaybackBackendFactory? backendFactory,
     PlaybackBackendFactory? voiceBackendFactory,
     this.voiceResolver,
+    LocalizationClipCache? clipCache,
+    this.cueTickInterval = const Duration(milliseconds: 100),
     this.deviceClass,
     this.statsPollInterval = const Duration(seconds: 3),
-  }) : _backendFactory =
+  }) : _clipCache = clipCache ?? MemoryLocalizationClipCache(),
+       _backendFactory =
            backendFactory ??
            (() => throw StateError('Не задан движок воспроизведения')),
        _voiceBackendFactory =
@@ -164,6 +170,8 @@ class PlayerController extends ChangeNotifier {
   final LocalizationApi localizationApi;
   final LocalizationController hub;
   final LibraryRepository? library;
+  final LocalizationClipCache _clipCache;
+  final Duration cueTickInterval;
   final PlaybackBackendFactory _backendFactory;
   final PlaybackBackendFactory _voiceBackendFactory;
   final VoiceTrackResolver? voiceResolver;
@@ -173,6 +181,12 @@ class PlayerController extends ChangeNotifier {
   PlaybackBackend? _primary;
   PlaybackBackend? _voice;
   VoiceTrackResolver? _ownedResolver;
+
+  // Cue streaming voice-over (per-cue WAV clips from voice.cues.json).
+  VoiceClipLoader? _cueLoader;
+  VoiceCueScheduler? _cueScheduler;
+  Timer? _cueTimer;
+  int _cueVoiceGen = 0;
 
   PlaybackRequest? request;
   MediaCard? get card => request?.card;
@@ -240,6 +254,11 @@ class PlayerController extends ChangeNotifier {
 
   // Internal state.
   int _locGeneration = 0;
+  String? _activeLocalizationCacheKey;
+  bool _localizationFromCache = false;
+  bool _localizationCacheRetryUsed = false;
+  bool _skipLocalizationCacheOnce = false;
+  String _lastCueVoiceError = '';
   int _sourceSeq = 0;
   int _openGeneration = 0;
   final Set<int> _attemptedSources = {};
@@ -324,6 +343,11 @@ class PlayerController extends ChangeNotifier {
     _failoverInProgress = false;
     _lastBackendError = '';
     _lastVoiceError = '';
+    _lastCueVoiceError = '';
+    _activeLocalizationCacheKey = null;
+    _localizationFromCache = false;
+    _localizationCacheRetryUsed = false;
+    _skipLocalizationCacheOnce = false;
     _ruSubtitleData = null;
     _ruSubtitleTitle = 'Русские (перевод)';
     ruSubtitleAttached = false;
@@ -548,7 +572,11 @@ class PlayerController extends ChangeNotifier {
         await backend.selectSubtitleTrack(_pendingSubtitleSelect!);
       } catch (_) {}
     }
-    _syncVoicePlayback();
+    if (_cueScheduler != null) {
+      unawaited(_syncCueScheduler());
+    } else {
+      _syncVoicePlayback();
+    }
     _startProgressTimer();
     if (req.saveHistory) {
       unawaited(_loadSkipMarkers(gen));
@@ -662,8 +690,12 @@ class PlayerController extends ChangeNotifier {
       }
     }
     _maybeApplyPendingAudio();
-    _syncVoicePlayback();
-    _syncVoicePosition();
+    if (_cueScheduler != null) {
+      unawaited(_syncCueScheduler());
+    } else {
+      _syncVoicePlayback();
+      _syncVoicePosition();
+    }
     _maybeStartAutoNext();
     notifyListeners();
   }
@@ -673,6 +705,13 @@ class PlayerController extends ChangeNotifier {
     final voice = _voice;
     if (voice == null) return;
     final snap = voice.snapshot;
+    if (_cueScheduler != null) {
+      if (snap.error.isNotEmpty && snap.error != _lastCueVoiceError) {
+        _lastCueVoiceError = snap.error;
+        unawaited(_handleCueVoiceFatal(snap.error));
+      }
+      return;
+    }
     if (snap.error.isNotEmpty && snap.error != _lastVoiceError) {
       _lastVoiceError = snap.error;
       ruVoiceAttached = false;
@@ -724,12 +763,20 @@ class PlayerController extends ChangeNotifier {
       await seek(Duration.zero);
     }
     await backend.play();
-    _syncVoicePlayback();
+    if (_cueScheduler != null) {
+      await _syncCueScheduler();
+    } else {
+      _syncVoicePlayback();
+    }
   }
 
   Future<void> pause() async {
     await _primary?.pause();
-    await _voice?.pause();
+    if (_cueScheduler != null) {
+      await _syncCueScheduler();
+    } else {
+      await _voice?.pause();
+    }
     await _saveProgress(force: true);
   }
 
@@ -750,7 +797,9 @@ class PlayerController extends ChangeNotifier {
     position = value;
     completed = false;
     await backend.seek(value);
-    if (ruVoiceAttached && _voice != null) {
+    if (_cueScheduler != null) {
+      await _cueScheduler!.onSeek(value);
+    } else if (ruVoiceAttached && _voice != null) {
       try {
         await _voice!.seek(value);
       } catch (_) {}
@@ -785,7 +834,11 @@ class PlayerController extends ChangeNotifier {
     try {
       await _primary?.setVolume(_effectivePrimaryVolume());
     } catch (_) {}
-    if (_voice != null) {
+    if (_cueScheduler != null) {
+      try {
+        await _cueScheduler!.setVolume(_effectiveVoiceVolume());
+      } catch (_) {}
+    } else if (_voice != null) {
       try {
         await _voice!.setVolume(_effectiveVoiceVolume());
       } catch (_) {}
@@ -796,7 +849,11 @@ class PlayerController extends ChangeNotifier {
     playbackRate = rate.clamp(0.25, 2.0);
     try {
       await _primary?.setRate(playbackRate);
-      await _voice?.setRate(playbackRate);
+      if (_cueScheduler != null) {
+        await _cueScheduler!.onRate(playbackRate);
+      } else {
+        await _voice?.setRate(playbackRate);
+      }
     } catch (_) {}
     notifyListeners();
   }
@@ -870,6 +927,7 @@ class PlayerController extends ChangeNotifier {
   // --------------------------------------------------------------- voice sync
 
   void _syncVoicePlayback() {
+    if (_cueScheduler != null) return;
     final voice = _voice;
     final backend = _primary;
     if (voice == null || backend == null || !ruVoiceAttached) return;
@@ -882,6 +940,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _syncVoicePosition() {
+    if (_cueScheduler != null) return;
     final voice = _voice;
     final backend = _primary;
     if (voice == null || backend == null || !ruVoiceAttached) return;
@@ -1017,6 +1076,8 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    await _stopVoice();
+    if (_disposed) return;
     final gen = ++_locGeneration;
     localizationMode = chosen;
     localizationPhase = LocalizationPhase.running;
@@ -1045,19 +1106,39 @@ class PlayerController extends ChangeNotifier {
       season: season,
       episode: episode,
     );
-    if (library != null) {
+    final wantVoice =
+        chosen == LocalizationMode.voice || chosen == LocalizationMode.both;
+    final skipCache = _skipLocalizationCacheOnce;
+    _skipLocalizationCacheOnce = false;
+    _activeLocalizationCacheKey = cacheKey;
+    _localizationFromCache = false;
+    if (library != null && !skipCache) {
       try {
         final cached = await library!.getLocalizationCache(cacheKey);
         if (gen != _locGeneration) return;
         if (cached != null &&
-            (cached.subtitleUrl.isNotEmpty || cached.audioUrl.isNotEmpty)) {
+            (cached.subtitleUrl.isNotEmpty ||
+                cached.audioUrl.isNotEmpty ||
+                cached.voiceManifest.isNotEmpty)) {
+          VoiceCueManifest? cachedManifest;
+          if (wantVoice && cached.voiceManifest.trim().isNotEmpty) {
+            try {
+              final parsed = VoiceCueManifest.parse(cached.voiceManifest);
+              if (parsed.cues.isNotEmpty) cachedManifest = parsed;
+            } catch (_) {
+              cachedManifest = null;
+            }
+          }
           localizationStage = 'Загрузка из кэша';
+          _localizationFromCache = true;
           notifyListeners();
           final ok = await _attachLocalizationArtifacts(
             gen: gen,
             mode: chosen,
+            cacheKey: cacheKey,
             subtitleUrl: cached.subtitleUrl,
             audioUrl: cached.audioUrl,
+            cueManifest: cachedManifest,
             degraded: cached.degraded,
             degradedReason: cached.degradedReason,
           );
@@ -1072,9 +1153,13 @@ class PlayerController extends ChangeNotifier {
             );
             return;
           }
+          _localizationFromCache = false;
+          await _invalidateLocalizationCache(cacheKey);
+          if (gen != _locGeneration) return;
         }
       } catch (_) {
         // Cache read failure -> fresh job.
+        _localizationFromCache = false;
       }
     }
     if (gen != _locGeneration) return;
@@ -1164,11 +1249,34 @@ class PlayerController extends ChangeNotifier {
     }
     localizationStage = 'Подключение дорожек';
     notifyListeners();
+    VoiceCueManifest? cueManifest;
+    var cueManifestRaw = '';
+    if (wantVoice && result.hasVoiceManifest) {
+      try {
+        cueManifestRaw = await localizationApi.fetchArtifactText(
+          hub.settings,
+          result.voiceManifestUrl,
+          maxBytes: VoiceCueManifest.maxBytes,
+        );
+        if (gen != _locGeneration) return;
+        final parsed = VoiceCueManifest.parse(cueManifestRaw);
+        if (parsed.cues.isEmpty) {
+          throw const FormatException('Манифест озвучки не содержит реплик');
+        }
+        cueManifest = parsed;
+      } catch (_) {
+        cueManifest = null;
+        cueManifestRaw = '';
+      }
+      if (gen != _locGeneration) return;
+    }
     final ok = await _attachLocalizationArtifacts(
       gen: gen,
       mode: chosen,
+      cacheKey: cacheKey,
       subtitleUrl: result.hasSubtitle ? result.subtitleUrl : '',
       audioUrl: result.hasAudio ? result.audioUrl : '',
+      cueManifest: cueManifest,
       degraded: result.degraded,
       degradedReason: result.degradedReason,
     );
@@ -1183,8 +1291,18 @@ class PlayerController extends ChangeNotifier {
       );
       return;
     }
-    if (library != null && (result.hasSubtitle || result.hasAudio)) {
+    if (library != null &&
+        (result.hasSubtitle || result.hasAudio || result.hasVoiceManifest)) {
       try {
+        final usedCueManifest = cueManifest != null && ruVoiceAttached;
+        // A fresh job invalidates clips from any previous job stored under
+        // the same localization key.
+        try {
+          await _clipCache.clear(cacheKey);
+        } catch (_) {}
+        try {
+          await library!.deleteLocalizationClips(cacheKey);
+        } catch (_) {}
         await library!.saveLocalizationCache(
           cacheKey: cacheKey,
           imdbId: card.localizationImdbId,
@@ -1194,6 +1312,18 @@ class PlayerController extends ChangeNotifier {
           speed: settings.speed,
           subtitleUrl: result.subtitleUrl,
           audioUrl: result.audioUrl,
+          voiceManifestUrl: usedCueManifest ? result.voiceManifestUrl : '',
+          voiceManifest: usedCueManifest ? cueManifestRaw : '',
+          voiceFormat: usedCueManifest
+              ? (result.voiceManifestFormat.isNotEmpty
+                    ? result.voiceManifestFormat
+                    : VoiceCueManifest.formatId)
+              : '',
+          voiceCues: usedCueManifest
+              ? (result.voiceCues > 0
+                    ? result.voiceCues
+                    : cueManifest.cues.length)
+              : 0,
           degraded: result.degraded,
           degradedReason: result.degradedReason,
         );
@@ -1211,8 +1341,10 @@ class PlayerController extends ChangeNotifier {
   Future<bool> _attachLocalizationArtifacts({
     required int gen,
     required LocalizationMode mode,
+    required String cacheKey,
     required String subtitleUrl,
     required String audioUrl,
+    VoiceCueManifest? cueManifest,
     required bool degraded,
     required String degradedReason,
   }) async {
@@ -1265,10 +1397,27 @@ class PlayerController extends ChangeNotifier {
     if (gen != _locGeneration) return false;
 
     if (wantVoice) {
-      if (audioUrl.trim().isEmpty) {
+      if (cueManifest != null && cueManifest.cues.isNotEmpty) {
+        try {
+          await _attachCueVoice(
+            gen: gen,
+            cacheKey: cacheKey,
+            manifest: cueManifest,
+          );
+          if (gen != _locGeneration) return false;
+          voiceOk = ruVoiceAttached;
+          if (!voiceOk) {
+            failures.add('озвучка: не удалось подключить озвучку по репликам');
+          }
+        } catch (e) {
+          failures.add('озвучка: $e');
+          ruVoiceAttached = false;
+        }
+      } else if (audioUrl.trim().isEmpty) {
         failures.add('голосовая дорожка не сгенерирована');
       } else {
         try {
+          await _stopCueVoiceInternal();
           final resolved = await _ensureResolver().resolve(
             hub.settings,
             audioUrl,
@@ -1383,8 +1532,179 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _attachCueVoice({
+    required int gen,
+    required String cacheKey,
+    required VoiceCueManifest manifest,
+  }) async {
+    if (gen != _locGeneration) return;
+    await _stopCueVoiceInternal();
+    if (gen != _locGeneration) return;
+    final voice = _ensureVoice();
+    final loader = VoiceClipLoader(
+      cacheKey: cacheKey,
+      jobId: manifest.jobId,
+      api: localizationApi,
+      settingsProvider: () => hub.settings,
+      clipCache: _clipCache,
+    );
+    final callGen = ++_cueVoiceGen;
+    late final VoiceCueScheduler scheduler;
+    scheduler = VoiceCueScheduler(
+      voiceBackend: voice,
+      loader: loader,
+      manifest: manifest,
+      tickInterval: cueTickInterval,
+      onFatalError: (message) {
+        if (_disposed ||
+            callGen != _cueVoiceGen ||
+            _cueScheduler != scheduler) {
+          return;
+        }
+        unawaited(_handleCueVoiceFatal(message));
+      },
+      onClipError: (cue, error) {
+        if (_disposed || callGen != _cueVoiceGen) return;
+      },
+    );
+    _cueLoader = loader;
+    _cueScheduler = scheduler;
+    _lastVoiceError = '';
+    _lastCueVoiceError = '';
+    ruVoiceAttached = true;
+    try {
+      await voice.setVolume(_effectiveVoiceVolume());
+      await voice.setRate(playbackRate);
+      await _primary?.setVolume(_effectivePrimaryVolume());
+      if (gen != _locGeneration || callGen != _cueVoiceGen) {
+        if (callGen == _cueVoiceGen) {
+          await _stopCueVoiceInternal();
+          ruVoiceAttached = false;
+        }
+        return;
+      }
+      _startCueTicker();
+      unawaited(_syncCueScheduler());
+    } catch (_) {
+      if (callGen == _cueVoiceGen) {
+        await _stopCueVoiceInternal();
+        ruVoiceAttached = false;
+        try {
+          await _primary?.setVolume(_effectivePrimaryVolume());
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
+  void _startCueTicker() {
+    _cueTimer?.cancel();
+    _cueTimer = Timer.periodic(cueTickInterval, (_) {
+      if (_disposed || _cueScheduler == null) {
+        _cueTimer?.cancel();
+        _cueTimer = null;
+        return;
+      }
+      unawaited(_syncCueScheduler());
+    });
+  }
+
+  Future<void> _syncCueScheduler() async {
+    final scheduler = _cueScheduler;
+    final primary = _primary;
+    if (_disposed || scheduler == null || primary == null) return;
+    final snap = primary.snapshot;
+    try {
+      await scheduler.sync(
+        position: snap.position,
+        playing: snap.playing,
+        buffering: snap.buffering,
+        completed: snap.completed,
+      );
+    } catch (_) {
+      // Scheduler errors are reported through callbacks; never crash playback.
+    }
+  }
+
+  Future<void> _handleCueVoiceFatal(String message) async {
+    if (_disposed) return;
+    final gen = _locGeneration;
+    final mode = localizationMode;
+    final cacheKey = _activeLocalizationCacheKey;
+    final fromCache = _localizationFromCache;
+    await _stopCueVoiceInternal();
+    if (_disposed || gen != _locGeneration) return;
+    ruVoiceAttached = false;
+    if (cacheKey != null && cacheKey.isNotEmpty) {
+      await _invalidateLocalizationCache(cacheKey);
+      if (_disposed || gen != _locGeneration) return;
+    }
+    if (fromCache &&
+        !_localizationCacheRetryUsed &&
+        mode != LocalizationMode.off) {
+      _localizationCacheRetryUsed = true;
+      _skipLocalizationCacheOnce = true;
+      _localizationFromCache = false;
+      unawaited(startLocalization(mode: mode));
+      return;
+    }
+    try {
+      await _primary?.setVolume(_effectivePrimaryVolume());
+    } catch (_) {}
+    if (mode == LocalizationMode.both && ruSubtitleAttached) {
+      localizationPhase = LocalizationPhase.degraded;
+      localizationProgress = 100;
+      localizationStage = 'Готово с ограничениями';
+      localizationError = null;
+      localizationMessage = 'Озвучка недоступна — показаны субтитры';
+      await _saveProgress(force: true);
+      notifyListeners();
+      return;
+    }
+    final detail = message.trim();
+    _setLocalizationFailure(
+      detail.isEmpty ? 'Озвучка недоступна' : 'Озвучка недоступна: $detail',
+    );
+  }
+
+  Future<void> _invalidateLocalizationCache(String cacheKey) async {
+    try {
+      await _clipCache.clear(cacheKey);
+    } catch (_) {}
+    if (library != null) {
+      try {
+        await library!.deleteLocalizationCache(cacheKey);
+      } catch (_) {}
+    }
+    if (_activeLocalizationCacheKey == cacheKey) {
+      _activeLocalizationCacheKey = null;
+    }
+  }
+
+  Future<void> _stopCueVoiceInternal() async {
+    _cueVoiceGen++;
+    _lastCueVoiceError = '';
+    _cueTimer?.cancel();
+    _cueTimer = null;
+    final scheduler = _cueScheduler;
+    final loader = _cueLoader;
+    _cueScheduler = null;
+    _cueLoader = null;
+    if (scheduler != null) {
+      try {
+        await scheduler.dispose();
+      } catch (_) {}
+    }
+    if (loader != null) {
+      try {
+        await loader.dispose();
+      } catch (_) {}
+    }
+  }
+
   Future<void> _stopVoice() async {
     ruVoiceAttached = false;
+    await _stopCueVoiceInternal();
     final voice = _voice;
     if (voice != null) {
       try {
@@ -1621,6 +1941,19 @@ class PlayerController extends ChangeNotifier {
     _sourceSeq++;
     _autoNextTimer?.cancel();
     _progressTimer?.cancel();
+    _cueVoiceGen++;
+    _cueTimer?.cancel();
+    _cueTimer = null;
+    final cueScheduler = _cueScheduler;
+    final cueLoader = _cueLoader;
+    _cueScheduler = null;
+    _cueLoader = null;
+    if (cueScheduler != null) {
+      unawaited(cueScheduler.dispose());
+    }
+    if (cueLoader != null) {
+      unawaited(cueLoader.dispose());
+    }
     _stopTorrentStats();
     unawaited(_saveProgress(force: true));
     final primary = _primary;

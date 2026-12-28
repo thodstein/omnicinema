@@ -175,6 +175,7 @@ class MediaKitBackend extends PlaybackBackend {
     Duration? startPosition,
     Map<String, String>? headers,
     String? title,
+    bool autoPlay = true,
   }) async {
     _externalSubtitles.clear();
     _selectedSubtitleId = null;
@@ -196,7 +197,7 @@ class MediaKitBackend extends PlaybackBackend {
           ? startPosition
           : null,
     );
-    await _player.open(media, play: true);
+    await _player.open(media, play: autoPlay);
     _emit();
     unawaited(_observeChapters());
   }

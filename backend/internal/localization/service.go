@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -46,19 +47,25 @@ const (
 
 // Components are runtime engine/provider settings derived from the manifest.
 type Components struct {
-	Enabled          bool
-	TargetLanguage   string
-	SourceLanguage   string
-	Providers        []subtitles.Provider
-	Translator       subtitles.Translator
-	Synthesizer      tts.Synthesizer
-	DefaultVoice     string
-	Voices           []string
-	MaxCues          int
-	MaxSubtitleBytes int64
-	MaxJobs          int
-	JobTTL           time.Duration
-	YTSBaseURL       string
+	Enabled             bool
+	TargetLanguage      string
+	SourceLanguage      string
+	Providers           []subtitles.Provider
+	Translator          subtitles.Translator
+	Synthesizer         tts.Synthesizer
+	DefaultVoice        string
+	Voices              []string
+	MaxCues             int
+	MaxSubtitleBytes    int64
+	MaxJobs             int
+	JobTTL              time.Duration
+	YTSBaseURL          string
+	TTSWorkers          int
+	TTSConcurrency      int
+	MaxClipSeconds      int
+	MaxAudioBytes       int64
+	TranslationEngine   string
+	TranslationFallback bool
 }
 
 // Options configures the localization service.
@@ -89,6 +96,7 @@ type Service struct {
 
 	jobsMu sync.Mutex
 	jobs   map[string]*Job
+	jobsWG sync.WaitGroup
 	sem    chan struct{}
 
 	updateMu sync.Mutex
@@ -167,26 +175,78 @@ func normalizeComponents(c Components) Components {
 	if c.DefaultVoice == "" {
 		c.DefaultVoice = "ru-irinia-medium"
 	}
+	if c.TTSWorkers <= 0 {
+		c.TTSWorkers = 2
+	} else if c.TTSWorkers > 4 {
+		c.TTSWorkers = 4
+	}
+	if c.TTSConcurrency <= 0 {
+		c.TTSConcurrency = 2
+	} else if c.TTSConcurrency > 8 {
+		c.TTSConcurrency = 8
+	}
+	if c.MaxClipSeconds <= 0 {
+		c.MaxClipSeconds = 30
+	} else if c.MaxClipSeconds > 120 {
+		c.MaxClipSeconds = 120
+	}
+	if c.MaxAudioBytes <= 0 {
+		c.MaxAudioBytes = 256 << 20
+	} else if c.MaxAudioBytes > 2<<30 {
+		c.MaxAudioBytes = 2 << 30
+	}
+	c.TranslationEngine = strings.ToLower(strings.TrimSpace(c.TranslationEngine))
+	if c.TranslationEngine == "" {
+		if c.Translator != nil {
+			c.TranslationEngine = "bergamot"
+		} else {
+			c.TranslationEngine = "unavailable"
+		}
+	}
 	return c
+}
+
+// sameEngine reports whether two engine objects reference the same value.
+func sameEngine(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Type() != vb.Type() {
+		return false
+	}
+	if !va.Comparable() {
+		return false
+	}
+	return va.Interface() == vb.Interface()
+}
+
+func containsEngine(list []any, target any) bool {
+	for _, item := range list {
+		if sameEngine(item, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetComponents swaps manifest-derived runtime settings (hot reload).
 func (s *Service) SetComponents(c Components) {
 	c = normalizeComponents(c)
-	var oldTranslator subtitles.Translator
-	var oldSynth tts.Synthesizer
+	var oldTranslator any
+	var oldSynth any
 	s.mu.Lock()
-	if s.comp.Translator != c.Translator {
+	if !sameEngine(s.comp.Translator, c.Translator) && s.comp.Translator != nil {
 		oldTranslator = s.comp.Translator
 	}
-	if s.comp.Synthesizer != c.Synthesizer {
+	if !sameEngine(s.comp.Synthesizer, c.Synthesizer) && s.comp.Synthesizer != nil {
 		oldSynth = s.comp.Synthesizer
 	}
 	s.comp = c
-	if oldTranslator != nil {
+	if oldTranslator != nil && !containsEngine(s.retired, oldTranslator) {
 		s.retired = append(s.retired, oldTranslator)
 	}
-	if oldSynth != nil {
+	if oldSynth != nil && !containsEngine(s.retired, oldSynth) {
 		s.retired = append(s.retired, oldSynth)
 	}
 	s.mu.Unlock()
@@ -203,6 +263,18 @@ func (s *Service) Close(ctx context.Context) {
 	s.comp.Synthesizer = nil
 	s.mu.Unlock()
 	s.cancel()
+	// Wait for in-flight job goroutines to stop persisting artifacts before
+	// Closing engines and returning (otherwise directories can still be written
+	// while callers clean up after Close).
+	waitDone := make(chan struct{})
+	go func() {
+		s.jobsWG.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-ctx.Done():
+	}
 	if closer, ok := comp.Translator.(interface{ Close(context.Context) error }); ok && closer != nil {
 		_ = closer.Close(ctx)
 	}
@@ -242,13 +314,17 @@ func (s *Service) Voices() ([]string, string) {
 
 // Info describes localization capabilities for clients.
 type Info struct {
-	Enabled          bool     `json:"enabled"`
-	TargetLanguage   string   `json:"target_language"`
-	DefaultVoice     string   `json:"default_voice,omitempty"`
-	Voices           []string `json:"voices"`
-	Modes            []string `json:"modes"`
-	MaxCues          int      `json:"max_cues"`
-	MaxSubtitleBytes int64    `json:"max_subtitle_bytes"`
+	Enabled             bool     `json:"enabled"`
+	TargetLanguage      string   `json:"target_language"`
+	DefaultVoice        string   `json:"default_voice,omitempty"`
+	Voices              []string `json:"voices"`
+	Modes               []string `json:"modes"`
+	MaxCues             int      `json:"max_cues"`
+	MaxSubtitleBytes    int64    `json:"max_subtitle_bytes"`
+	VoiceStreaming      bool     `json:"voice_streaming"`
+	VoiceManifestFormat string   `json:"voice_manifest_format"`
+	TranslationEngine   string   `json:"translation_engine"`
+	TranslationFallback bool     `json:"translation_fallback,omitempty"`
 }
 
 // Info returns current localization capabilities.
@@ -259,13 +335,17 @@ func (s *Service) Info() Info {
 		voices = []string{c.DefaultVoice}
 	}
 	return Info{
-		Enabled:          c.Enabled,
-		TargetLanguage:   c.TargetLanguage,
-		DefaultVoice:     c.DefaultVoice,
-		Voices:           voices,
-		Modes:            []string{ModeSubtitles, ModeVoice, ModeBoth},
-		MaxCues:          c.MaxCues,
-		MaxSubtitleBytes: c.MaxSubtitleBytes,
+		Enabled:             c.Enabled,
+		TargetLanguage:      c.TargetLanguage,
+		DefaultVoice:        c.DefaultVoice,
+		Voices:              voices,
+		Modes:               []string{ModeSubtitles, ModeVoice, ModeBoth},
+		MaxCues:             c.MaxCues,
+		MaxSubtitleBytes:    c.MaxSubtitleBytes,
+		VoiceStreaming:      true,
+		VoiceManifestFormat: VoiceManifestFormatV1,
+		TranslationEngine:   c.TranslationEngine,
+		TranslationFallback: c.TranslationFallback,
 	}
 }
 
@@ -456,6 +536,24 @@ func (s *Service) persistJob(id string) {
 	if copied != nil {
 		s.saveJob(copied)
 	}
+}
+
+// updateAndPersistJob mutates a job and writes job.json while holding the jobs
+// lock, so terminal states (done/error) are never visible to GetJob callers
+// before they are persisted on disk.
+func (s *Service) updateAndPersistJob(id string, fn func(j *Job)) *Job {
+	s.jobsMu.Lock()
+	job := s.jobs[id]
+	if job == nil {
+		s.jobsMu.Unlock()
+		return nil
+	}
+	fn(job)
+	job.UpdatedAt = s.now()
+	copied := cloneJob(job)
+	s.saveJob(copied)
+	s.jobsMu.Unlock()
+	return copied
 }
 
 func fileURL(jobID, name string) string {

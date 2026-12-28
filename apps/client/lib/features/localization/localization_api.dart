@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -170,31 +171,153 @@ class LocalizationApi {
     return LocalizationJob.fromJson(payload);
   }
 
+  Future<Uint8List> fetchArtifactBytes(
+    HubSettings settings,
+    String relativePath, {
+    int maxBytes = 8 * 1024 * 1024,
+  }) {
+    return _fetchArtifactBytes(
+      settings,
+      relativePath,
+      maxBytes: maxBytes,
+      truncate: false,
+    );
+  }
+
+  Future<Uint8List> _fetchArtifactBytes(
+    HubSettings settings,
+    String relativePath, {
+    required int maxBytes,
+    required bool truncate,
+  }) async {
+    if (maxBytes <= 0) {
+      throw LocalizationApiException('Некорректный лимит размера файла');
+    }
+    final base = normalizeHubBaseUrl(settings.baseUrl);
+    if (base.isEmpty) {
+      throw LocalizationApiException('Некорректный адрес Hub');
+    }
+    final path = relativePath.startsWith('/') ? relativePath : '/$relativePath';
+    final request = http.Request('GET', Uri.parse('$base$path'))
+      ..headers['Authorization'] = 'Bearer ${settings.token.trim()}'
+      ..headers['Accept'] = '*/*';
+    try {
+      final streamed = await client
+          .send(request)
+          .timeout(
+            _timeout,
+            onTimeout: () => throw LocalizationApiException(
+              'Превышено время ожидания загрузки файла',
+            ),
+          );
+      if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+        final errorBytes = await _readLimited(
+          streamed.stream,
+          maxBytes: 64 * 1024,
+          truncate: true,
+          tooLargeMessage: 'Файл превышает допустимый размер ($maxBytes байт)',
+        );
+        _throwHttp(
+          streamed.statusCode,
+          utf8.decode(errorBytes, allowMalformed: true),
+          'Не удалось загрузить файл',
+        );
+      }
+      final declaredLength =
+          int.tryParse(streamed.headers['content-length']?.trim() ?? '') ??
+          streamed.contentLength;
+      if (!truncate && declaredLength != null && declaredLength > maxBytes) {
+        await streamed.stream.listen(null).cancel();
+        throw LocalizationApiException(
+          'Файл превышает допустимый размер ($maxBytes байт)',
+        );
+      }
+      return await _readLimited(
+        streamed.stream,
+        maxBytes: maxBytes,
+        truncate: truncate,
+        tooLargeMessage: 'Файл превышает допустимый размер ($maxBytes байт)',
+      );
+    } on LocalizationApiException {
+      rethrow;
+    } on TimeoutException {
+      throw LocalizationApiException('Превышено время ожидания загрузки файла');
+    } catch (_) {
+      throw LocalizationApiException(
+        'Не удалось загрузить файл: нет связи с Hub',
+      );
+    }
+  }
+
+  Future<Uint8List> _readLimited(
+    http.ByteStream stream, {
+    required int maxBytes,
+    required bool truncate,
+    required String tooLargeMessage,
+  }) {
+    final completer = Completer<Uint8List>();
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    StreamSubscription<List<int>>? subscription;
+    Timer? timer;
+
+    void fail(Object error) {
+      if (completer.isCompleted) return;
+      timer?.cancel();
+      subscription?.cancel();
+      completer.completeError(error);
+    }
+
+    void succeed() {
+      if (completer.isCompleted) return;
+      timer?.cancel();
+      subscription?.cancel();
+      completer.complete(builder.takeBytes());
+    }
+
+    timer = Timer(_timeout, () {
+      fail(TimeoutException('artifact stream timeout'));
+    });
+    subscription = stream.listen(
+      (chunk) {
+        if (completer.isCompleted || chunk.isEmpty) return;
+        if (total + chunk.length > maxBytes) {
+          if (!truncate) {
+            fail(LocalizationApiException(tooLargeMessage));
+            return;
+          }
+          final allowed = maxBytes - total;
+          if (allowed > 0) {
+            builder.add(chunk.sublist(0, allowed));
+          }
+          total = maxBytes;
+          succeed();
+          return;
+        }
+        builder.add(chunk);
+        total += chunk.length;
+      },
+      onError: (Object error, StackTrace stackTrace) => fail(error),
+      onDone: succeed,
+      cancelOnError: true,
+    );
+    if (completer.isCompleted) {
+      unawaited(subscription.cancel());
+    }
+    return completer.future;
+  }
+
   Future<String> fetchArtifactText(
     HubSettings settings,
     String relativePath, {
     int maxBytes = 1 << 20,
   }) async {
-    final base = normalizeHubBaseUrl(settings.baseUrl);
-    final path = relativePath.startsWith('/') ? relativePath : '/$relativePath';
-    final response = await client
-        .get(Uri.parse('$base$path'), headers: _headers(settings))
-        .timeout(_timeout);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      _throwHttp(
-        response.statusCode,
-        response.body,
-        'Не удалось загрузить файл',
-      );
-    }
-    return utf8.decode(
-      response.bodyBytes.sublist(
-        0,
-        response.bodyBytes.length > maxBytes
-            ? maxBytes
-            : response.bodyBytes.length,
-      ),
-      allowMalformed: true,
+    final bytes = await _fetchArtifactBytes(
+      settings,
+      relativePath,
+      maxBytes: maxBytes,
+      truncate: true,
     );
+    return utf8.decode(bytes, allowMalformed: true);
   }
 }

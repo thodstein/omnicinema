@@ -50,20 +50,23 @@
 ### 2.2 Голос: Piper TTS
 
 - **Движок:** [OHF-Voice/piper1-gpl](https://github.com/OHF-Voice/piper1-gpl) (преемник
-  [rhasspy/piper](https://github.com/rhasspy/piper), MIT) — нейросетевой TTS (VITS/ONNX), полностью
-  офлайн.
-- **Go-интеграция:** [amitybell/piper](https://github.com/amitybell/piper) (MIT) — встраивает
-  бинарники Piper для Windows/Linux (Go-модули `piper-bin-windows`/`piper-bin-linux`) и распаковывает
-  их в data-dir; API `NewExtracted(dataDir, voiceDir)` + `Synthesize(text) (wavBytes, error)`.
-- **Русский голос:** `ru-irinia-medium` из релиза `rhasspy/piper` `v0.0.2`
-  (`voice-ru-irinia-medium.tar.gz`, 58 МБ: `ru-irinia-medium.onnx` 63 МБ + `.onnx.json` + `MODEL_CARD`).
-  **Проверено live на Windows (2026-12-28):** синтез `"Привет! Это тест русского голоса для кино."`
-  → валидный WAV (`RIFF`, 156 436 байт) за ~0.75 с. Новые голоса HuggingFace
-  (`ru/ru_RU/irina/medium` от 2024+) несовместимы со старым бинарником 2023 (`"aɪ" is not a single
-codepoint`), поэтому по умолчанию используется проверенный legacy-голос; новые голоса — опционально
-  через обновлённый бинарник Piper 1.9+.
-- **Дополнительные русские голоса (на будущее):** `dmitri`, `denis`, `natasha`, `ruslan` (HuggingFace
-  `rhasspy/piper-voices`, требуют Piper 1.9+); манифест голосов настраиваемый (URL/архив/SHA-256).
+  [rhasspy/piper](https://github.com/rhasspy/piper)) — нейросетевой TTS (VITS/ONNX), полностью
+  офлайн. Актуальный CLI **Piper 1.9.2** (GPL-3.0-or-later, libpiper) публикуется в GitHub Release
+  `piper-engine-1.9.2` (Windows zip / Linux tar.gz + исходники и COPYING), скачивается Hub'ом с
+  HTTPS+SHA-256 и кэшируется в `LOCALIZATION_DIR/piper-bin/external/<os>-<version>/`.
+- **Go-интеграция:** `backend/internal/tts` — внешний CLI 1.9.2 (`Synthesize(text)` / cue-клипы),
+  безопасная распаковка архивов, `LD_LIBRARY_PATH` на Linux, `ParseWAV` читает PCM16/8 и IEEE float32
+  (Piper 1.9+ пишет 32-bit float WAV). Встроенный legacy-бинарник 1.2.0 (адаптированная MIT-обёртка
+  [amitybell/piper](https://github.com/amitybell/piper)) сохранён только для офлайн-совместимости со старым
+  голосом `ru-irinia-medium`.
+- **Русские голоса:** `ru-irinia-medium` из релиза `rhasspy/piper` `v0.0.2` (`voice-ru-irinia-medium.tar.gz`,
+  58 МБ) — проверен live на Windows (2026-12-28); **HuggingFace `ru_RU-denis-medium`, `ru_RU-dmitri-medium`,
+  `ru_RU-natasha-medium`** (pinned-ревизия + direct `model_url`/`config_url` + SHA-256, требуют Piper 1.9.2) —
+  `ru_RU-denis-medium` проверен live на Windows (2026-12-29): Hub job `mode=both` завершился за 63.5 с,
+  cue-клипы и субтитры сформированы. Список голосов, URL и SHA-256 задаются в
+  `localization.tts.voices` манифеста; голоса скачиваются в `LOCALIZATION_DIR/voices/<id>`.
+- **Дополнительные голоса:** `ruslan` и другие совместимые с Piper 1.9+ добавляются записью в манифест
+  (URL/SHA-256) без изменения кода.
 
 ### 2.3 Субтитры: OpenSubtitles через Stremio-аддон + универсальный Stremio-клиент
 
@@ -182,7 +185,7 @@ sha256, format:"tar.gz"}]`, `default_voice: "ru-irinia-medium"`, `auto_download:
   понятным сообщением.
 - OpenSubtitles v3 может отвечать медленно/недоступно (прокси/геоблок); при отказе — другие
   Stremio-аддоны из манифеста или ручная загрузка субтитров.
-- Python не используется; CGO в Go Hub не используется (wazero + встроенные бинарники Piper).
+- Python не используется; CGO в Go Hub не используется (wazero + внешний CLI Piper 1.9.2 / legacy-бинарник).
 - Vault 18+ не участвует в локализации (никаких запросов/кэша).
 
 ## 5. План работ (чек-лист; обновлять по мере выполнения)
@@ -212,9 +215,34 @@ sha256, format:"tar.gz"}]`, `default_voice: "ru-irinia-medium"`, `auto_download:
 - [x] **P8a. Плеер (M5.7):** подключение WebVTT/аудиодорожки в media_kit (v1.2.6), ducking оригинала (35 %),
       синхронизация голоса с видео (seek/pause/rate/дрейф), автозапуск локализации, кэш артефактов в Drift,
       деградация `both` → субтитры; тесты `player_controller_test.dart`, `player_screen_test.dart`.
-- [ ] **P8b. Будущее:** ASS-стили при переводе (сейчас ASS-теги сохраняются, но стили не переводятся), больше
-      языков/голосов (новые голоса требуют Piper 1.9+, старый бинарник 2023 не читает новые HF-голоса), стриминг
-      озвучки по cue вместо полного WAV, опциональный LLM-провайдер, параллельная озвучка нескольких job'ов.
+- [x] **P8b (2026-12-29):**
+  - **Piper 1.9.2 + новые голоса:** внешний CLI из релиза `piper-engine-1.9.2` (Windows zip / Linux tar.gz,
+    HTTPS+SHA-256, безопасная распаковка, `LD_LIBRARY_PATH` на Linux, `ParseWAV` поддерживает IEEE float32);
+    в манифесте `ru-irinia-medium` + HuggingFace `ru_RU-denis-medium`, `ru_RU-dmitri-medium`, `ru_RU-natasha-medium`
+    (direct `model_url`/`config_url` с SHA-256, pinned-ревизия); исходники/COPYING (GPL-3.0-or-later) в релизе;
+    Docker-рантайм Hub переведён на `ubuntu:24.04` (`libstdc++6`, `libgomp1`).
+  - **Cue-стриминг вместо полного WAV:** `BuildCueClips` пишет `voice.cue.NNNNN.wav` и `voice.cues.json`
+    (`oc-voice-cues-v1`, лимиты `max_clip_seconds`/`max_audio_bytes`, обрезка перекрытий с fade 10 мс, gain 0.8,
+    worker pool); `voice.ru.wav` на диске не создаётся — отдаётся виртуальный `io.ReadSeeker` WAV из клипов через
+    `http.ServeContent` (200/206/HEAD/416); `audio_url` сохранён backward-compatible, `voice_manifest_url` — новый
+    контракт; клиент `VoiceCueScheduler` + `VoiceClipLoader` + Drift v3 (`LocalizationClips`) проигрывает клипы по
+    расписанию с предзагрузкой, seek/rate/volume и деградацией; legacy WAV/кэш работают.
+  - **Параллельная озвучка:** job'ы идут параллельно до `limits.max_jobs` (Close ждёт завершения горутин);
+    внутри job — `limits.tts_workers` (2), глобальный семафор процессов Piper `limits.tts_concurrency` (2) и
+    singleflight установки голосов/бинарников (один HTTP-запрос при конкурентных вызовах); тесты
+    `concurrency_test.go`, `piper_binary_test.go`, `tts_test.go`.
+  - **Опциональный LLM-переводчик:** `localization.translation.engine=llm|openai_compatible`, `llm.*` (только env
+    для ключа/URL, inline-секреты запрещены Go+guard), OpenAI-совместимый `/chat/completions` с батчингом/кэшем/
+    ретраями 429/5xx, `FallbackTranslator` на Bergamot, split-tunnel (локальный endpoint — `split.Direct()`);
+    `/localization/config` отдаёт `translation_engine`/`translation_fallback`; тесты `subtitles/llm`, `fallback`.
+  - **ASS-стили:** сохранение стилей/тегов/`Comment` подтверждено `TestParseRenderASSKeepsStylesAndEvents`.
+  - **Hardening (ревью+аудит):** voice id `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` + `pathInside`; загрузка голосов только
+    HTTPS/public с проверкой редиректов и обязательными SHA-256 (архив, модель, конфиг); LLM env-allowlist и
+    публичный HTTPS (локальный endpoint — только через env), split-tunnel для имён `LocalHosts`/private IP; виртуальный
+    WAV открывает файл клипа на каждый `Read` (без удержания дескрипторов); `HEAD` зарегистрирован в Gin; `end_ms`
+    клампится к фактическому окну клипа/`duration_seconds`; клиент валидирует перекрытие по фактическому клипу,
+    инвалидирует устаревший кэш с однократным повтором job, чистит клипы старого job, прунит IO/Web кэш, читает
+    артефакты потоково с лимитом; `TranslateBatch` не теряет переводы при вытеснении кэша.
 
 ## 6. Критерии готовности текущей итерации
 
@@ -228,9 +256,9 @@ sha256, format:"tar.gz"}]`, `default_voice: "ru-irinia-medium"`, `auto_download:
    голос, запустить job и увидеть результат; настройки Hub URL/токена сохраняются; тесты.
 6. Все проверки зелёные, изменения закоммичены и запушены, CI зелёный.
 
-## 7. Результаты реализации (2026-12-28)
+## 7. Результаты реализации (2026-12-28; P8b — 2026-12-29)
 
-**Файлы (backend):**
+**Файлы (backend, базовый объём 2026-12-28; P8b-дополнения — в чек-листе §5):**
 
 - `backend/internal/subtitles/subtitles.go` — SRT/VTT/ASS парсинг/рендер (ASS сохраняет `[Script Info]`,
   `[V4+ Styles]`, `Comment`-события и префиксы полей), `DecodeCharset` (UTF-8/CP1251/CP1252/ISO-8859-1),
@@ -286,14 +314,17 @@ imdb_id=tt0133093` — 80 кандидатов (4 русских первыми,
 
 **Ограничения (честно):**
 
-- Голосовой режим — voice-over: WAV содержит только синтезированную речь по таймингам субтитров; в плеере
+- Голосовой режим — voice-over: клипы/WAV содержат только синтезированную речь по таймингам субтитров; в плеере
   оригинальная дорожка приглушается до 35 % (ducking) и играет синхронно с голосовой (второй экземпляр
-  media_kit); полноценный дубляж с пересборкой микса (ffmpeg) остаётся в P8b.
+  media_kit). Полноценный дубляж с пересборкой микса (ffmpeg) архитектурно не входит в voice-over.
 - Русский голос `ru-irinia-medium` (58 МБ архив) скачивается при первом использовании и кэшируется в
   `LOCALIZATION_DIR/voices/ru-irinia-medium`; без сети/файла голосовой режим деградирует (в `both` — субтитры,
   в `voice` — ошибка). В текущем рабочем окружении голос предустановлен в `data/localization/voices`.
-- Старый бинарник Piper (2023) совместим с голосом `ru-irinia-medium` из релиза `v0.0.2`, но не с новыми
-  голосами HuggingFace; добавление новых голосов требует обновления бинарника Piper 1.9+ (P8).
+- Piper 1.9.2 (libpiper, GPL-3.0-or-later) скачивается из GitHub Release `piper-engine-1.9.2` (Windows zip /
+  Linux tar.gz) при первом синтезе внешнего голоса и кэшируется в `LOCALIZATION_DIR/piper-bin/external/`;
+  Windows требует MSVC 14 runtime (VC++ Redistributable), Linux-сборка — glibc ≥ 2.38 (Docker Hub — `ubuntu:24.04`).
+  Старый встроенный бинарник 1.2.0 остаётся только как legacy-совместимость для `ru-irinia-medium` в коде пакета, но
+  голоса манифеста помечены `binary: "external"`. Live-синтез Piper 1.9.2 + `ru_RU-denis-medium` проверен.
 - Модели перевода, кроме встроенной en→ru, требуют URL+SHA-256 в манифесте; перевод с других языков без модели
   деградирует до оригинальных субтитров (режим `both`/`subtitles`) или ошибки (`voice`).
 - OpenSubtitles v3 может отвечать медленно (секунды–десятки секунд на субтитр); используются таймауты,

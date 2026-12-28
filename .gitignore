@@ -34,6 +34,7 @@ apps/client/.flutter-plugins-dependencies
 apps/client/build/
 apps/client/coverage/
 apps/client/android/.gradle/
+apps/client/android/.kotlin/
 apps/client/android/local.properties
 apps/client/android/key.properties
 apps/client/android/app/*.jks

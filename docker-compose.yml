@@ -47,6 +47,9 @@ services:
       - MANIFEST_PATH=/app/config/sources.manifest.json
       - MANIFEST_REMOTE_URL=${MANIFEST_REMOTE_URL:-}
       - CACHE_DB_PATH=/app/data/cache.db
+      - LOCALIZATION_DIR=${LOCALIZATION_DIR:-/app/data/localization}
+      - LLM_TRANSLATION_BASE_URL=${LLM_TRANSLATION_BASE_URL:-}
+      - LLM_TRANSLATION_API_KEY=${LLM_TRANSLATION_API_KEY:-}
     volumes:
       - ./backend/config:/app/config:ro
       - hub_cache:/app/data

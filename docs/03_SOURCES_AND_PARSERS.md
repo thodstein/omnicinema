@@ -84,16 +84,28 @@
 - `adapter: native_rss_and_oembed_extractor` — собственный Go-парсер RSS/JSON/oEmbed (без Python).
 - `ai_subtitle_translation`: `enabled: true`, `target_language: ru`,
   `provider_mode: configurable_llm_or_local_endpoint`.
-- `feeds`: `ai_cinema_rss_1` (YouTube channel RSS, теги Sora/Runway/Kling/Sci-Fi), `ai_series_playlist_1` (YouTube playlist
-  RSS), `ai_independent_json` (JSON feed). URL сейчас — заглушки `REPLACE_WITH_*`; такие фиды не индексируются до
-  замены (см. Q4).
+- `feeds` (Q4 закрыт 2026-12-29, заглушек нет):
+  - `ai_cinema_rss_1` — Atom/RSS канала **Curious Refuge**
+    (`https://www.youtube.com/feeds/videos.xml?channel_id=UClnFtyUEaxQOCd1s5NKYGFA`, AI short films/конкурсы);
+  - `ai_series_playlist_1` — RSS плейлиста **AI Short Films | AISTLabs**
+    (`https://www.youtube.com/feeds/videos.xml?playlist_id=PLeoqn3D1xO4M`, AI-сериалы и короткометражки);
+  - `ai_independent_json` — курируемый JSON-фид независимого AI-кино
+    (`https://raw.githubusercontent.com/thodstein/omnicinema/main/backend/config/feeds/ai_independent.json`,
+    исходник `backend/config/feeds/ai_independent.json`: реальные AI-фильмы/короткометражки Internet Archive с постерами).
+    Теги моделей (`Sora`, `Runway`, `Kling`, `Veo`) извлекаются из заголовков/описаний (`DetectEngineTags`); в манифесте
+    теги фидов — тематические (`AI Film`, `AI-Series`, `Independent`), без ложного присвоения всех моделей сразу.
+- Парсер принимает RSS 2.0 (включая `<img src>` из `description` как постер), YouTube Atom и JSON Feed 1.0/1.1
+  (`summary`/`content_text`/`content_html`, `date_published`/`date_modified`, `image`/`banner_image`/`attachments`) и
+  собственный формат `{items:[...]}`. Записи с `REPLACE_WITH_*` по-прежнему пропускаются защитно (сетевых запросов нет).
 
 ### 1.6 `iptv_sources`
 
 - `auto_refresh_hours: 6`, `failover_by_channel_name: true`.
 - EPG: `https://iptvx.one/epg/epg.xml.gz`, `https://epg.it999.ru/edem.xml.gz` (gzip XMLTV).
 - Плейлисты: `iptv_primary_ru` (`https://iptv-org.github.io/iptv/countries/ru.m3u`, приоритет 1), `iptv_world_movies_sport`
-  (`https://iptv-org.github.io/iptv/categories/movies.m3u`, приоритет 2), `iptv_backup_custom` (заглушка, `enabled: false`).
+  (`https://iptv-org.github.io/iptv/categories/movies.m3u`, приоритет 2), `iptv_backup_general`
+  (`https://iptv-org.github.io/iptv/categories/general.m3u`, приоритет 3, `enabled: true`; LIVE: 2891 `#EXTINF`,
+  дедупликация с основными плейлистами сохраняет зеркала).
 - `acestream_engine`: `enabled: false`, `endpoint: http://acestream:6878`.
 
 ### 1.7 `adult_vault_sources`
@@ -316,7 +328,8 @@ torrent_indexers` из выдачи и кэша; `category=adult` в `/streams/r
 
 - **Фиды:** RSS (YouTube Channels/Playlists), JSON-фиды независимых хабов; oEmbed для метаданных; извлечение прямых
   HLS/DASH/MP4/WebM-потоков; теги генеративных моделей (`Sora`, `Runway`, `Kling`, `Veo`) → `ai_engine_tags`.
-- **Заглушки:** `enabled: true` с `REPLACE_WITH_*` → фид пропускается с предупреждением в `/health`.
+- **Отказоустойчивость и заглушки:** `REPLACE_WITH_*` (если появятся в локальном/удалённом манифесте) → фид
+  пропускается без сетевых запросов с предупреждением в `/health`; в репозиторном манифесте заглушек нет.
 - **Источник субтитров:** `subtitle_sources` манифеста, тип `stremio_addons` — OpenSubtitles v3
   (`https://opensubtitles-v3.strem.io`): `GET /subtitles/movie/{imdb}.json` и
   `/subtitles/series/{imdb}:{season}:{episode}.json` (LIVE: 240 субтитров на «Матрицу», 464 на S01E01 «Игры
@@ -325,28 +338,42 @@ torrent_indexers` из выдачи и кэша; `category=adult` в `/streams/r
 - **Перевод субтитров:** `backend/internal/subtitles` + `subtitles/bergamot` — открытый движок
   Bergamot/Marian NMT (WebAssembly) через `KSpaceer/gobergamot` и `wazero` (чистый Go, без CGO/Python). Встроенная
   модель en→ru (`models/enru`, `go:embed`, SHA-256 в тесте); внешние пары — `localization.translation.models`
-  (URL+SHA-256). SRT/VTT/ASS парсятся с сохранением таймингов/тегов/стилей; CP1251/CP1252 декодируются; перевод
-  батчами, с кэшем и деградацией до оригинала (без ключей/сети/модели).
-- **Голос (voice-over):** `backend/internal/tts` — открытый Piper TTS (адаптированная MIT-обёртка `amitybell/piper`,
-  бинарники Windows/Linux встроены Go-модулями); русский голос `ru-irinia-medium` (LIVE: синтез WAV 22050 Гц,
-  `--length_scale`). `BuildVoiceTimeline` подгоняет длительность реплик под окно cue, пропускает музыку/титры и
-  микширует клипы в WAV-таймлайн; голос скачивается по `localization.tts.voices[].archive_url` + SHA-256 и
-  кэшируется в `LOCALIZATION_DIR/voices`. При отсутствии TTS режим `both` деградирует до субтитров.
+  (URL+SHA-256). Опциональный **LLM-переводчик** `subtitles/llm` (OpenAI-совместимый `/chat/completions`) включается
+  только при `localization.translation.engine="llm"` (`openai_compatible`) + `llm.enabled=true` + непустом
+  `LLM_TRANSLATION_API_KEY`; `LLM_TRANSLATION_BASE_URL`/`model`/`timeout_ms`/`max_batch`/`max_retries` — из манифеста
+  и env; ключ никогда не хранится в манифесте/логах; при сбое — `FallbackTranslator` на Bergamot
+  (`fallback_to_bergamot`). SRT/VTT/ASS парсятся с сохранением таймингов/тегов/стилей; CP1251/CP1252 декодируются;
+  перевод батчами, с кэшем и деградацией до оригинала.
+- **Голос (voice-over):** `backend/internal/tts` — Piper TTS: актуальный внешний CLI **Piper 1.9.2** (GPL-3.0-or-later,
+  релиз `piper-engine-1.9.2`: Windows zip / Linux tar.gz, HTTPS+SHA-256, безопасная распаковка, кэш
+  `LOCALIZATION_DIR/piper-bin/external/<os>-<version>/`, `LD_LIBRARY_PATH` на Linux) + встроенный legacy-бинарник
+  для офлайн-совместимости. Голоса: `ru-irinia-medium` (legacy архив) и новые HuggingFace `ru_RU-denis-medium`,
+  `ru_RU-dmitri-medium`, `ru_RU-natasha-medium` (direct `model_url`+`config_url` с SHA-256, pinned-ревизия);
+  `ParseWAV` читает PCM16/8 и IEEE float32 (Piper 1.9+). `BuildCueClips` параллельно синтезирует реплики
+  (worker pool `limits.tts_workers`, глобальный лимитер процессов `limits.tts_concurrency` c singleflight установки),
+  подгоняет длительность `length_scale`, обрезает перекрытия с fade, пишет отдельные `voice.cue.NNNNN.wav` без
+  полного WAV; `voice.cues.json` (`oc-voice-cues-v1`) — манифест. `BuildVoiceTimeline` сохранён для совместимости.
 - **API:** `GET /localization/config`, `GET /subtitles/search?imdb_id=|title=&season=&episode=`,
   `POST /subtitles/translate`, `POST /localization/jobs` (`mode: subtitles|voice|both`, `voice`, `speed`,
   `duration_seconds`, `subtitle_url|subtitle_text` или `imdb_id/title`), `GET /localization/jobs/{id}` (статус,
-  прогресс, `result`), `GET /localization/files/{id}/{name}` (VTT/SRT/ASS/WAV, `http.ServeContent` с Range).
-  Джобы асинхронные (лимит `max_jobs`), прогресс/статус и артефакты сохраняются в `LOCALIZATION_DIR/jobs/<id>/`,
-  `job.json` переживает рестарт; сервер отдаёт файлы только из allowlist имён результата.
+  прогресс, `result` с `voice_manifest_url`/`voice_manifest_format`/`voice_cues`), `GET /localization/files/{id}/{name}`
+  (VTT/SRT/ASS, `voice.cues.json`, `voice.cue.NNNNN.wav`, виртуальный `voice.ru.wav` из клипов через `io.ReadSeeker`
+  - `http.ServeContent` с Range/HEAD/206; legacy `voice.ru.wav` на диске тоже обслуживается). Джобы асинхронные
+    (`max_jobs` — реальная параллельность job'ов, Close ждёт завершения горутин), прогресс/статус и артефакты
+    сохраняются в `LOCALIZATION_DIR/jobs/<id>/`, `job.json` переживает рестарт; сервер отдаёт файлы только из
+    allowlist результата и провалидированного манифеста.
 - **Манифест:** `localization.{enabled,target_language,default_source_language,translation,tts,limits}`;
-  валидация Go + Rust guard (URL, engine, voices, модели, лимиты); hot reload пересобирает провайдеры/движки.
+  валидация Go + Rust guard (URL, engine/llm, voices/binaries, модели, лимиты, запрет inline-секретов); hot reload
+  пересобирает провайдеры/движки без дублирования retired-объектов.
 - **Клиент (Flutter):** настройки Hub URL + токен (токен в `flutter_secure_storage`), экран «RU-локализация»
-  (поиск субтитров, выбор режима/голоса/скорости, запуск job, прогресс, превью субтитров и ссылки на WAV/VTT),
-  карточка в настройках. Плеер автоматически запускает RU-локализацию для потоков без русской озвучки/субтитров,
-  подключает WebVTT (SRT/ASS конвертируются в WebVTT), озвучку WAV вторым движком с ducking оригинала до 35 %,
-  синхронизацией позиции/скорости и кэшем готовых артефактов в Drift (см. `docs/09_RU_LOCALIZATION.md`).
-- **Ограничения:** новые голоса HuggingFace требуют Piper 1.9+ (текущий бинарник совместим с legacy
-  `ru-irinia-medium`); полный план и статус — `docs/09_RU_LOCALIZATION.md`.
+  (поиск субтитров, выбор режима/голоса/скорости, запуск job, прогресс, превью субтитров, ссылки на манифест/WAV),
+  карточка в настройках. Плеер автоматически запускает RU-локализацию для потоков без русской озвучки/субтитров:
+  WebVTT из SRT/ASS, cue-планировщик (`VoiceCueScheduler` + `VoiceClipLoader`) проигрывает клипы с предзагрузкой,
+  ducking оригинала до 35 %, синхронизацией seek/pause/rate/дрейфа; Drift schema v3 кэширует манифест и клипы
+  (файлы на IO, BLOB на Web); legacy WAV-путь сохранён. См. `docs/09_RU_LOCALIZATION.md`.
+- **Ограничения:** Docker-рантайм Hub — `ubuntu:24.04` (glibc/libstdc++6 для внешнего Linux Piper 1.9.2); на
+  Windows нужен MSVC 14 runtime (VC++ Redistributable). Внешний бинарник не встраивается в репозиторий, а
+  скачивается из релиза `piper-engine-1.9.2` с SHA-256; исходники и COPYING приложены к релизу (GPLv3).
 
 ### 11.1. Маркеры интро и титров (M5.4)
 
@@ -378,7 +405,8 @@ timeout_ms, cache_ttl_minutes}`. Hub проксирует `GET {base_url}/media?
 
 1. **Q1** — период healthcheck (120 с vs 15 мин).
 2. **Q3** — контракт и метаданные tube-адаптеров.
-3. **Q4** — замена `REPLACE_WITH_*` в фидах и плейлистах.
+3. **Q4** — ✅ решено 2026-12-29: реальные AI-фиды (Curious Refuge, AISTLabs, курируемый JSON независимого AI-кино)
+   и публичный резервный IPTV-плейлист `iptv_backup_general` (`categories/general.m3u`); guard `manifest` — 0 warning.
 4. **Q5** — веса `Resolution_Weight`.
 5. Точные API-контракты TorrServer, Prowlarr, JacRed, Kodik/Rezka/Collaps/Alloha и ТЗ-независимых провайдеров (TMDB,
    KP, Trakt, Shikimori) — проверить по документации при реализации, не выдумывать.

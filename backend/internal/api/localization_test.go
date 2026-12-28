@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,47 @@ func apiJSON(t *testing.T, method, url, token, body string) (int, map[string]any
 	return resp.StatusCode, payload
 }
 
+func apiGet(t *testing.T, url, token string, rangeHeader string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, body
+}
+
+func waitAPIJob(t *testing.T, srvURL, jobID string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st, p := apiJSON(t, http.MethodGet, srvURL+"/api/v1/localization/jobs/"+jobID, "secret-token", "")
+		if st != http.StatusOK {
+			t.Fatalf("get job status = %d", st)
+		}
+		if p["status"] == "done" || p["status"] == "error" {
+			return p
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("job %s did not finish", jobID)
+	return nil
+}
+
 func TestLocalizationEndpointsAuthDisabledAndTranslate(t *testing.T) {
 	srv, _ := newLocalizationRouter(t, true, true)
 	if status, _ := apiJSON(t, http.MethodPost, srv.URL+"/api/v1/localization/jobs", "", `{}`); status != http.StatusUnauthorized {
@@ -132,6 +174,13 @@ func TestLocalizationEndpointsAuthDisabledAndTranslate(t *testing.T) {
 	if voices, _ := cfg["voices"].([]any); len(voices) != 1 || voices[0] != "ru-test" {
 		t.Fatalf("config voices = %v", cfg["voices"])
 	}
+	if cfg["voice_streaming"] != true || cfg["voice_manifest_format"] != "oc-voice-cues-v1" ||
+		cfg["translation_engine"] != "bergamot" {
+		t.Fatalf("config new fields wrong: %v", cfg)
+	}
+	if _, has := cfg["translation_fallback"]; has {
+		t.Fatalf("false translation_fallback must be omitted: %v", cfg)
+	}
 	oversized := `{"title":"` + strings.Repeat("a", 3<<20) + `"}`
 	if status, _ := apiJSON(t, http.MethodPost, srv.URL+"/api/v1/localization/jobs", "secret-token", oversized); status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized job status = %d, want 413", status)
@@ -157,19 +206,7 @@ func TestLocalizationJobFlowAndArtifactsAPI(t *testing.T) {
 	if jobID == "" {
 		t.Fatalf("job id missing: %v", payload)
 	}
-	var job map[string]any
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		st, p := apiJSON(t, http.MethodGet, srv.URL+"/api/v1/localization/jobs/"+jobID, "secret-token", "")
-		if st != http.StatusOK {
-			t.Fatalf("get job status = %d", st)
-		}
-		job = p
-		if p["status"] == "done" || p["status"] == "error" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	job := waitAPIJob(t, srv.URL, jobID)
 	if job["status"] != "done" {
 		t.Fatalf("job did not finish: %v", job)
 	}
@@ -177,39 +214,135 @@ func TestLocalizationJobFlowAndArtifactsAPI(t *testing.T) {
 	if result == nil || result["translated"] != true || result["audio_url"] == "" || result["subtitle_url"] == "" {
 		t.Fatalf("unexpected result: %v", job)
 	}
+	audioPath, _ := result["audio_url"].(string)
+	manifestPath, _ := result["voice_manifest_url"].(string)
+	if audioPath != "/api/v1/localization/files/"+jobID+"/voice.ru.wav" ||
+		manifestPath != "/api/v1/localization/files/"+jobID+"/voice.cues.json" {
+		t.Fatalf("artifact URLs wrong: audio=%q manifest=%q", audioPath, manifestPath)
+	}
+	if result["audio_format"] != "wav" || result["voice_manifest_format"] != "oc-voice-cues-v1" || result["voice_cues"] != float64(1) {
+		t.Fatalf("voice result fields wrong: %v", result)
+	}
+
 	// Fetch subtitle artifact with auth.
 	subPath, _ := result["subtitle_url"].(string)
-	subReq, _ := http.NewRequest(http.MethodGet, srv.URL+subPath, nil)
-	subReq.Header.Set("Authorization", "Bearer secret-token")
-	subResp, err := http.DefaultClient.Do(subReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subBody, _ := io.ReadAll(subResp.Body)
-	_ = subResp.Body.Close()
-	if subResp.StatusCode != http.StatusOK || !strings.Contains(string(subBody), "RU:Hello world") || !strings.Contains(subResp.Header.Get("Content-Type"), "text/plain") {
+	subResp, subBody := apiGet(t, srv.URL+subPath, "secret-token", "")
+	if subResp.StatusCode != http.StatusOK || !strings.Contains(string(subBody), "RU:Hello world") ||
+		!strings.Contains(subResp.Header.Get("Content-Type"), "text/plain") {
 		t.Fatalf("subtitle artifact: %d %q ct=%q", subResp.StatusCode, subBody, subResp.Header.Get("Content-Type"))
 	}
-	// Fetch audio artifact with auth and verify RIFF.
-	audioPath, _ := result["audio_url"].(string)
-	audioReq, _ := http.NewRequest(http.MethodGet, srv.URL+audioPath, nil)
-	audioReq.Header.Set("Authorization", "Bearer secret-token")
-	audioResp, err := http.DefaultClient.Do(audioReq)
+
+	// Fetch cue manifest and validate its document.
+	manifestResp, manifestBody := apiGet(t, srv.URL+manifestPath, "secret-token", "")
+	if manifestResp.StatusCode != http.StatusOK || !strings.HasPrefix(manifestResp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("manifest artifact: %d ct=%q", manifestResp.StatusCode, manifestResp.Header.Get("Content-Type"))
+	}
+	var manifest localization.VoiceManifest
+	if err := json.Unmarshal(manifestBody, &manifest); err != nil {
+		t.Fatalf("manifest JSON: %v", err)
+	}
+	if manifest.Format != "oc-voice-cues-v1" || manifest.Version != 1 || manifest.JobID != jobID ||
+		len(manifest.Cues) != 1 || manifest.Cues[0].Clip != "voice.cue.00001.wav" ||
+		manifest.Cues[0].StartSample != 16000 || manifest.Cues[0].Samples != 4 ||
+		manifest.Cues[0].Bytes != 44+8 || manifest.TotalDurationMS != 3000 {
+		t.Fatalf("unexpected manifest: %+v", manifest)
+	}
+
+	// Fetch individual clip with auth.
+	clipPath := "/api/v1/localization/files/" + jobID + "/voice.cue.00001.wav"
+	clipResp, clipBody := apiGet(t, srv.URL+clipPath, "secret-token", "")
+	if clipResp.StatusCode != http.StatusOK || clipResp.Header.Get("Content-Type") != "audio/wav" ||
+		len(clipBody) != 52 || string(clipBody[:4]) != "RIFF" {
+		t.Fatalf("clip artifact: %d ct=%q len=%d", clipResp.StatusCode, clipResp.Header.Get("Content-Type"), len(clipBody))
+	}
+
+	// Fetch virtual full WAV: 3s at 16000 Hz mono 16-bit + 44-byte header.
+	audioResp, audioBody := apiGet(t, srv.URL+audioPath, "secret-token", "")
+	if audioResp.StatusCode != http.StatusOK || audioResp.Header.Get("Content-Type") != "audio/wav" ||
+		len(audioBody) != 44+48000*2 || string(audioBody[:4]) != "RIFF" {
+		t.Fatalf("audio artifact: %d ct=%q len=%d", audioResp.StatusCode, audioResp.Header.Get("Content-Type"), len(audioBody))
+	}
+	if audioResp.Header.Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("Accept-Ranges = %q", audioResp.Header.Get("Accept-Ranges"))
+	}
+
+	// Range request on the virtual WAV -> 206 with the requested slice.
+	rangeResp, rangeBody := apiGet(t, srv.URL+audioPath, "secret-token", "bytes=0-43")
+	if rangeResp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("range status = %d, want 206", rangeResp.StatusCode)
+	}
+	if string(rangeBody) != string(audioBody[:44]) || string(rangeBody[:4]) != "RIFF" {
+		t.Fatalf("range body mismatch: got %d bytes", len(rangeBody))
+	}
+	if cr := rangeResp.Header.Get("Content-Range"); cr != "bytes 0-43/96044" {
+		t.Fatalf("Content-Range = %q", cr)
+	}
+	midStart := int64(44 + 16000*2)
+	midEnd := midStart + 31
+	midResp, midBody := apiGet(t, srv.URL+audioPath, "secret-token", "bytes=32044-32075")
+	if midResp.StatusCode != http.StatusPartialContent || !bytes.Equal(midBody, audioBody[midStart:midEnd+1]) {
+		t.Fatalf("middle range mismatch: status=%d len=%d", midResp.StatusCode, len(midBody))
+	}
+
+	// HEAD on the virtual WAV returns headers and Content-Length without body.
+	headReq, err := http.NewRequest(http.MethodHead, srv.URL+audioPath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	audioBody, _ := io.ReadAll(audioResp.Body)
-	_ = audioResp.Body.Close()
-	if audioResp.StatusCode != http.StatusOK || audioResp.Header.Get("Content-Type") != "audio/wav" || len(audioBody) < 44 || string(audioBody[:4]) != "RIFF" {
-		t.Fatalf("audio artifact: %d ct=%q len=%d", audioResp.StatusCode, audioResp.Header.Get("Content-Type"), len(audioBody))
+	headReq.Header.Set("Authorization", "Bearer secret-token")
+	headResp, err := srv.Client().Do(headReq)
+	if err != nil {
+		t.Fatalf("HEAD artifact: %v", err)
 	}
-	// Artifact without token is rejected; unknown artifact is 404.
-	if status, _ := apiJSON(t, http.MethodGet, srv.URL+subPath, "", ""); status != http.StatusUnauthorized {
-		t.Fatalf("artifact without token = %d, want 401", status)
+	headBody, _ := io.ReadAll(headResp.Body)
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || len(headBody) != 0 {
+		t.Fatalf("HEAD artifact status=%d body=%d, want 200/0", headResp.StatusCode, len(headBody))
 	}
+	if got := headResp.Header.Get("Content-Length"); got != strconv.Itoa(44+48000*2) {
+		t.Fatalf("HEAD Content-Length = %q, want %d", got, 44+48000*2)
+	}
+
+	// Artifacts without Bearer token are rejected.
+	for _, path := range []string{manifestPath, clipPath, audioPath} {
+		if resp, _ := apiGet(t, srv.URL+path, "", ""); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("artifact %s without token = %d, want 401", path, resp.StatusCode)
+		}
+	}
+
+	// Unknown/unlisted/foreign artifacts are rejected.
 	if status, _ := apiJSON(t, http.MethodGet, srv.URL+"/api/v1/localization/files/"+jobID+"/evil.txt", "secret-token", ""); status != http.StatusNotFound {
 		t.Fatalf("unknown artifact = %d, want 404", status)
 	}
+	if status, _ := apiJSON(t, http.MethodGet, srv.URL+"/api/v1/localization/files/"+jobID+"/voice.cue.00002.wav", "secret-token", ""); status != http.StatusNotFound {
+		t.Fatalf("unlisted clip = %d, want 404", status)
+	}
+	if status, _ := apiJSON(t, http.MethodGet, srv.URL+"/api/v1/localization/files/"+jobID+"/..%2Fjob.json", "secret-token", ""); status != http.StatusNotFound {
+		t.Fatalf("traversal artifact = %d, want 404", status)
+	}
+
+	// A second job without voice artifacts must not expose the first job's
+	// manifest/clips ("foreign" artifacts).
+	status, payload2 := apiJSON(t, http.MethodPost, srv.URL+"/api/v1/localization/jobs", "secret-token",
+		`{"imdb_id":"tt0133093","title":"The Matrix","mode":"subtitles","source_language":"en"}`)
+	if status != http.StatusAccepted {
+		t.Fatalf("create subtitles job status = %d payload=%v", status, payload2)
+	}
+	job2ID, _ := payload2["id"].(string)
+	job2 := waitAPIJob(t, srv.URL, job2ID)
+	if job2["status"] != "done" {
+		t.Fatalf("subtitles job did not finish: %v", job2)
+	}
+	if status, _ := apiJSON(t, http.MethodGet, srv.URL+"/api/v1/localization/files/"+job2ID+"/voice.cues.json", "secret-token", ""); status != http.StatusNotFound {
+		t.Fatalf("foreign manifest = %d, want 404", status)
+	}
+	if status, _ := apiJSON(t, http.MethodGet, srv.URL+"/api/v1/localization/files/"+job2ID+"/voice.cue.00001.wav", "secret-token", ""); status != http.StatusNotFound {
+		t.Fatalf("foreign clip = %d, want 404", status)
+	}
+	if status, _ := apiJSON(t, http.MethodGet, srv.URL+"/api/v1/localization/files/"+jobID+"/subs.ru.srt", "secret-token", ""); status != http.StatusOK {
+		t.Fatalf("own subtitle artifact = %d, want 200", status)
+	}
+
 	// Direct subtitle URL job (private httptest allowed only in tests).
 	status, payload = apiJSON(t, http.MethodPost, srv.URL+"/api/v1/localization/jobs", "secret-token",
 		`{"subtitle_url":"`+srv.URL+`/sub.srt","mode":"subtitles"}`)

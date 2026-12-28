@@ -160,10 +160,11 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
 
 ## 8. Открытые вопросы ТЗ
 
-Зафиксированы в `docs/01_PRD.md` §8 (Q1–Q6) и `docs/AGENTS-MEMORY.md`: период healthcheck (120 с vs 15 мин), каталог
-Hub (`backend/` vs `services/hub` — решено: `backend/`), tube-адаптеры, заглушки `REPLACE_WITH_*`, веса
-`Resolution_Weight`, выбор роутера/state-management. При реализации не «заметать» их — фиксировать решение в памяти и
-документации.
+Зафиксированы в `docs/01_PRD.md` §8 (Q1–Q6) и `docs/AGENTS-MEMORY.md` и закрыты: период healthcheck берётся из
+манифеста (Q1), Hub — в `backend/` (Q2), tube-адаптеры описаны в манифесте (Q3), реальные AI-фиды и резервный
+IPTV-плейлист вместо `REPLACE_WITH_*` (Q4, защитная обработка сохранена), веса `Resolution_Weight` — в
+`docs/03_SOURCES_AND_PARSERS.md` §2 (Q5), роутер Gin и state-management клиента зафиксированы в памяти/документации
+(Q6). Новые решения фиксировать в памяти и документации, не «заметать».
 
 ## 9. Полезные ссылки
 
@@ -174,5 +175,8 @@ Hub (`backend/` vs `services/hub` — решено: `backend/`), tube-адапт
 - `docs/05_ROADMAP_TASKS.md` — этапы M0–M6 и критерии готовности.
 - `docs/06_START_PROMPT.md` — стартовый промпт сессии.
 - `docs/07_AGENT_TOOLING.md` — инвентаризация агентской обвязки и её происхождение.
-- `docs/08_UPDATES_AND_VPN.md` — автообновление по кнопке (манифест, зеркала, CI) и фундамент встроенного VPN.
+- `docs/08_UPDATES_AND_VPN.md` — автообновление по кнопке (манифест, зеркала, CI), встроенный VPN и генератор
+  профилей M7.6.
+- `docs/09_RU_LOCALIZATION.md` — RU-локализация (Bergamot/LLM, Piper 1.9.2, cue-стриминг, плеер).
+- `docs/10_BACKLOG.md` — актуальный статус и внешние ограничения (BLOCKED).
 - `PROGRESS.md`, `docs/AGENTS-MEMORY.md` — статус и память проекта.
