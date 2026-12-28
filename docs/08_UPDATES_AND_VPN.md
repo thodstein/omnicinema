@@ -159,12 +159,14 @@ libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиоте�
   `GET /api/v1/health` по текущему адресу Hub; при локальном/приватном адресе и подключённом VPN показывается
   предупреждение о необходимости LAN/split-tunnel. Статический анализ профиля предупреждает о DNS без шифрования
   (нужны `tls://`/`https://`/fakeip/local) и об ограничении системного прокси.
-- **Канал обновлений и подпись (M7.5 — сделано, кроме проверки на устройстве):** `channel` в манифесте
-  (`beta`/`stable`), переключатель канала в настройках, Ed25519-подпись манифеста в CI с проверкой в клиенте. Ключ:
-  приватный — GitHub Secret `UPDATE_SIGNING_PRIVATE_KEY` + бэкап
-  `C:\Users\thods\.config\omnicinema\update_signing_key.pem`; публичный (`key_id: omnicinema-1`) зашит в
-  `app_config.dart`. Установка APK поверх предыдущей сборки на эмуляторе/устройстве не выполнена локально (нет
-  подключённого устройства; AVD `lansync36` не запускался) — см. `docs/10_BACKLOG.md`.
+- **Канал обновлений и подпись (M7.5 — сделано):** `channel` в манифесте (`beta`/`stable`), переключатель канала в
+  настройках, Ed25519-подпись манифеста в CI с проверкой в клиенте. Ключ: приватный — GitHub Secret
+  `UPDATE_SIGNING_PRIVATE_KEY` + бэкап `C:\Users\thods\.config\omnicinema\update_signing_key.pem`; публичный
+  (`key_id: omnicinema-1`) зашит в `app_config.dart`. Установка APK поверх предыдущей сборки проверена на
+  эмуляторе `lansync36` (x86_64, Android 16): build 27 (versionCode 27) → build 28 (versionCode 28) через
+  `adb install -r` — Success, приложение запустилось, нативные библиотеки `libmpv.so` загрузились; живой манифест
+  build 28 в ветке `updates` подписан и проверен публичным ключом. Осталось: проверка VPN на физическом
+  arm64-устройстве и опциональный генератор конфигов NahemVPN (см. `docs/10_BACKLOG.md`).
 - **Безопасность (M7.2 — сделано):** профиль sing-box содержит ключи/UUID и хранится в защищённом хранилище ОС
   (`flutter_secure_storage`: Android Keystore / Windows DPAPI, ключ `vpn.singbox_config`, `SecureVpnConfigStore`);
   конфигурация не логируется; в `summary` попадают только теги outbounds; при необходимости — kill-switch/только-туннель

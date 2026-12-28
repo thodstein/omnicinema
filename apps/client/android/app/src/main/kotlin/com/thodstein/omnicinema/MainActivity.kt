@@ -37,6 +37,62 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(messenger, "com.thodstein.omnicinema/pip").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isSupported" -> {
+                    val supported =
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                    result.success(supported)
+                }
+                "enter" -> {
+                    val supported =
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                    if (!supported) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    val width = (call.argument<Int>("width") ?: 16).coerceAtLeast(1)
+                    val height = (call.argument<Int>("height") ?: 9).coerceAtLeast(1)
+                    try {
+                        val params =
+                            PictureInPictureParams
+                                .Builder()
+                                .setAspectRatio(Rational(width, height))
+                                .build()
+                        result.success(enterPictureInPictureMode(params))
+                    } catch (error: Exception) {
+                        result.error("PIP_FAILED", error.message ?: "PiP error", null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(messenger, "com.thodstein.omnicinema/display").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setBrightness" -> {
+                    val value = call.argument<Double>("value")
+                    if (value == null) {
+                        result.error("BAD_ARGS", "value required", null)
+                    } else {
+                        val attributes = window.attributes
+                        attributes.screenBrightness = value.coerceIn(0.0, 1.0).toFloat()
+                        window.attributes = attributes
+                        result.success(true)
+                    }
+                }
+                "resetBrightness" -> {
+                    val attributes = window.attributes
+                    attributes.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    window.attributes = attributes
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun installApk(

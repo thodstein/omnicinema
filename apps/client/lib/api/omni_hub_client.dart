@@ -211,6 +211,30 @@ class OmniHubClient {
     return SkipMarkers.fromJson(payload);
   }
 
+  Future<TorrentCacheStats> torrentStats(
+    HubSettings settings, {
+    required String hash,
+  }) async {
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/torrents/stats', {'hash': hash.trim()}),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось получить статистику TorrServer',
+    );
+    final stats = payload['cache_stats'];
+    if (stats is Map<String, dynamic>) {
+      return TorrentCacheStats.fromJson(stats);
+    }
+    throw HubApiException(
+      'Некорректный ответ сервера',
+      statusCode: response.statusCode,
+    );
+  }
+
   Future<TorrentStreamResult> torrentStream(
     HubSettings settings, {
     required String magnetUri,

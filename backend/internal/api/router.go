@@ -69,6 +69,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.GET("/catalog/search", h.catalogSearch)
 	v1.POST("/streams/resolve", h.streamsResolve)
 	v1.POST("/torrents/stream", h.torrentStream)
+	v1.GET("/torrents/stats", h.torrentStats)
 	v1.GET("/iptv/channels", h.iptvChannels)
 	v1.GET("/subtitles/search", h.subtitlesSearch)
 	v1.POST("/subtitles/translate", h.subtitlesTranslate)
@@ -513,6 +514,35 @@ func (h *handlers) torrentStream(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+func (h *handlers) torrentStats(c *gin.Context) {
+	if h.deps.Streamer == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "TorrServer не настроен"})
+		return
+	}
+	hash := strings.ToLower(strings.TrimSpace(c.Query("hash")))
+	if hash == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "укажите параметр hash"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 5*time.Second)
+	defer cancel()
+	stats, found, err := h.deps.Streamer.Stats(ctx, hash)
+	if err != nil {
+		if errors.Is(err, streams.ErrInvalidTorrentHash) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		h.deps.Logger.Warn("torrent stats failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "TorrServer недоступен"})
+		return
+	}
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "торрент не найден в TorrServer"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"hash": hash, "cache_stats": stats})
 }
 
 func requireBearer(token string) gin.HandlerFunc {

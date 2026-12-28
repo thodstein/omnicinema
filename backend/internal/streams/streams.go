@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -849,6 +850,19 @@ func (s *Streamer) Stream(ctx context.Context, req StreamRequest) (TorrentStream
 	if strings.TrimSpace(title) == "" {
 		title = found.Name
 	}
+	return TorrentStream{
+		StreamURL: s.client.StreamURL(hash, fileIndex),
+		Hash:      hash,
+		Title:     title,
+		FileIndex: fileIndex,
+		Files:     found.FileStats,
+		Profile:   profile,
+		Stats:     torrentStatsFromStatus(*found),
+	}, nil
+}
+
+// torrentStatsFromStatus maps a TorrServer torrent entry to the API shape.
+func torrentStatsFromStatus(found TorrentStatus) TorrentStats {
 	seeders := found.Seeders
 	if seeders == 0 {
 		seeders = found.ConnectedSeed
@@ -860,25 +874,44 @@ func (s *Streamer) Stream(ctx context.Context, req StreamRequest) (TorrentStream
 	if peers == 0 {
 		peers = found.ActivePeers
 	}
-	return TorrentStream{
-		StreamURL: s.client.StreamURL(hash, fileIndex),
-		Hash:      hash,
-		Title:     title,
-		FileIndex: fileIndex,
-		Files:     found.FileStats,
-		Profile:   profile,
-		Stats: TorrentStats{
-			Stat:           string(found.Stat),
-			StatString:     found.StatString,
-			Seeders:        seeders,
-			Peers:          peers,
-			DownloadSpeed:  int64(found.DownloadSpeed + 0.5),
-			UploadSpeed:    int64(found.UploadSpeed + 0.5),
-			PreloadedBytes: found.PreloadedBytes,
-			PreloadSize:    found.PreloadSize,
-		},
-	}, nil
+	return TorrentStats{
+		Stat:           string(found.Stat),
+		StatString:     found.StatString,
+		Seeders:        seeders,
+		Peers:          peers,
+		DownloadSpeed:  int64(found.DownloadSpeed + 0.5),
+		UploadSpeed:    int64(found.UploadSpeed + 0.5),
+		PreloadedBytes: found.PreloadedBytes,
+		PreloadSize:    found.PreloadSize,
+	}
 }
+
+var torrentHashPattern = regexp.MustCompile(`^[A-Za-z0-9]{8,64}$`)
+
+// Stats returns the live TorrServer cache state for an active torrent hash.
+// The bool result is false when the torrent is not registered in TorrServer.
+func (s *Streamer) Stats(ctx context.Context, hash string) (TorrentStats, bool, error) {
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if !torrentHashPattern.MatchString(hash) {
+		return TorrentStats{}, false, ErrInvalidTorrentHash
+	}
+	if s.client == nil || s.client.baseURL == "" {
+		return TorrentStats{}, false, errors.New("TORRSERVER_URL не задан")
+	}
+	list, err := s.client.List(ctx)
+	if err != nil {
+		return TorrentStats{}, false, err
+	}
+	for i := range list {
+		if strings.EqualFold(list[i].Hash, hash) {
+			return torrentStatsFromStatus(list[i]), true, nil
+		}
+	}
+	return TorrentStats{}, false, nil
+}
+
+// ErrInvalidTorrentHash is returned for a malformed torrent hash query.
+var ErrInvalidTorrentHash = errors.New("некорректный hash торрента")
 
 func pickTorrentFileIndex(files []TorrentFile) int {
 	bestVideoID, bestVideoSize := 0, int64(-1)

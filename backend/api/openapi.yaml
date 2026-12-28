@@ -296,6 +296,22 @@ paths:
         "200":
           description: Direct sequential HTTP stream URL, file list, and active cache stats.
 
+  /torrents/stats:
+    get:
+      summary: Live TorrServer cache statistics for an active torrent hash
+      parameters:
+        - name: hash
+          in: query
+          required: true
+          schema: { type: string, pattern: "^[A-Za-z0-9]{8,64}$" }
+      responses:
+        "200":
+          description: Current TorrServer cache state (cache_stats) for the torrent.
+        "400":
+          description: Missing or invalid hash.
+        "404":
+          description: Torrent is not registered in TorrServer.
+
   /iptv/channels:
     get:
       summary: Aggregated deduplicated IPTV channel list with failover streams and current EPG

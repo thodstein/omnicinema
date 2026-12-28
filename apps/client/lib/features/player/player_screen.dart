@@ -5,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/hub_models.dart';
 import '../localization/localization_models.dart';
+import 'pip_platform.dart';
 import 'playback_backend.dart';
 import 'player_controller.dart';
+import 'system_brightness.dart';
 
 /// Full-screen adaptive player UI (touch gestures, desktop hotkeys, D-Pad
 /// overlay) wired to [PlayerController].
@@ -15,10 +17,14 @@ class PlayerScreen extends StatefulWidget {
     super.key,
     required this.controller,
     this.onOpenDownloads,
+    this.pipPlatform = const MethodChannelPipPlatform(),
+    this.systemBrightness = const MethodChannelSystemBrightness(),
   });
 
   final PlayerController controller;
   final VoidCallback? onOpenDownloads;
+  final PipPlatform pipPlatform;
+  final SystemBrightness systemBrightness;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -35,6 +41,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   final FocusNode _rootFocus = FocusNode(debugLabel: 'player-root');
   final FocusNode _playFocus = FocusNode(debugLabel: 'player-play');
   bool _wasPlaying = false;
+  bool _pipSupported = false;
+  bool _systemBrightnessActive = false;
 
   PlayerController get _c => widget.controller;
 
@@ -44,6 +52,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _c.addListener(_onControllerChanged);
     _wasPlaying = _c.playing;
     if (_c.playing) _scheduleHide();
+    unawaited(
+      widget.pipPlatform.isSupported().then((supported) {
+        if (mounted && supported) setState(() => _pipSupported = true);
+      }),
+    );
   }
 
   @override
@@ -55,6 +68,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _playFocus.dispose();
     if (_immersive) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    if (_systemBrightnessActive) {
+      unawaited(widget.systemBrightness.reset());
     }
     _c.dispose();
     super.dispose();
@@ -215,6 +231,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
           .toDouble();
       setState(() => _brightness = next);
       _showFeedback('Яркость ${(next * 100).round()}%');
+      unawaited(
+        widget.systemBrightness.set(next).then((applied) {
+          if (!mounted) return;
+          if (applied != _systemBrightnessActive) {
+            setState(() => _systemBrightnessActive = applied);
+          }
+        }),
+      );
     } else {
       final next = (_c.volume - details.delta.dy / (size.height * 0.7) * 100)
           .clamp(0, 100)
@@ -298,11 +322,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Widget _buildDimLayer() {
+    if (_systemBrightnessActive) return const SizedBox.shrink();
     final opacity = ((1 - _brightness) * 0.75).clamp(0.0, 0.75);
     if (opacity <= 0.001) return const SizedBox.shrink();
     return IgnorePointer(
+      key: const ValueKey('player-dim-layer'),
       child: Container(color: Colors.black.withValues(alpha: opacity)),
     );
+  }
+
+  Future<void> _enterPip() async {
+    final ok = await widget.pipPlatform.enter();
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Не удалось включить режим «картинка в картинке»'),
+        ),
+      );
+    }
   }
 
   Widget _buildGesturesLayer(Size size) {
@@ -764,6 +802,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 Navigator.of(context).maybePop();
                                 widget.onOpenDownloads?.call();
                               },
+                            ),
+                          if (_pipSupported)
+                            _controlButton(
+                              icon: Icons.picture_in_picture_alt,
+                              label: 'В окне',
+                              onPressed: () => unawaited(_enterPip()),
                             ),
                           _controlButton(
                             icon: _immersive

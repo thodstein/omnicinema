@@ -14,11 +14,49 @@ import 'package:omnicinema/data/library_repository.dart';
 import 'package:omnicinema/features/localization/localization_api.dart';
 import 'package:omnicinema/features/localization/localization_controller.dart';
 import 'package:omnicinema/features/localization/localization_models.dart';
+import 'package:omnicinema/features/player/pip_platform.dart';
 import 'package:omnicinema/features/player/playback_backend.dart';
 import 'package:omnicinema/features/player/player_controller.dart';
 import 'package:omnicinema/features/player/player_screen.dart';
+import 'package:omnicinema/features/player/system_brightness.dart';
 
 import 'support/player_fakes.dart';
+
+class FakePipPlatform implements PipPlatform {
+  FakePipPlatform({this.supported = true, this.enterResult = true});
+
+  bool supported;
+  bool enterResult;
+  int enterCalls = 0;
+
+  @override
+  Future<bool> isSupported() async => supported;
+
+  @override
+  Future<bool> enter({int width = 16, int height = 9}) async {
+    enterCalls++;
+    return enterResult;
+  }
+}
+
+class FakeSystemBrightness implements SystemBrightness {
+  FakeSystemBrightness({this.apply = true});
+
+  bool apply;
+  final List<double> values = [];
+  int resetCalls = 0;
+
+  @override
+  Future<bool> set(double value) async {
+    values.add(value);
+    return apply;
+  }
+
+  @override
+  Future<void> reset() async {
+    resetCalls++;
+  }
+}
 
 class _ScreenHub {
   int createJobCalls = 0;
@@ -177,15 +215,21 @@ _createController(
 
 Future<void> _pumpPlayer(
   WidgetTester tester,
-  PlayerController controller,
-) async {
+  PlayerController controller, {
+  PipPlatform? pipPlatform,
+  SystemBrightness? systemBrightness,
+}) async {
   tester.view.physicalSize = const Size(1280, 720);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     MaterialApp(
       theme: ThemeData.dark(),
-      home: PlayerScreen(controller: controller),
+      home: PlayerScreen(
+        controller: controller,
+        pipPlatform: pipPlatform ?? const UnsupportedPipPlatform(),
+        systemBrightness: systemBrightness ?? const NoopSystemBrightness(),
+      ),
     ),
   );
   await tester.pump(const Duration(milliseconds: 50));
@@ -573,4 +617,92 @@ void main() {
     await h.db.close();
     h.hub.dispose();
   });
+
+  testWidgets(
+    'PiP button appears on supported platforms and reports failures',
+    (tester) async {
+      final api = _ScreenHub();
+      final h = await _createController(api);
+      h.primary.emit(
+        playing: true,
+        position: const Duration(seconds: 10),
+        duration: const Duration(seconds: 120),
+      );
+      final pip = FakePipPlatform();
+      await _pumpPlayer(tester, h.controller, pipPlatform: pip);
+      expect(find.text('В окне'), findsOneWidget);
+      await tester.tap(find.text('В окне'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(pip.enterCalls, 1);
+      expect(find.textContaining('Не удалось включить'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 20));
+      await h.db.close();
+      h.hub.dispose();
+
+      // Failure path shows a Russian snackbar.
+      final api2 = _ScreenHub();
+      final h2 = await _createController(api2);
+      h2.primary.emit(
+        playing: true,
+        position: const Duration(seconds: 10),
+        duration: const Duration(seconds: 120),
+      );
+      final failingPip = FakePipPlatform(enterResult: false);
+      await _pumpPlayer(tester, h2.controller, pipPlatform: failingPip);
+      await tester.tap(find.text('В окне'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('Не удалось включить'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 20));
+      await h2.db.close();
+      h2.hub.dispose();
+    },
+  );
+
+  testWidgets(
+    'brightness gesture uses native system brightness when available and falls back to overlay',
+    (tester) async {
+      final api = _ScreenHub();
+      final h = await _createController(api);
+      h.primary.emit(
+        playing: true,
+        position: const Duration(seconds: 10),
+        duration: const Duration(seconds: 120),
+      );
+      final native = FakeSystemBrightness(apply: true);
+      await _pumpPlayer(tester, h.controller, systemBrightness: native);
+      await tester.dragFrom(const Offset(200, 300), const Offset(0, 160));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(native.values, isNotEmpty);
+      expect(native.values.last, lessThan(1.0));
+      expect(find.byKey(const ValueKey('player-dim-layer')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(native.resetCalls, 1);
+      await h.db.close();
+      h.hub.dispose();
+
+      // Desktop/web fallback: in-app dim overlay is used instead.
+      final api2 = _ScreenHub();
+      final h2 = await _createController(api2);
+      h2.primary.emit(
+        playing: true,
+        position: const Duration(seconds: 10),
+        duration: const Duration(seconds: 120),
+      );
+      final fallback = FakeSystemBrightness(apply: false);
+      await _pumpPlayer(tester, h2.controller, systemBrightness: fallback);
+      await tester.dragFrom(const Offset(200, 300), const Offset(0, 120));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(fallback.values, isNotEmpty);
+      expect(find.byKey(const ValueKey('player-dim-layer')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(fallback.resetCalls, 0);
+      await h2.db.close();
+      h2.hub.dispose();
+    },
+  );
 }

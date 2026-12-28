@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -9,6 +11,7 @@ import '../../core/app_config.dart';
 import '../../data/app_database.dart';
 import '../../data/library_repository.dart';
 import 'download_storage.dart';
+import 'hls_playlist.dart';
 
 /// User-facing offline download error with a Russian explanation.
 class DownloadException implements Exception {
@@ -685,32 +688,87 @@ class DownloadManager extends ChangeNotifier {
       playlistUrl = bestUri;
       text = await _fetchPlaylist(playlistUrl);
     }
-    final lines = const LineSplitter()
-        .convert(text)
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
-    for (final line in lines) {
-      if (line.startsWith('#EXT-X-KEY') && !line.contains('METHOD=NONE')) {
-        throw DownloadException(
-          'Зашифрованные HLS-потоки (AES-128/SAMPLE-AES) не поддерживаются '
-          'для офлайн-загрузки — смотрите поток онлайн',
-        );
-      }
+    final HlsMediaPlaylist playlist;
+    try {
+      playlist = parseHlsMediaPlaylist(text, playlistUrl);
+    } on FormatException catch (error) {
+      throw DownloadException('Ошибка HLS-плейлиста: ${error.message}');
     }
-    final segments = <Uri>[];
-    for (final line in lines) {
-      if (line.startsWith('#')) continue;
-      segments.add(playlistUrl.resolve(line));
-    }
-    if (segments.isEmpty) {
+    if (playlist.segments.isEmpty) {
       throw DownloadException('В HLS-плейлисте не найдено сегментов');
     }
     final sink = await _storage.openWrite(partPath, append: false);
     var downloaded = 0;
     var lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
+    final keyCache = <String, List<int>>{};
+
+    Future<List<int>> fetchBytes(
+      Uri uri, {
+      required String label,
+      int maxBytes = 512 * 1024 * 1024,
+    }) async {
+      final request = http.Request('GET', uri)
+        ..headers['User-Agent'] = 'OmniCinema';
+      final response = await client
+          .send(request)
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw DownloadException('$label: HTTP ${response.statusCode}');
+      }
+      final builder = BytesBuilder(copy: false);
+      final iterator = StreamIterator<List<int>>(
+        response.stream.timeout(
+          const Duration(seconds: 45),
+          onTimeout: (streamSink) =>
+              streamSink.addError(TimeoutException('$label не отвечает')),
+        ),
+      );
+      while (await iterator.moveNext()) {
+        if (_pauseCurrent) {
+          await iterator.cancel();
+          throw const _HlsInterrupted(paused: true);
+        }
+        if (_cancelCurrent || _disposed) {
+          await iterator.cancel();
+          throw const _HlsInterrupted(paused: false);
+        }
+        builder.add(iterator.current);
+        if (builder.length > maxBytes) {
+          await iterator.cancel();
+          throw DownloadException('$label слишком большой');
+        }
+      }
+      return builder.takeBytes();
+    }
+
+    Future<_DownloadOutcome> handleInterrupted(_HlsInterrupted error) async {
+      await sink.abort();
+      await _storage.deleteFile(partPath);
+      if (error.paused) {
+        await library.updateDownloadProgress(
+          task.id,
+          downloadedBytes: 0,
+          status: 'paused',
+          error: '',
+        );
+        return _DownloadOutcome.paused;
+      }
+      return _DownloadOutcome.cancelled;
+    }
+
     try {
-      for (var i = 0; i < segments.length; i++) {
+      // fMP4 init segment (`#EXT-X-MAP`) is prepended before media segments.
+      if (playlist.initUri != null) {
+        final initBytes = await fetchBytes(
+          playlist.initUri!,
+          label: 'Инициализирующий сегмент HLS',
+          maxBytes: 64 * 1024 * 1024,
+        );
+        sink.add(initBytes);
+        downloaded += initBytes.length;
+        _reportProgress(task.id, downloaded, 0, '', false);
+      }
+      for (var i = 0; i < playlist.segments.length; i++) {
         if (_pauseCurrent) {
           await sink.close();
           await _storage.deleteFile(partPath);
@@ -727,45 +785,75 @@ class DownloadManager extends ChangeNotifier {
           await _storage.deleteFile(partPath);
           return _DownloadOutcome.cancelled;
         }
-        final request = http.Request('GET', segments[i])
-          ..headers['User-Agent'] = 'OmniCinema';
-        final response = await client
-            .send(request)
-            .timeout(const Duration(seconds: 30));
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          throw DownloadException(
-            'Сегмент ${i + 1}/${segments.length}: HTTP ${response.statusCode}',
-          );
-        }
-        final iterator = StreamIterator<List<int>>(
-          response.stream.timeout(
-            const Duration(seconds: 45),
-            onTimeout: (streamSink) => streamSink.addError(
-              TimeoutException('Сегмент HLS не отвечает'),
-            ),
-          ),
-        );
-        while (await iterator.moveNext()) {
-          if (_pauseCurrent || _cancelCurrent || _disposed) {
-            await iterator.cancel();
-            await sink.abort();
-            await _storage.deleteFile(partPath);
-            if (_pauseCurrent) {
-              await library.updateDownloadProgress(
-                task.id,
-                downloadedBytes: 0,
-                status: 'paused',
-                error: '',
+        final segment = playlist.segments[i];
+        if (segment.key != null) {
+          // AES-128-CBC encrypted segment: fetch key + ciphertext, decrypt.
+          final keyUri = segment.key!.uri;
+          var keyBytes = keyCache[keyUri.toString()];
+          if (keyBytes == null) {
+            keyBytes = await fetchBytes(
+              keyUri,
+              label: 'Ключ HLS AES-128',
+              maxBytes: 1024,
+            );
+            if (keyBytes.length != 16) {
+              throw DownloadException(
+                'Ключ HLS AES-128 должен быть 16 байт (получено ${keyBytes.length})',
               );
-              return _DownloadOutcome.paused;
             }
-            return _DownloadOutcome.cancelled;
+            keyCache[keyUri.toString()] = keyBytes;
           }
-          final chunk = iterator.current;
-          sink.add(chunk);
-          downloaded += chunk.length;
+          final cipherText = await fetchBytes(
+            segment.uri,
+            label: 'Сегмент ${i + 1}/${playlist.segments.length}',
+          );
+          final iv = segment.key!.iv ?? hlsSequenceIv(segment.sequence);
+          final clear = await _decryptAes128(cipherText, keyBytes, iv);
+          sink.add(clear);
+          downloaded += clear.length;
+          _reportProgress(task.id, downloaded, 0, '', false);
+        } else {
+          final response = await client
+              .send(
+                http.Request('GET', segment.uri)
+                  ..headers['User-Agent'] = 'OmniCinema',
+              )
+              .timeout(const Duration(seconds: 30));
+          if (response.statusCode < 200 || response.statusCode >= 300) {
+            throw DownloadException(
+              'Сегмент ${i + 1}/${playlist.segments.length}: HTTP ${response.statusCode}',
+            );
+          }
+          final iterator = StreamIterator<List<int>>(
+            response.stream.timeout(
+              const Duration(seconds: 45),
+              onTimeout: (streamSink) => streamSink.addError(
+                TimeoutException('Сегмент HLS не отвечает'),
+              ),
+            ),
+          );
+          while (await iterator.moveNext()) {
+            if (_pauseCurrent || _cancelCurrent || _disposed) {
+              await iterator.cancel();
+              await sink.abort();
+              await _storage.deleteFile(partPath);
+              if (_pauseCurrent) {
+                await library.updateDownloadProgress(
+                  task.id,
+                  downloadedBytes: 0,
+                  status: 'paused',
+                  error: '',
+                );
+                return _DownloadOutcome.paused;
+              }
+              return _DownloadOutcome.cancelled;
+            }
+            final chunk = iterator.current;
+            sink.add(chunk);
+            downloaded += chunk.length;
+          }
+          _reportProgress(task.id, downloaded, 0, '', false);
         }
-        _reportProgress(task.id, downloaded, 0, '', false);
         final now = DateTime.now();
         if (now.difference(lastPersist) > const Duration(milliseconds: 700)) {
           lastPersist = now;
@@ -777,6 +865,8 @@ class DownloadManager extends ChangeNotifier {
           );
         }
       }
+    } on _HlsInterrupted catch (error) {
+      return handleInterrupted(error);
     } catch (_) {
       await sink.abort();
       await _storage.deleteFile(partPath);
@@ -798,9 +888,42 @@ class DownloadManager extends ChangeNotifier {
       );
       return _DownloadOutcome.paused;
     }
+    if (_cancelCurrent) {
+      await _storage.deleteFile(partPath);
+      return _DownloadOutcome.cancelled;
+    }
     await _storage.rename(partPath, task.filePath);
     _reportProgress(task.id, downloaded, downloaded, '', false);
     return _DownloadOutcome.done;
+  }
+
+  Future<List<int>> _decryptAes128(
+    List<int> cipherText,
+    List<int> keyBytes,
+    List<int> iv,
+  ) async {
+    if (cipherText.isEmpty || cipherText.length % 16 != 0) {
+      throw DownloadException(
+        'Повреждён зашифрованный HLS-сегмент (длина не кратна 16 байт)',
+      );
+    }
+    if (iv.length != 16) {
+      throw DownloadException('Некорректный IV для HLS AES-128');
+    }
+    final aes = AesCbc.with128bits(macAlgorithm: MacAlgorithm.empty);
+    try {
+      final clear = await aes.decrypt(
+        SecretBox(cipherText, nonce: iv, mac: Mac.empty),
+        secretKey: SecretKey(keyBytes),
+      );
+      return clear;
+    } on SecretBoxPaddingError {
+      throw DownloadException(
+        'Не удалось расшифровать HLS-сегмент (неверный ключ, IV или повреждены данные)',
+      );
+    } catch (error) {
+      throw DownloadException('Не удалось расшифровать HLS-сегмент: $error');
+    }
   }
 
   @override
@@ -809,4 +932,10 @@ class DownloadManager extends ChangeNotifier {
     _pauseCurrent = true;
     super.dispose();
   }
+}
+
+class _HlsInterrupted implements Exception {
+  const _HlsInterrupted({required this.paused});
+
+  final bool paused;
 }

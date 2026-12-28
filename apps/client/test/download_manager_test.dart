@@ -10,6 +10,7 @@ import 'package:omnicinema/data/app_database_opener.dart';
 import 'package:omnicinema/data/library_repository.dart';
 import 'package:omnicinema/features/downloads/download_manager.dart';
 import 'package:omnicinema/features/downloads/download_storage.dart';
+import 'package:omnicinema/features/downloads/hls_playlist.dart';
 
 class FsTestStorage implements DownloadStorage {
   FsTestStorage(this.root, {this.supported = true});
@@ -391,10 +392,10 @@ seg2.ts
           '/hls/high/seg2.ts',
         ]),
       );
-      // Encrypted HLS is rejected with an honest message.
+      // SAMPLE-AES (DRM) is still rejected with an honest message.
       final encClient = RangeTestClient({
         '/enc/index.m3u8': utf8.encode(
-          '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n#EXTINF:4,\nseg.ts\n',
+          '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin"\n#EXTINF:4,\nseg.ts\n',
         ),
         '/enc/seg.ts': [1, 2, 3],
       });
@@ -413,7 +414,176 @@ seg2.ts
       await manager2.settle();
       final failed = await repo.getDownload(encTask!.id);
       expect(failed!.status, 'error');
-      expect(failed.error, contains('не поддерживаются'));
+      expect(failed.error, contains('не поддерживается'));
+      expect(failed.error, contains('SAMPLE-AES'));
+      manager.dispose();
+      manager2.dispose();
+    },
+  );
+
+  test('parseHlsMediaPlaylist handles AES-128 keys, explicit/derived IV and EXT-X-MAP', () {
+    final playlist = parseHlsMediaPlaylist(
+      '#EXTM3U\n'
+      '#EXT-X-MEDIA-SEQUENCE:5\n'
+      '#EXT-X-MAP:URI="init.mp4"\n'
+      '#EXT-X-KEY:METHOD=AES-128,URI="keys/k1.bin",IV=0x0f0e0d0c0b0a09080706050403020100\n'
+      '#EXTINF:4,\nseg0.m4s\n'
+      '#EXT-X-KEY:METHOD=AES-128,URI="https://keys.example/k2.bin"\n'
+      '#EXTINF:4,\nseg1.m4s\n'
+      '#EXT-X-KEY:METHOD=NONE\n'
+      '#EXTINF:4,\nseg2.m4s\n',
+      Uri.parse('https://cdn.example/hls/index.m3u8'),
+    );
+    expect(playlist.initUri.toString(), 'https://cdn.example/hls/init.mp4');
+    expect(playlist.segments, hasLength(3));
+    expect(playlist.isEncrypted, isTrue);
+    expect(playlist.segments[0].sequence, 5);
+    expect(
+      playlist.segments[0].uri.toString(),
+      'https://cdn.example/hls/seg0.m4s',
+    );
+    expect(
+      playlist.segments[0].key!.uri.toString(),
+      'https://cdn.example/hls/keys/k1.bin',
+    );
+    expect(playlist.segments[0].key!.iv, [
+      0x0f,
+      0x0e,
+      0x0d,
+      0x0c,
+      0x0b,
+      0x0a,
+      0x09,
+      0x08,
+      0x07,
+      0x06,
+      0x05,
+      0x04,
+      0x03,
+      0x02,
+      0x01,
+      0x00,
+    ]);
+    expect(playlist.segments[1].sequence, 6);
+    expect(
+      playlist.segments[1].key!.uri.toString(),
+      'https://keys.example/k2.bin',
+    );
+    expect(playlist.segments[1].key!.iv, isNull);
+    expect(playlist.segments[2].key, isNull);
+    expect(parseHlsIv('0x01'), [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+    ]);
+    expect(hlsSequenceIv(7), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]);
+    expect(
+      () => parseHlsMediaPlaylist(
+        '#EXTM3U\n#EXT-X-BYTERANGE:100@0\nseg.ts\n',
+        Uri.parse('https://cdn.example/a.m3u8'),
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => parseHlsMediaPlaylist(
+        '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128\nseg.ts\n',
+        Uri.parse('https://cdn.example/a.m3u8'),
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test(
+    'downloads AES-128 encrypted HLS with explicit and sequence-derived IV',
+    () async {
+      List<int> hex(String value) => [
+        for (var i = 0; i < value.length; i += 2)
+          int.parse(value.substring(i, i + 2), radix: 16),
+      ];
+      const keyHex = '00112233445566778899aabbccddeeff';
+      const p0Hex = '471234567890abcdef0123456789abcd4711111111111111';
+      const c0Hex =
+          '4fd2b59993c95dc7e13320ac5014bcaebe1ee108dbeda4196255a0fd8824963a';
+      const p1Hex = '47fedcba0987654321ffeeddccbbaa99';
+      const c1Hex =
+          'ac02e36950f61ec415eddc44cf299dcea48f6495a8321f8f7b3dd3611bce23d8';
+      final playlist =
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA-SEQUENCE:6\n'
+          '#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x0f0e0d0c0b0a09080706050403020100\n'
+          '#EXTINF:4,\nseg0.ts\n'
+          '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n'
+          '#EXTINF:4,\nseg1.ts\n'
+          '#EXT-X-ENDLIST\n';
+      final client = RangeTestClient({
+        '/aes/index.m3u8': utf8.encode(playlist),
+        '/aes/key.bin': hex(keyHex),
+        '/aes/seg0.ts': hex(c0Hex),
+        '/aes/seg1.ts': hex(c1Hex),
+      });
+      final storage = FsTestStorage(tempDir);
+      final manager = DownloadManager(
+        library: repo,
+        client: client,
+        storage: storage,
+        checkTvVariant: false,
+      );
+      await manager.init();
+      final task = await manager.enqueue(
+        mediaId: 'aes1',
+        title: 'AES HLS',
+        url: 'https://cdn.example/aes/index.m3u8',
+      );
+      await manager.settle();
+      final done = await repo.getDownload(task!.id);
+      expect(done!.status, 'done');
+      expect(done.filePath, endsWith('.ts'));
+      expect(await File(done.filePath).readAsBytes(), [
+        ...hex(p0Hex),
+        ...hex(p1Hex),
+      ]);
+      // The key is fetched once and reused for both segments.
+      expect(
+        client.requests.where((r) => r.url.path == '/aes/key.bin').length,
+        1,
+      );
+      // A truncated/wrong key produces a clear Russian error, not a crash.
+      final badClient = RangeTestClient({
+        '/bad/index.m3u8': utf8.encode(
+          '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n#EXTINF:4,\nseg.ts\n',
+        ),
+        '/bad/key.bin': [1, 2, 3],
+        '/bad/seg.ts': hex(c0Hex),
+      });
+      final manager2 = DownloadManager(
+        library: repo,
+        client: badClient,
+        storage: storage,
+        checkTvVariant: false,
+      );
+      await manager2.init();
+      final badTask = await manager2.enqueue(
+        mediaId: 'aes2',
+        title: 'AES bad key',
+        url: 'https://cdn.example/bad/index.m3u8',
+      );
+      await manager2.settle();
+      final failed = await repo.getDownload(badTask!.id);
+      expect(failed!.status, 'error');
+      expect(failed.error, contains('должен быть 16 байт'));
       manager.dispose();
       manager2.dispose();
     },

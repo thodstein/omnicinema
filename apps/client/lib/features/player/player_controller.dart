@@ -151,6 +151,7 @@ class PlayerController extends ChangeNotifier {
     PlaybackBackendFactory? voiceBackendFactory,
     this.voiceResolver,
     this.deviceClass,
+    this.statsPollInterval = const Duration(seconds: 3),
   }) : _backendFactory =
            backendFactory ??
            (() => throw StateError('Не задан движок воспроизведения')),
@@ -167,6 +168,7 @@ class PlayerController extends ChangeNotifier {
   final PlaybackBackendFactory _voiceBackendFactory;
   final VoiceTrackResolver? voiceResolver;
   final String? deviceClass;
+  final Duration statsPollInterval;
 
   PlaybackBackend? _primary;
   PlaybackBackend? _voice;
@@ -207,6 +209,8 @@ class PlayerController extends ChangeNotifier {
 
   TorrentCacheStats? cacheStats;
   String? activeTorrentHash;
+  Timer? _statsTimer;
+  bool _statsPollInFlight = false;
 
   // Skip markers (TheIntroDB via Hub + MKV chapters from the engine).
   SkipMarkers markers = const SkipMarkers();
@@ -312,6 +316,7 @@ class PlayerController extends ChangeNotifier {
     selectedSubtitleTrackId = 'auto';
     cacheStats = null;
     activeTorrentHash = null;
+    _stopTorrentStats();
     markers = const SkipMarkers();
     _providerMarkers = const SkipMarkers();
     _backendChapters = const [];
@@ -506,6 +511,7 @@ class PlayerController extends ChangeNotifier {
 
     cacheStats = stats;
     activeTorrentHash = torrentHash;
+    _startTorrentStats(torrentHash);
     final backend = _ensurePrimary();
     try {
       await backend.open(
@@ -565,6 +571,7 @@ class PlayerController extends ChangeNotifier {
     if (_failoverInProgress) return;
     _failoverInProgress = true;
     _attemptedSources.add(index);
+    _stopTorrentStats();
     final req = request;
     if (req != null) {
       for (var i = 1; i <= req.sources.length; i++) {
@@ -888,6 +895,56 @@ class PlayerController extends ChangeNotifier {
     if (drift > const Duration(milliseconds: 700)) {
       _lastVoiceSync = now;
       unawaited(voice.seek(position).catchError((_) {}));
+    }
+  }
+
+  void _startTorrentStats(String? hash) {
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    if (hash == null || hash.trim().isEmpty) return;
+    _statsTimer = Timer.periodic(statsPollInterval, (_) {
+      unawaited(refreshTorrentStats());
+    });
+  }
+
+  void _stopTorrentStats() {
+    _statsTimer?.cancel();
+    _statsTimer = null;
+  }
+
+  /// Polls live TorrServer cache stats for the active torrent (HUD on pause).
+  Future<void> refreshTorrentStats() async {
+    final hash = activeTorrentHash;
+    if (hash == null ||
+        hash.trim().isEmpty ||
+        _statsPollInFlight ||
+        _disposed ||
+        !hub.settings.hasConnection) {
+      return;
+    }
+    _statsPollInFlight = true;
+    final gen = _openGeneration;
+    try {
+      final stats = await api.torrentStats(hub.settings, hash: hash);
+      if (_disposed || gen != _openGeneration || activeTorrentHash != hash) {
+        return;
+      }
+      cacheStats = stats;
+      notifyListeners();
+    } on HubApiException catch (e) {
+      if (_disposed || gen != _openGeneration || activeTorrentHash != hash) {
+        return;
+      }
+      if (e.statusCode == 404) {
+        // Torrent was dropped from TorrServer: hide the HUD honestly.
+        cacheStats = null;
+        _stopTorrentStats();
+        notifyListeners();
+      }
+    } catch (_) {
+      // Transient network errors keep the last known stats.
+    } finally {
+      _statsPollInFlight = false;
     }
   }
 
@@ -1564,6 +1621,7 @@ class PlayerController extends ChangeNotifier {
     _sourceSeq++;
     _autoNextTimer?.cancel();
     _progressTimer?.cancel();
+    _stopTorrentStats();
     unawaited(_saveProgress(force: true));
     final primary = _primary;
     if (primary != null) {

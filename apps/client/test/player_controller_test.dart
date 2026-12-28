@@ -57,10 +57,14 @@ class _HubMock {
   String? jobError;
   Map<String, dynamic>? torrentResponse;
   Map<String, dynamic>? markersResponse;
+  Map<String, dynamic>? statsResponse;
+  int statsStatus = 200;
   List<Map<String, dynamic>> resolveItems = [];
   int createJobCalls = 0;
   int getJobCalls = 0;
   int markerCalls = 0;
+  int statsCalls = 0;
+  final List<String> statsHashes = [];
   final List<Map<String, String>> markerRequests = [];
   final List<Map<String, dynamic>> resolveRequests = [];
   final List<Map<String, dynamic>> jobRequests = [];
@@ -164,6 +168,36 @@ class _HubMock {
         headers: _jsonHeaders(),
       );
     }
+    if (path == '/api/v1/torrents/stats') {
+      statsCalls++;
+      statsHashes.add(request.url.queryParameters['hash'] ?? '');
+      if (statsStatus != 200) {
+        return http.Response(
+          jsonEncode({'error': 'торрент не найден в TorrServer'}),
+          statsStatus,
+          headers: _jsonHeaders(),
+        );
+      }
+      return http.Response(
+        jsonEncode({
+          'hash': request.url.queryParameters['hash'] ?? '',
+          'cache_stats':
+              statsResponse ??
+              {
+                'stat': '3',
+                'stat_string': 'Torrent in DL',
+                'seeders': 17,
+                'peers': 6,
+                'download_speed': 1048576,
+                'upload_speed': 512,
+                'preloaded_bytes': 52428800,
+                'preload_size': 104857600,
+              },
+        }),
+        200,
+        headers: _jsonHeaders(),
+      );
+    }
     if (path == '/api/v1/intro/markers') {
       markerCalls++;
       markerRequests.add(request.url.queryParameters);
@@ -211,7 +245,10 @@ class _Harness {
   late FakeBackend voice;
   late FakeVoiceResolver resolver;
 
-  Future<void> setUp({PlaybackRequest? request}) async {
+  Future<void> setUp({
+    PlaybackRequest? request,
+    Duration statsPollInterval = const Duration(seconds: 3),
+  }) async {
     db = openMemoryDatabase();
     repo = LibraryRepository(db);
     hub = LocalizationController(
@@ -231,6 +268,7 @@ class _Harness {
       voiceBackendFactory: () => voice,
       voiceResolver: resolver,
       deviceClass: 'desktop',
+      statsPollInterval: statsPollInterval,
     );
     if (request != null) {
       await player.open(request);
@@ -886,4 +924,64 @@ Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\i1}Привет\\Nмир
     expect(parseMpvChapters(''), isEmpty);
     expect(parseMpvChapters('garbage'), isEmpty);
   });
+
+  test(
+    'polls live TorrServer cache stats and hides HUD when torrent is dropped',
+    () async {
+      final mock = _HubMock();
+      final h = _Harness(mock);
+      await h.setUp(statsPollInterval: const Duration(milliseconds: 20));
+      await h.player.open(
+        _directRequest(
+          sources: const [
+            PlayableSource(
+              sourceId: 'yts:1:abc',
+              providerName: 'yts',
+              sourceType: 'torrent',
+              title: 'Матрица [1080p]',
+              quality: '1080p',
+              playUrl: 'magnet:?xt=urn:btih:abc',
+              magnetUri: 'magnet:?xt=urn:btih:abc',
+              seeders: 30,
+            ),
+          ],
+        ),
+      );
+      expect(h.player.activeTorrentHash, 'abc123');
+      expect(h.player.cacheStats!.seeders, 15);
+      mock.statsResponse = {
+        'stat': '3',
+        'stat_string': 'Torrent seeding',
+        'seeders': 27,
+        'peers': 9,
+        'download_speed': 4194304,
+        'upload_speed': 2048,
+        'preloaded_bytes': 78643200,
+        'preload_size': 104857600,
+      };
+      for (
+        var i = 0;
+        i < 40 && (h.player.cacheStats?.seeders ?? 0) != 27;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(h.player.cacheStats!.seeders, 27);
+      expect(h.player.cacheStats!.statString, 'Torrent seeding');
+      expect(h.player.cacheStats!.downloadSpeed, 4194304);
+      expect(mock.statsCalls, greaterThan(0));
+      expect(mock.statsHashes.last, 'abc123');
+
+      // Torrent disappeared from TorrServer -> HUD hides and polling stops.
+      mock.statsStatus = 404;
+      for (var i = 0; i < 40 && h.player.cacheStats != null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(h.player.cacheStats, isNull);
+      final callsAfterDrop = mock.statsCalls;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(mock.statsCalls, callsAfterDrop);
+      await h.dispose();
+    },
+  );
 }
