@@ -29,7 +29,9 @@
       `MainActivity : FlutterFragmentActivity`, `USE_BIOMETRIC`), кнопки «Выйти по биометрии» в диалоге выхода из
       Kids и «Открыть по биометрии» в Vault; PIN остаётся обязательным fallback (биометрия не предлагается без
       заданного PIN), биометрические данные не хранятся в приложении. На платформах без биометрии/плагина
-      (`isBiometricsAvailable=false`) UI/ptests используют PIN.
+      (`isBiometricsAvailable=false`) UI и тесты используют PIN. Сборка Windows: `local_auth_windows 2.0.2`
+      требует `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS` в `apps/client/windows/CMakeLists.txt`
+      (MSVC 14.52 / VS 18 иначе падает с C2338 на `/await`).
 - [ ] **Проверка на устройствах:** реальное воспроизведение `media_kit` (HLS/MP4/TorrentServer) на Windows и
       Android (на эмуляторе x86_64 подтверждены запуск приложения и загрузка `libmpv.so`; воспроизведение HLS/MP4
       и VPN-туннель на физическом arm64-устройстве требуют устройства).
