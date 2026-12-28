@@ -17,7 +17,7 @@ backend/bin/
 backend/dist/
 backend/data/
 backend/.cache/
-data/
+/data/
 *.test
 *.out
 coverage.out

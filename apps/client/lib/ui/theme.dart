@@ -21,14 +21,21 @@ class OmniTheme {
       colorScheme: scheme,
       scaffoldBackgroundColor: scaffoldDark,
       visualDensity: VisualDensity.adaptivePlatformDensity,
+      focusColor: scheme.primary.withValues(alpha: 0.38),
+      hoverColor: scheme.primary.withValues(alpha: 0.14),
+      highlightColor: scheme.primary.withValues(alpha: 0.18),
+      splashColor: scheme.primary.withValues(alpha: 0.20),
     );
   }
 
   static ThemeData light() {
+    final scheme = ColorScheme.fromSeed(seedColor: seedColor);
     return ThemeData(
       useMaterial3: true,
-      colorScheme: ColorScheme.fromSeed(seedColor: seedColor),
+      colorScheme: scheme,
       visualDensity: VisualDensity.adaptivePlatformDensity,
+      focusColor: scheme.primary.withValues(alpha: 0.30),
+      hoverColor: scheme.primary.withValues(alpha: 0.10),
     );
   }
 }

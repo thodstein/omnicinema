@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -350,12 +351,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('RU-локализация (субтитры / голос)'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.text('Запустить торрент'),
+        find.text('Смотреть'),
         200,
         scrollable: find.byType(Scrollable).last,
       );
       await tester.pumpAndSettle();
-      expect(find.text('Запустить торрент'), findsOneWidget);
+      expect(find.text('Смотреть'), findsOneWidget);
       expect(find.textContaining('RU-локализация'), findsWidgets);
       catalog.dispose();
       loc.dispose();
@@ -397,4 +398,76 @@ void main() {
     catalog.dispose();
     loc.dispose();
   });
+
+  testWidgets(
+    'HomeScreen Ctrl+K focuses search and Tab traversal reaches controls',
+    (tester) async {
+      final mock = _mockHub();
+      final loc = LocalizationController(
+        api: LocalizationApi(client: mock),
+        store: _MemoryStore(_settings),
+      );
+      await loc.init();
+      final catalog = CatalogController(
+        api: OmniHubClient(client: mock),
+        hub: loc,
+      );
+      await catalog.init();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HomeScreen(
+              onOpenSettings: () {},
+              catalogController: catalog,
+              localizationController: loc,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Desktop hotkey Ctrl+K jumps to the catalog search field.
+      final searchField = find.byType(TextField).first;
+      expect(
+        tester
+            .widget<EditableText>(
+              find.descendant(
+                of: searchField,
+                matching: find.byType(EditableText),
+              ),
+            )
+            .focusNode
+            .hasFocus,
+        isFalse,
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        tester
+            .widget<EditableText>(
+              find.descendant(
+                of: searchField,
+                matching: find.byType(EditableText),
+              ),
+            )
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+
+      // Keyboard/D-Pad traversal moves focus through interactive controls.
+      final initialFocus = FocusManager.instance.primaryFocus;
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(FocusManager.instance.primaryFocus, isNot(same(initialFocus)));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(FocusManager.instance.primaryFocus, isNotNull);
+
+      catalog.dispose();
+      loc.dispose();
+    },
+  );
 }

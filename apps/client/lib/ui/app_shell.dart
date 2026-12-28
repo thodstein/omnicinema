@@ -1,11 +1,17 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_config.dart';
+import '../data/library_repository.dart';
 import '../features/account/account_controller.dart';
 import '../features/catalog/catalog_controller.dart';
+import '../features/downloads/download_manager.dart';
 import '../features/localization/localization_controller.dart';
+import '../features/profiles/profile_controller.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/updates/update_controller.dart';
+import '../features/vault/vault_controller.dart';
 import '../features/vpn/vpn_controller.dart';
 import 'home_screen.dart';
 import 'layout_detector.dart';
@@ -20,6 +26,10 @@ class AppShell extends StatefulWidget {
     required this.accountController,
     this.localizationController,
     this.catalogController,
+    this.libraryRepository,
+    this.downloadManager,
+    this.profileController,
+    this.vaultController,
     this.isTvOverride,
   });
 
@@ -28,6 +38,10 @@ class AppShell extends StatefulWidget {
   final AccountController accountController;
   final LocalizationController? localizationController;
   final CatalogController? catalogController;
+  final LibraryRepository? libraryRepository;
+  final DownloadManager? downloadManager;
+  final ProfileController? profileController;
+  final VaultController? vaultController;
   final bool? isTvOverride;
 
   @override
@@ -51,6 +65,40 @@ class _AppShellState extends State<AppShell> {
         ),
       ];
 
+  @override
+  void initState() {
+    super.initState();
+    widget.profileController?.addListener(_onProfileChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.profileController != widget.profileController) {
+      oldWidget.profileController?.removeListener(_onProfileChanged);
+      widget.profileController?.addListener(_onProfileChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.profileController?.removeListener(_onProfileChanged);
+    super.dispose();
+  }
+
+  void _onProfileChanged() {
+    final profiles = widget.profileController;
+    final catalog = widget.catalogController;
+    if (profiles == null) return;
+    if (profiles.isKids) {
+      widget.vaultController?.lock();
+    }
+    if (catalog != null && catalog.profileType != profiles.activeProfile) {
+      unawaited(catalog.setProfile(profiles.activeProfile));
+    }
+    if (mounted) setState(() {});
+  }
+
   void _select(int index) {
     if (_index == index) return;
     setState(() => _index = index);
@@ -59,6 +107,7 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     final isTv = widget.isTvOverride ?? AppConfig.isTvVariant;
+    final kidsMode = widget.profileController?.isKids ?? false;
     return LayoutBuilder(
       builder: (context, constraints) {
         final device = LayoutDetector.detect(
@@ -72,12 +121,18 @@ class _AppShellState extends State<AppShell> {
               onOpenSettings: () => _select(1),
               catalogController: widget.catalogController,
               localizationController: widget.localizationController,
+              library: widget.libraryRepository,
+              downloads: widget.downloadManager,
+              profiles: widget.profileController,
+              vault: widget.vaultController,
             ),
             SettingsScreen(
               updateController: widget.updateController,
               vpnController: widget.vpnController,
               accountController: widget.accountController,
               localizationController: widget.localizationController,
+              profileController: widget.profileController,
+              kidsMode: kidsMode,
             ),
           ],
         );

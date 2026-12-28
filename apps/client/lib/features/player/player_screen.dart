@@ -1,0 +1,1227 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../api/hub_models.dart';
+import '../localization/localization_models.dart';
+import 'playback_backend.dart';
+import 'player_controller.dart';
+
+/// Full-screen adaptive player UI (touch gestures, desktop hotkeys, D-Pad
+/// overlay) wired to [PlayerController].
+class PlayerScreen extends StatefulWidget {
+  const PlayerScreen({
+    super.key,
+    required this.controller,
+    this.onOpenDownloads,
+  });
+
+  final PlayerController controller;
+  final VoidCallback? onOpenDownloads;
+
+  @override
+  State<PlayerScreen> createState() => _PlayerScreenState();
+}
+
+class _PlayerScreenState extends State<PlayerScreen> {
+  bool _controlsVisible = true;
+  bool _immersive = false;
+  Timer? _hideTimer;
+  double _brightness = 1.0;
+  Duration? _dragPosition;
+  String? _feedback;
+  Timer? _feedbackTimer;
+  final FocusNode _rootFocus = FocusNode(debugLabel: 'player-root');
+  final FocusNode _playFocus = FocusNode(debugLabel: 'player-play');
+  bool _wasPlaying = false;
+
+  PlayerController get _c => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addListener(_onControllerChanged);
+    _wasPlaying = _c.playing;
+    if (_c.playing) _scheduleHide();
+  }
+
+  @override
+  void dispose() {
+    _c.removeListener(_onControllerChanged);
+    _hideTimer?.cancel();
+    _feedbackTimer?.cancel();
+    _rootFocus.dispose();
+    _playFocus.dispose();
+    if (_immersive) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    _c.dispose();
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    final c = _c;
+    if (c.playing != _wasPlaying) {
+      _wasPlaying = c.playing;
+      if (c.playing) {
+        _scheduleHide();
+      } else {
+        _hideTimer?.cancel();
+        if (!_controlsVisible) setState(() => _controlsVisible = true);
+      }
+    }
+    if (c.preparing ||
+        c.fatalError != null ||
+        c.autoNextCountdown >= 0 ||
+        c.localizationPhase == LocalizationPhase.running) {
+      _hideTimer?.cancel();
+      if (!_controlsVisible) setState(() => _controlsVisible = true);
+    }
+  }
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      if (_c.playing &&
+          !_c.preparing &&
+          _c.autoNextCountdown < 0 &&
+          _c.localizationPhase != LocalizationPhase.running &&
+          _dragPosition == null) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  void _showControls({bool autoHide = true}) {
+    _hideTimer?.cancel();
+    if (!_controlsVisible && mounted) {
+      setState(() => _controlsVisible = true);
+    }
+    if (autoHide && _c.playing) _scheduleHide();
+  }
+
+  void _hideControls() {
+    _hideTimer?.cancel();
+    if (_controlsVisible && mounted) {
+      setState(() => _controlsVisible = false);
+    }
+  }
+
+  void _showFeedback(String text) {
+    _feedbackTimer?.cancel();
+    setState(() => _feedback = text);
+    _feedbackTimer = Timer(const Duration(milliseconds: 1100), () {
+      if (mounted) setState(() => _feedback = null);
+    });
+  }
+
+  Future<void> _togglePlay() async {
+    _showControls();
+    await _c.togglePlay();
+  }
+
+  Future<void> _seekRelative(Duration delta) async {
+    _showControls();
+    await _c.seekBy(delta);
+    final direction = delta.isNegative ? '−' : '+';
+    _showFeedback('$direction${delta.inSeconds.abs()} с');
+  }
+
+  Future<void> _toggleImmersive() async {
+    setState(() => _immersive = !_immersive);
+    if (_immersive) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    _showControls();
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final c = _c;
+    if (key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.mediaPlayPause) {
+      unawaited(_togglePlay());
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyF) {
+      unawaited(_toggleImmersive());
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyM) {
+      unawaited(c.toggleMute());
+      _showFeedback(c.muted ? 'Без звука' : 'Звук включён');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.goBack ||
+        key == LogicalKeyboardKey.browserBack) {
+      if (_controlsVisible) {
+        _hideControls();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (!_controlsVisible) {
+      if (key == LogicalKeyboardKey.arrowLeft) {
+        unawaited(_seekRelative(const Duration(seconds: -10)));
+        _showControls();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowRight) {
+        unawaited(_seekRelative(const Duration(seconds: 10)));
+        _showControls();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp) {
+        unawaited(c.setVolume(c.volume + 5));
+        _showFeedback('Громкость ${c.volume.round()}%');
+        _showControls();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowDown) {
+        unawaited(c.setVolume(c.volume - 5));
+        _showFeedback('Громкость ${c.volume.round()}%');
+        _showControls();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _onDoubleTap(TapDownDetails details, Size size) {
+    final x = details.localPosition.dx;
+    if (x < size.width * 0.35) {
+      unawaited(_seekRelative(const Duration(seconds: -10)));
+    } else if (x > size.width * 0.65) {
+      unawaited(_seekRelative(const Duration(seconds: 10)));
+    } else {
+      unawaited(_togglePlay());
+    }
+  }
+
+  void _onVerticalDrag(DragUpdateDetails details, Size size, bool isStart) {
+    if (size.height <= 0) return;
+    if (isStart) {
+      final next = (_brightness - details.delta.dy / (size.height * 0.7))
+          .clamp(0.2, 1.0)
+          .toDouble();
+      setState(() => _brightness = next);
+      _showFeedback('Яркость ${(next * 100).round()}%');
+    } else {
+      final next = (_c.volume - details.delta.dy / (size.height * 0.7) * 100)
+          .clamp(0, 100)
+          .toDouble();
+      unawaited(_c.setVolume(next));
+      _showFeedback('Громкость ${_c.volume.round()}%');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light.copyWith(
+        statusBarColor: Colors.transparent,
+        systemNavigationBarColor: Colors.black,
+      ),
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        resizeToAvoidBottomInset: false,
+        body: Focus(
+          focusNode: _rootFocus,
+          autofocus: true,
+          onKeyEvent: _handleKey,
+          child: AnimatedBuilder(
+            animation: _c,
+            builder: (context, _) => LayoutBuilder(
+              builder: (context, constraints) {
+                final size = Size(constraints.maxWidth, constraints.maxHeight);
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _buildVideoLayer(context, size),
+                    _buildDimLayer(),
+                    _buildGesturesLayer(size),
+                    _buildFeedbackLayer(),
+                    if (_c.notice != null && _c.notice!.isNotEmpty)
+                      _buildNoticeBanner(context),
+                    if (_c.autoNextCountdown >= 0)
+                      _buildAutoNextBanner(context),
+                    if (_c.activeIntro != null || _c.activeCredits != null)
+                      _buildSkipButtons(context),
+                    if (_controlsVisible && _c.fatalError == null)
+                      _buildControls(context),
+                    if (_c.fatalError != null) _buildFatalError(context),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVideoLayer(BuildContext context, Size size) {
+    final backend = _c.backend;
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (backend != null && _c.fatalError == null)
+            backend.buildVideoSurface(context),
+          if (_c.preparing || (_c.backend == null && _c.fatalError == null))
+            const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 12),
+                  Text(
+                    'Подготовка потока…',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDimLayer() {
+    final opacity = ((1 - _brightness) * 0.75).clamp(0.0, 0.75);
+    if (opacity <= 0.001) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: Container(color: Colors.black.withValues(alpha: opacity)),
+    );
+  }
+
+  Widget _buildGesturesLayer(Size size) {
+    if (_c.fatalError != null) return const SizedBox.shrink();
+    return Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () {
+          if (_controlsVisible) {
+            _hideControls();
+          } else {
+            _showControls();
+          }
+        },
+        onDoubleTapDown: (details) => _onDoubleTap(details, size),
+        onDoubleTap: () {},
+        onVerticalDragUpdate: (details) {
+          final localX = details.localPosition.dx;
+          _onVerticalDrag(details, size, localX < size.width / 2);
+        },
+        onVerticalDragEnd: (_) => _showControls(),
+      ),
+    );
+  }
+
+  Widget _buildFeedbackLayer() {
+    final text = _feedback;
+    if (text == null) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: Center(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: Text(
+              text,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNoticeBanner(BuildContext context) {
+    return Positioned(
+      top: 64,
+      left: 16,
+      right: 16,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.78),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Text(
+              _c.notice!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAutoNextBanner(BuildContext context) {
+    final countdown = _c.autoNextCountdown;
+    final theme = Theme.of(context);
+    return Positioned(
+      left: 16,
+      right: 16,
+      bottom: 120,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Card(
+            color: Colors.black.withValues(alpha: 0.86),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Следующая серия через $countdown с',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Выбранные аудиодорожка и субтитры сохранятся.',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () => unawaited(_c.playNextEpisode()),
+                        icon: const Icon(Icons.skip_next),
+                        label: const Text('Смотреть сейчас'),
+                      ),
+                      OutlinedButton(
+                        onPressed: _c.cancelAutoNext,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white38),
+                        ),
+                        child: const Text('Отмена'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSkipButtons(BuildContext context) {
+    final buttons = <Widget>[];
+    if (_c.activeIntro != null) {
+      buttons.add(
+        FilledButton.tonalIcon(
+          key: const ValueKey('skip-intro-button'),
+          onPressed: () => unawaited(_c.skipIntro()),
+          icon: const Icon(Icons.skip_next),
+          label: const Text('Пропустить интро'),
+        ),
+      );
+    }
+    if (_c.activeCredits != null) {
+      buttons.add(
+        FilledButton.tonalIcon(
+          key: const ValueKey('skip-credits-button'),
+          onPressed: () => unawaited(_c.skipCredits()),
+          icon: const Icon(Icons.skip_next),
+          label: Text(_c.canAutoNext ? 'Следующая серия' : 'Пропустить титры'),
+        ),
+      );
+    }
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 180),
+      right: 16,
+      bottom: _controlsVisible ? 150 : 24,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: buttons,
+      ),
+    );
+  }
+
+  Widget _buildFatalError(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 520),
+        margin: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: const Color(0xE6000000),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white24),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.error_outline, color: Colors.redAccent, size: 42),
+            const SizedBox(height: 10),
+            Text(
+              _c.card?.title ?? 'Ошибка воспроизведения',
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _c.fatalError!,
+              style: const TextStyle(color: Colors.white70),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.icon(
+                  onPressed: () => unawaited(_c.retry()),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Повторить'),
+                ),
+                if (_c.sources.length > 1)
+                  OutlinedButton.icon(
+                    onPressed: () => _openSourcesSheet(context),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Colors.white38),
+                    ),
+                    icon: const Icon(Icons.swap_horiz),
+                    label: const Text('Другие источники'),
+                  ),
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white38),
+                  ),
+                  child: const Text('Назад'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildControls(BuildContext context) {
+    final c = _c;
+    final theme = Theme.of(context);
+    final durationMs = c.duration.inMilliseconds;
+    final positionMs = (_dragPosition ?? c.position).inMilliseconds;
+    final sliderMax = durationMs > 0 ? durationMs.toDouble() : 1.0;
+    final sliderValue = positionMs.clamp(0, sliderMax.toInt()).toDouble();
+    final showBufferHud =
+        !c.playing && c.cacheStats != null && c.cacheStats!.hasAnyData;
+    final episodeLabel = c.request != null && c.request!.episode > 0
+        ? 'S${c.request!.season.toString().padLeft(2, '0')}E${c.request!.episode.toString().padLeft(2, '0')}'
+        : '';
+    return Positioned.fill(
+      child: FocusTraversalGroup(
+        child: Column(
+          children: [
+            DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xB3000000), Color(0x00000000)],
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(4, 4, 8, 20),
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Назад',
+                      color: Colors.white,
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            c.card?.title ?? 'Воспроизведение',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (episodeLabel.isNotEmpty || c.activeSource != null)
+                            Text(
+                              [
+                                if (episodeLabel.isNotEmpty) episodeLabel,
+                                if (c.activeSource != null)
+                                  c.activeSource!.label,
+                              ].join(' • '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (c.ruSubtitleAttached || c.ruVoiceAttached)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Chip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: const Icon(Icons.translate, size: 16),
+                          label: Text(
+                            c.ruVoiceAttached && c.ruSubtitleAttached
+                                ? 'RU субтитры + голос'
+                                : c.ruVoiceAttached
+                                ? 'RU голос'
+                                : 'RU субтитры',
+                          ),
+                        ),
+                      ),
+                    if (showBufferHud) _buildBufferHud(theme, c.cacheStats!),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(
+              child: Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton.filledTonal(
+                      tooltip: 'Назад на 10 секунд',
+                      iconSize: 30,
+                      onPressed: () => unawaited(
+                        _seekRelative(const Duration(seconds: -10)),
+                      ),
+                      icon: const Icon(Icons.replay_10),
+                    ),
+                    const SizedBox(width: 18),
+                    if (c.buffering || c.preparing)
+                      const SizedBox(
+                        width: 64,
+                        height: 64,
+                        child: Padding(
+                          padding: EdgeInsets.all(12),
+                          child: CircularProgressIndicator(color: Colors.white),
+                        ),
+                      )
+                    else
+                      IconButton.filled(
+                        focusNode: _playFocus,
+                        tooltip: c.playing ? 'Пауза' : 'Смотреть',
+                        iconSize: 42,
+                        onPressed: () => unawaited(_togglePlay()),
+                        icon: Icon(
+                          c.playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                        ),
+                      ),
+                    const SizedBox(width: 18),
+                    IconButton.filledTonal(
+                      tooltip: 'Вперёд на 10 секунд',
+                      iconSize: 30,
+                      onPressed: () =>
+                          unawaited(_seekRelative(const Duration(seconds: 10))),
+                      icon: const Icon(Icons.forward_10),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [Color(0xCC000000), Color(0x00000000)],
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 20, 12, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          formatPlaybackTime(_dragPosition ?? c.position),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        Expanded(
+                          child: Slider(
+                            value: sliderValue,
+                            max: sliderMax,
+                            onChanged: durationMs <= 0
+                                ? null
+                                : (value) => setState(
+                                    () => _dragPosition = Duration(
+                                      milliseconds: value.round(),
+                                    ),
+                                  ),
+                            onChangeStart: (_) => _hideTimer?.cancel(),
+                            onChangeEnd: (value) {
+                              setState(() => _dragPosition = null);
+                              unawaited(
+                                c.seek(Duration(milliseconds: value.round())),
+                              );
+                              _scheduleHide();
+                            },
+                          ),
+                        ),
+                        Text(
+                          formatPlaybackTime(c.duration),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _controlButton(
+                            icon: Icons.swap_horiz,
+                            label: 'Источники',
+                            onPressed: () => _openSourcesSheet(context),
+                          ),
+                          _controlButton(
+                            icon: Icons.subtitles_outlined,
+                            label: 'Дорожки',
+                            onPressed: () => _openTracksSheet(context),
+                          ),
+                          _controlButton(
+                            icon: Icons.translate,
+                            label: 'RU-локализация',
+                            onPressed: () => _openLocalizationSheet(context),
+                          ),
+                          _controlButton(
+                            icon: Icons.speed,
+                            label: c.playbackRate == 1.0
+                                ? 'Скорость 1×'
+                                : 'Скорость ${c.playbackRate}×',
+                            onPressed: () => _openSpeedSheet(context),
+                          ),
+                          _controlButton(
+                            icon: c.muted
+                                ? Icons.volume_off
+                                : c.playing
+                                ? Icons.volume_up
+                                : Icons.volume_down,
+                            label: '${c.volume.round()}%',
+                            onPressed: () => unawaited(c.toggleMute()),
+                          ),
+                          if (widget.onOpenDownloads != null)
+                            _controlButton(
+                              icon: Icons.download_outlined,
+                              label: 'Скачать',
+                              onPressed: () {
+                                Navigator.of(context).maybePop();
+                                widget.onOpenDownloads?.call();
+                              },
+                            ),
+                          _controlButton(
+                            icon: _immersive
+                                ? Icons.fullscreen_exit
+                                : Icons.fullscreen,
+                            label: _immersive ? 'Обычный' : 'Во весь экран',
+                            onPressed: () => unawaited(_toggleImmersive()),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _controlButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onPressed,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: TextButton.icon(
+        style: TextButton.styleFrom(foregroundColor: Colors.white),
+        onPressed: onPressed,
+        icon: Icon(icon, size: 20),
+        label: Text(label),
+      ),
+    );
+  }
+
+  Widget _buildBufferHud(ThemeData theme, TorrentCacheStats stats) {
+    final preloadSize = stats.preloadSize;
+    final preloaded = stats.preloadedBytes;
+    final percent = preloadSize > 0
+        ? '${(stats.preloadRatio * 100).toStringAsFixed(0)}%'
+        : '';
+    String mb(int bytes) => '${(bytes / (1024 * 1024)).toStringAsFixed(1)} МБ';
+    String speed(int bps) => '${(bps / (1024 * 1024)).toStringAsFixed(2)} МБ/с';
+    final chips = <String>[
+      if (stats.statString.isNotEmpty)
+        stats.statString
+      else if (stats.stat.isNotEmpty)
+        'статус ${stats.stat}',
+      if (stats.seeders > 0) 'сиды ${stats.seeders}',
+      if (stats.peers > 0) 'пиры ${stats.peers}',
+      if (stats.downloadSpeed > 0) '↓ ${speed(stats.downloadSpeed)}',
+      if (preloadSize > 0)
+        'буфер ${mb(preloaded)} / ${mb(preloadSize)}$percent'.trim(),
+    ];
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.memory, size: 14, color: Colors.white70),
+              const SizedBox(width: 4),
+              Text(
+                'Буфер TorrServer',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            chips.isEmpty ? 'нет данных' : chips.join(' • '),
+            style: const TextStyle(color: Colors.white70, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openSourcesSheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) {
+          final sources = _c.sources;
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.72,
+              ),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                children: [
+                  Text(
+                    'Источники и зеркала',
+                    style: Theme.of(context).textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Переключение сохраняет текущую позицию. При ошибке плеер '
+                    'автоматически пробует следующий источник.',
+                  ),
+                  const SizedBox(height: 12),
+                  if (sources.isEmpty)
+                    const ListTile(
+                      leading: Icon(Icons.info_outline),
+                      title: Text('Источники недоступны'),
+                    ),
+                  for (var i = 0; i < sources.length; i++)
+                    Card(
+                      child: ListTile(
+                        selected: i == _c.activeIndex,
+                        leading: Icon(
+                          i == _c.activeIndex
+                              ? Icons.play_circle
+                              : Icons.stream,
+                        ),
+                        title: Text(
+                          sources[i].title.isEmpty
+                              ? sources[i].sourceId
+                              : sources[i].title,
+                        ),
+                        subtitle: Text(
+                          [
+                            sources[i].providerName,
+                            sources[i].quality,
+                            sources[i].sourceType,
+                            if (sources[i].seeders != null)
+                              'сиды ${sources[i].seeders}',
+                            if (sources[i].hasRuSubs) 'RU субтитры',
+                            if (sources[i].hasRuVoice)
+                              'RU: ${sources[i].voiceStudio}',
+                          ].where((e) => e.trim().isNotEmpty).join(' • '),
+                        ),
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          unawaited(_c.switchSource(i));
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    _showControls();
+  }
+
+  Future<void> _openTracksSheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          final c = _c;
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.8,
+              ),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                children: [
+                  Text(
+                    'Дорожки',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Аудио',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.auto_awesome),
+                    title: const Text('Авто (по умолчанию)'),
+                    trailing: c.selectedAudioTrackId == 'auto'
+                        ? const Icon(Icons.check_circle)
+                        : null,
+                    onTap: () => unawaited(c.selectAudioTrack('auto')),
+                  ),
+                  if (c.audioTracks.isEmpty)
+                    const ListTile(
+                      leading: Icon(Icons.info_outline),
+                      title: Text('Встроенные аудиодорожки ещё не определены'),
+                    ),
+                  for (final track in c.audioTracks)
+                    ListTile(
+                      leading: const Icon(Icons.audiotrack),
+                      title: Text(track.displayTitle),
+                      trailing: c.selectedAudioTrackId == track.id
+                          ? const Icon(Icons.check_circle)
+                          : null,
+                      onTap: () => unawaited(c.selectAudioTrack(track.id)),
+                    ),
+                  const Divider(),
+                  Text(
+                    'Субтитры',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.subtitles_off),
+                    title: const Text('Выключить'),
+                    trailing: c.selectedSubtitleTrackId == 'no'
+                        ? const Icon(Icons.check_circle)
+                        : null,
+                    onTap: () => unawaited(c.selectSubtitleTrack('no')),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.auto_awesome),
+                    title: const Text('Авто (встроенные)'),
+                    trailing: c.selectedSubtitleTrackId == 'auto'
+                        ? const Icon(Icons.check_circle)
+                        : null,
+                    onTap: () => unawaited(c.selectSubtitleTrack('auto')),
+                  ),
+                  if (c.ruSubtitleAttached)
+                    ListTile(
+                      leading: const Icon(Icons.translate),
+                      title: const Text('Русские (RU-локализация)'),
+                      trailing: c.selectedSubtitleTrackId == 'ru-localization'
+                          ? const Icon(Icons.check_circle)
+                          : null,
+                      onTap: () =>
+                          unawaited(c.selectSubtitleTrack('ru-localization')),
+                    ),
+                  for (final track in c.subtitleTracks)
+                    if (track.id != 'ru-localization')
+                      ListTile(
+                        leading: Icon(
+                          track.isExternal ? Icons.translate : Icons.subtitles,
+                        ),
+                        title: Text(track.displayTitle),
+                        trailing: c.selectedSubtitleTrackId == track.id
+                            ? const Icon(Icons.check_circle)
+                            : null,
+                        onTap: () => unawaited(c.selectSubtitleTrack(track.id)),
+                      ),
+                  if (c.subtitleTracks.isEmpty && !c.ruSubtitleAttached)
+                    const ListTile(
+                      leading: Icon(Icons.info_outline),
+                      title: Text('Встроенные субтитры не найдены'),
+                      subtitle: Text(
+                        'Можно создать русские субтитры через RU-локализацию.',
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    _showControls();
+  }
+
+  Future<void> _openSpeedSheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(
+              leading: Icon(Icons.speed),
+              title: Text('Скорость воспроизведения'),
+            ),
+            for (final speed in speeds)
+              ListTile(
+                title: Text('${_formatRate(speed)}×'),
+                trailing: _c.playbackRate == speed
+                    ? const Icon(Icons.check_circle)
+                    : null,
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  unawaited(_c.setRate(speed));
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+    _showControls();
+  }
+
+  static String _formatRate(double rate) {
+    if (rate == rate.roundToDouble()) return rate.toStringAsFixed(0);
+    return rate
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+  }
+
+  Future<void> _openLocalizationSheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          final c = _c;
+          final running = c.localizationPhase == LocalizationPhase.running;
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.8,
+              ),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                children: [
+                  Text(
+                    'RU-локализация',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Если в потоке нет русской озвучки или субтитров, Hub '
+                    'переведёт субтитры (Bergamot) и при необходимости озвучит '
+                    'их голосом (Piper). Оригинальная дорожка приглушается.',
+                  ),
+                  const SizedBox(height: 12),
+                  if (c.localizationPhase != LocalizationPhase.idle) ...[
+                    Row(
+                      children: [
+                        Icon(
+                          switch (c.localizationPhase) {
+                            LocalizationPhase.running => Icons.hourglass_top,
+                            LocalizationPhase.ready => Icons.check_circle,
+                            LocalizationPhase.degraded => Icons.warning_amber,
+                            LocalizationPhase.failed => Icons.error_outline,
+                            LocalizationPhase.idle => Icons.translate,
+                          },
+                          color: c.localizationPhase == LocalizationPhase.failed
+                              ? theme.colorScheme.error
+                              : theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            c.localizationStage.isEmpty
+                                ? c.localizationPhase.name
+                                : c.localizationStage,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (running) ...[
+                      const SizedBox(height: 8),
+                      LinearProgressIndicator(
+                        value: c.localizationProgress > 0
+                            ? c.localizationProgress / 100
+                            : null,
+                      ),
+                      const SizedBox(height: 4),
+                      Text('${c.localizationProgress}%'),
+                    ],
+                    if (c.localizationMessage.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        c.localizationMessage,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: c.localizationPhase == LocalizationPhase.failed
+                              ? theme.colorScheme.error
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                  ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final mode in const [
+                        LocalizationMode.subtitles,
+                        LocalizationMode.voice,
+                        LocalizationMode.both,
+                      ])
+                        FilledButton.tonalIcon(
+                          onPressed: running
+                              ? null
+                              : () =>
+                                    unawaited(c.startLocalization(mode: mode)),
+                          icon: Icon(
+                            mode == LocalizationMode.subtitles
+                                ? Icons.subtitles
+                                : mode == LocalizationMode.voice
+                                ? Icons.record_voice_over
+                                : Icons.subtitles,
+                          ),
+                          label: Text(mode.label),
+                        ),
+                    ],
+                  ),
+                  if (running) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: c.cancelLocalization,
+                      icon: const Icon(Icons.cancel_outlined),
+                      label: const Text('Отменить задание'),
+                    ),
+                  ],
+                  if (c.ruVoiceAttached) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: () => unawaited(c.disableVoiceOver()),
+                      icon: const Icon(Icons.volume_off),
+                      label: const Text('Выключить голосовую дорожку'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    _showControls();
+  }
+}

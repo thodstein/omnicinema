@@ -39,15 +39,16 @@ type Stream struct {
 
 // Channel is a deduplicated IPTV channel with its failover mirrors and EPG.
 type Channel struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Group          string   `json:"group"`
-	Logo           string   `json:"logo,omitempty"`
-	EPGID          string   `json:"epg_id,omitempty"`
-	Catchup        *Catchup `json:"catchup,omitempty"`
-	Streams        []Stream `json:"streams"`
-	CurrentProgram *Program `json:"current_program,omitempty"`
-	NextProgram    *Program `json:"next_program,omitempty"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Group          string    `json:"group"`
+	Logo           string    `json:"logo,omitempty"`
+	EPGID          string    `json:"epg_id,omitempty"`
+	Catchup        *Catchup  `json:"catchup,omitempty"`
+	Streams        []Stream  `json:"streams"`
+	Programs       []Program `json:"programs,omitempty"`
+	CurrentProgram *Program  `json:"current_program,omitempty"`
+	NextProgram    *Program  `json:"next_program,omitempty"`
 }
 
 // Service fetches, merges and caches IPTV channels.

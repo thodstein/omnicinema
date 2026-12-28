@@ -2,25 +2,41 @@ import 'dart:async';
 
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api/omni_hub_client.dart';
 import 'app.dart';
 import 'core/app_version.dart';
+import 'core/secret_store.dart';
+import 'data/app_database_opener.dart';
+import 'data/library_repository.dart';
 import 'features/account/account_controller.dart';
 import 'features/account/pocketbase_client.dart';
 import 'features/catalog/catalog_controller.dart';
+import 'features/downloads/download_manager.dart';
 import 'features/localization/hub_settings_store.dart';
 import 'features/localization/localization_api.dart';
 import 'features/localization/localization_controller.dart';
+import 'features/profiles/profile_controller.dart';
 import 'features/updates/update_controller.dart';
 import 'features/updates/update_service.dart';
+import 'features/vault/vault_api.dart';
+import 'features/vault/vault_controller.dart';
 import 'features/vpn/vpn_controller.dart';
 import 'features/vpn/vpn_platform.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+
+  final libraryRepository = LibraryRepository(openAppDatabase());
+  final downloadManager = DownloadManager(
+    library: libraryRepository,
+    client: http.Client(),
+  );
+  unawaited(downloadManager.init(profileType: 'standard'));
 
   final packageInfo = await PackageInfo.fromPlatform();
   final preferences = await SharedPreferences.getInstance();
@@ -44,6 +60,7 @@ Future<void> main() async {
       baseUrl: AccountController.defaultBaseUrl,
     ),
     preferences: preferences,
+    library: libraryRepository,
   );
   await accountController.init();
 
@@ -52,11 +69,24 @@ Future<void> main() async {
     store: SharedPreferencesHubSettingsStore(preferences: preferences),
   );
   await localizationController.init();
+  final secretStore = FlutterSecureSecretStore();
+  final profileController = ProfileController(
+    preferences: preferences,
+    secrets: secretStore,
+  );
+  await profileController.init();
   final catalogController = CatalogController(
     api: OmniHubClient(client: http.Client()),
     hub: localizationController,
+    initialProfileType: profileController.activeProfile,
   );
   unawaited(catalogController.init());
+  final vaultController = VaultController(
+    api: VaultApi(client: http.Client()),
+    hub: localizationController,
+    secrets: secretStore,
+    profiles: profileController,
+  );
 
   runApp(
     OmniCinemaApp(
@@ -65,6 +95,10 @@ Future<void> main() async {
       accountController: accountController,
       localizationController: localizationController,
       catalogController: catalogController,
+      libraryRepository: libraryRepository,
+      downloadManager: downloadManager,
+      profileController: profileController,
+      vaultController: vaultController,
     ),
   );
 }

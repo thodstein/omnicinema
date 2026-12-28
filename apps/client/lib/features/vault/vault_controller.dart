@@ -1,0 +1,255 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../../core/secret_store.dart';
+import '../localization/localization_controller.dart';
+import '../profiles/profile_controller.dart';
+import 'vault_api.dart';
+import 'vault_models.dart';
+
+/// RAM-only Vault controller.
+///
+/// * Hidden from navigation, search, history, downloads and sync — never writes
+///   to Drift, SharedPreferences or PocketBase.
+/// * Requires the profile PIN before accepting `X-Vault-Token`.
+/// * Items and poster bytes live in memory only and are wiped on [lock]
+///   (called on app pause/background, closing the screen or before playback).
+/// * The Vault token itself is stored only in the OS secure storage.
+class VaultController extends ChangeNotifier {
+  VaultController({
+    required this.api,
+    required this.hub,
+    required this.secrets,
+    required this.profiles,
+  });
+
+  static const String tokenSecretKey = 'vault.token';
+
+  final VaultApi api;
+  final LocalizationController hub;
+  final SecretStore secrets;
+  final ProfileController profiles;
+
+  bool pinVerified = false;
+  bool tokenRequired = false;
+  bool unlocked = false;
+  bool loading = false;
+  String? error;
+  String query = '';
+  List<VaultItem> items = const [];
+
+  final Map<String, Uint8List> _posterBytes = {};
+  String _token = '';
+  int _generation = 0;
+  bool _disposed = false;
+
+  Uint8List? posterFor(String itemId) => _posterBytes[itemId];
+  int get posterCount => _posterBytes.length;
+
+  /// First step: verify the profile PIN. If a token is already stored it is
+  /// validated immediately against the Hub.
+  Future<String?> unlockWithPin(String pin) async {
+    error = null;
+    if (!hub.settings.hasConnection) {
+      error = 'Сначала настройте подключение к Hub в стандартном профиле';
+      notifyListeners();
+      return error;
+    }
+    if (!profiles.pinConfigured) {
+      error = 'PIN не задан — задайте PIN в настройках стандартного профиля';
+      notifyListeners();
+      return error;
+    }
+    final ok = await profiles.verifyPin(pin.trim());
+    if (!ok) {
+      error = 'Неверный PIN';
+      pinVerified = false;
+      notifyListeners();
+      return error;
+    }
+    pinVerified = true;
+    final stored = (await secrets.read(tokenSecretKey))?.trim() ?? '';
+    if (stored.isEmpty) {
+      tokenRequired = true;
+      error = null;
+      notifyListeners();
+      return null;
+    }
+    final submitError = await _loadWithToken(stored, persistToken: false);
+    if (submitError == null) return null;
+    // Stored token rejected -> ask for a fresh one, never keep it in RAM.
+    tokenRequired = true;
+    await secrets.delete(tokenSecretKey);
+    _token = '';
+    if (!_disposed) notifyListeners();
+    return submitError;
+  }
+
+  /// Second step: save and verify the `X-Vault-Token`. Stored only in secure
+  /// storage after the Hub accepts it.
+  Future<String?> submitToken(String token) async {
+    if (!pinVerified) {
+      error = 'Сначала подтвердите PIN';
+      notifyListeners();
+      return error;
+    }
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) {
+      error = 'Укажите X-Vault-Token';
+      notifyListeners();
+      return error;
+    }
+    return _loadWithToken(trimmed, persistToken: true);
+  }
+
+  Future<String?> _loadWithToken(
+    String token, {
+    required bool persistToken,
+  }) async {
+    final gen = ++_generation;
+    loading = true;
+    error = null;
+    notifyListeners();
+    try {
+      final result = await api.fetchCatalog(hub.settings, token, query: query);
+      if (gen != _generation || _disposed) return null;
+      _token = token;
+      unlocked = true;
+      tokenRequired = false;
+      items = result;
+      if (persistToken) {
+        await secrets.write(tokenSecretKey, token);
+      }
+      loading = false;
+      notifyListeners();
+      unawaited(_loadPosters(gen, result));
+      return null;
+    } on VaultApiException catch (e) {
+      if (gen != _generation || _disposed) return null;
+      loading = false;
+      error = e.isAuthError
+          ? 'Vault отклонил X-Vault-Token (${e.statusCode}): ${e.message}'
+          : e.message;
+      if (persistToken) tokenRequired = true;
+      notifyListeners();
+      return error;
+    } catch (e) {
+      if (gen != _generation || _disposed) return null;
+      loading = false;
+      error = 'Vault-каталог недоступен: $e';
+      notifyListeners();
+      return error;
+    }
+  }
+
+  /// Reloads the catalog (search/filter) while unlocked.
+  Future<void> reload({String? nextQuery}) async {
+    if (!unlocked || _token.isEmpty) return;
+    if (nextQuery != null) query = nextQuery;
+    final gen = ++_generation;
+    loading = true;
+    error = null;
+    notifyListeners();
+    try {
+      final result = await api.fetchCatalog(hub.settings, _token, query: query);
+      if (gen != _generation || _disposed) return;
+      items = result;
+      _posterBytes.clear();
+      loading = false;
+      notifyListeners();
+      unawaited(_loadPosters(gen, result));
+    } on VaultApiException catch (e) {
+      if (gen != _generation || _disposed) return;
+      loading = false;
+      if (e.isAuthError) {
+        // Token revoked while open: drop everything immediately.
+        lock(forgetToken: true);
+        return;
+      }
+      error = e.message;
+      notifyListeners();
+    } catch (e) {
+      if (gen != _generation || _disposed) return;
+      loading = false;
+      error = 'Не удалось обновить Vault-каталог: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> search(String value) => reload(nextQuery: value);
+
+  Future<void> _loadPosters(int gen, List<VaultItem> source) async {
+    final batch = source
+        .where((i) => i.hasHttpsPoster && !_posterBytes.containsKey(i.id))
+        .take(48)
+        .toList();
+    if (batch.isEmpty) return;
+    // Fetch in small waves to avoid flooding the network and memory.
+    for (var offset = 0; offset < batch.length; offset += 6) {
+      if (gen != _generation || !unlocked || _disposed) return;
+      final wave = batch.skip(offset).take(6);
+      final results = await Future.wait(
+        wave.map((item) async {
+          try {
+            final bytes = await api.fetchPosterBytes(item.posterUrl);
+            return MapEntry(item.id, bytes);
+          } catch (_) {
+            return null;
+          }
+        }),
+      );
+      if (gen != _generation || !unlocked || _disposed) return;
+      var changed = false;
+      for (final entry in results) {
+        if (entry != null) {
+          _posterBytes[entry.key] = entry.value;
+          changed = true;
+        }
+      }
+      if (changed) notifyListeners();
+    }
+  }
+
+  /// Clears every RAM trace of Vault content. On background/pause the stored
+  /// token stays in OS secure storage; [forgetToken] also removes it.
+  void lock({bool forgetToken = false}) {
+    _generation++;
+    pinVerified = false;
+    tokenRequired = false;
+    unlocked = false;
+    loading = false;
+    error = null;
+    query = '';
+    items = const [];
+    _posterBytes.clear();
+    _token = '';
+    if (forgetToken) {
+      unawaited(secrets.delete(tokenSecretKey));
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _handlePause() async {
+    if (unlocked ||
+        pinVerified ||
+        items.isNotEmpty ||
+        _posterBytes.isNotEmpty) {
+      lock();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _generation++;
+    _posterBytes.clear();
+    items = const [];
+    _token = '';
+    super.dispose();
+  }
+}
+
+/// Small helper for lifecycle callbacks in the Vault screen/tests.
+Future<void> lockVaultOnBackground(VaultController controller) =>
+    controller._handlePause();

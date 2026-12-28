@@ -26,6 +26,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/config"
 	"github.com/thodstein/omnicinema/backend/internal/health"
+	"github.com/thodstein/omnicinema/backend/internal/intro"
 	"github.com/thodstein/omnicinema/backend/internal/iptv"
 	"github.com/thodstein/omnicinema/backend/internal/localization"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
@@ -285,6 +286,19 @@ func run() error {
 	if cacheStore != nil {
 		iptvService.WithCacheStore(cacheStore)
 	}
+	introService := intro.NewService(
+		introConfigFromManifest(snap.Manifest.IntroMarkers),
+		func(rawURL string) *http.Client {
+			client, err := split.ClientForURL(rawURL)
+			if err != nil {
+				return split.Proxied()
+			}
+			return client
+		},
+	)
+	if cacheStore != nil {
+		introService.WithCacheStore(cacheStore)
+	}
 
 	// Isolated adult tube adapters from the manifest (Vault-only). Only ids
 	// explicitly listed in adult_vault_sources.http_adapters are registered.
@@ -357,6 +371,7 @@ func run() error {
 			m.IPTVSources.EPGXMLTVURLs,
 			time.Duration(m.IPTVSources.AutoRefreshHours)*time.Hour,
 		)
+		introService.SetConfig(introConfigFromManifest(m.IntroMarkers))
 		if localizationService != nil {
 			localizationService.SetComponents(buildLocalizationComponents(cfg, m, split, logger))
 		}
@@ -407,6 +422,7 @@ func run() error {
 		Vault:           vaultService,
 		VaultToken:      cfg.VaultToken,
 		Localization:    localizationService,
+		Intro:           introService,
 		Logger:          logger,
 		HealthProviders: healthProviders,
 	})
@@ -803,6 +819,24 @@ func isolatedTrackerNames(m *manifest.Manifest) []string {
 		add(id)
 	}
 	return names
+}
+
+func introConfigFromManifest(c manifest.IntroMarkersConfig) intro.Config {
+	timeout := time.Duration(c.TimeoutMS) * time.Millisecond
+	if c.TimeoutMS <= 0 {
+		timeout = 4500 * time.Millisecond
+	}
+	ttl := time.Duration(c.CacheTTLMinutes) * time.Minute
+	if c.CacheTTLMinutes <= 0 {
+		ttl = 12 * time.Hour
+	}
+	return intro.Config{
+		Enabled:  c.Enabled,
+		Provider: c.Provider,
+		BaseURL:  c.BaseURL,
+		Timeout:  timeout,
+		CacheTTL: ttl,
+	}
 }
 
 func defaultString(value, fallback string) string {

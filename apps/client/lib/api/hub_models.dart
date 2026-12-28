@@ -256,23 +256,139 @@ class StreamOption {
   }
 }
 
+class SkipSegment {
+  const SkipSegment({required this.start, this.end});
+
+  final Duration start;
+  final Duration? end;
+
+  bool contains(Duration position) {
+    if (position < start) return false;
+    if (end == null) return true;
+    return position < end!;
+  }
+
+  factory SkipSegment.fromJson(Map<String, dynamic> json) {
+    final startMs = _asInt(json['start_ms']) ?? 0;
+    final endMs = _asInt(json['end_ms']);
+    return SkipSegment(
+      start: Duration(milliseconds: startMs < 0 ? 0 : startMs),
+      end: endMs == null || endMs <= startMs
+          ? null
+          : Duration(milliseconds: endMs),
+    );
+  }
+}
+
+class SkipMarkers {
+  const SkipMarkers({
+    this.type = '',
+    this.intro = const [],
+    this.credits = const [],
+  });
+
+  final String type;
+  final List<SkipSegment> intro;
+  final List<SkipSegment> credits;
+
+  bool get isEmpty => intro.isEmpty && credits.isEmpty;
+  bool get isNotEmpty => !isEmpty;
+
+  factory SkipMarkers.fromJson(Map<String, dynamic> json) {
+    List<SkipSegment> parse(Object? raw) {
+      if (raw is! List) return const [];
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(SkipSegment.fromJson)
+          .toList(growable: false);
+    }
+
+    return SkipMarkers(
+      type: _asString(json['type']),
+      intro: parse(json['intro']),
+      credits: parse(json['credits']),
+    );
+  }
+}
+
+class TorrentCacheStats {
+  const TorrentCacheStats({
+    this.stat = '',
+    this.statString = '',
+    this.seeders = 0,
+    this.peers = 0,
+    this.downloadSpeed = 0,
+    this.uploadSpeed = 0,
+    this.preloadedBytes = 0,
+    this.preloadSize = 0,
+  });
+
+  final String stat;
+  final String statString;
+  final int seeders;
+  final int peers;
+
+  /// Bytes per second.
+  final int downloadSpeed;
+  final int uploadSpeed;
+  final int preloadedBytes;
+  final int preloadSize;
+
+  bool get hasAnyData =>
+      stat.isNotEmpty ||
+      statString.isNotEmpty ||
+      seeders > 0 ||
+      peers > 0 ||
+      downloadSpeed > 0 ||
+      preloadedBytes > 0 ||
+      preloadSize > 0;
+
+  double get preloadRatio =>
+      preloadSize > 0 ? (preloadedBytes / preloadSize).clamp(0, 1) : 0;
+
+  factory TorrentCacheStats.fromJson(Map<String, dynamic> json) {
+    return TorrentCacheStats(
+      stat: _asString(json['stat']),
+      statString: _asString(json['stat_string']),
+      seeders: _asInt(json['seeders']) ?? 0,
+      peers: _asInt(json['peers']) ?? 0,
+      downloadSpeed: _asInt(json['download_speed']) ?? 0,
+      uploadSpeed: _asInt(json['upload_speed']) ?? 0,
+      preloadedBytes: _asInt(json['preloaded_bytes']) ?? 0,
+      preloadSize: _asInt(json['preload_size']) ?? 0,
+    );
+  }
+}
+
 class TorrentStreamResult {
   const TorrentStreamResult({
     required this.streamUrl,
     this.hash = '',
+    this.title = '',
+    this.fileIndex = 0,
     this.cacheProfile = const {},
+    this.cacheStats,
   });
 
   final String streamUrl;
   final String hash;
+  final String title;
+  final int fileIndex;
   final Map<String, dynamic> cacheProfile;
+  final TorrentCacheStats? cacheStats;
 
   factory TorrentStreamResult.fromJson(Map<String, dynamic> json) {
     final profile = json['cache_profile'];
+    final stats = json['cache_stats'];
     return TorrentStreamResult(
       streamUrl: _asString(json['stream_url']),
       hash: _asString(json['hash']),
+      title: _asString(json['title']),
+      fileIndex: _asInt(json['file_index']) ?? 0,
       cacheProfile: profile is Map<String, dynamic> ? profile : const {},
+      cacheStats: stats is Map<String, dynamic>
+          ? TorrentCacheStats.fromJson(stats)
+          : null,
     );
   }
 }

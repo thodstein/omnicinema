@@ -183,6 +183,34 @@ class OmniHubClient {
     );
   }
 
+  Future<SkipMarkers> introMarkers(
+    HubSettings settings, {
+    String imdbId = '',
+    int tmdbId = 0,
+    int season = 0,
+    int episode = 0,
+  }) async {
+    final query = <String, String>{};
+    if (imdbId.trim().isNotEmpty) query['imdb_id'] = imdbId.trim();
+    if (tmdbId > 0) query['tmdb_id'] = '$tmdbId';
+    if (season > 0 && episode > 0) {
+      query['season'] = '$season';
+      query['episode'] = '$episode';
+    }
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/intro/markers', query),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось получить маркеры интро и титров',
+    );
+    if (payload['enabled'] == false) return const SkipMarkers();
+    return SkipMarkers.fromJson(payload);
+  }
+
   Future<TorrentStreamResult> torrentStream(
     HubSettings settings, {
     required String magnetUri,

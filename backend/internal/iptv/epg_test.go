@@ -103,10 +103,44 @@ func TestServiceEnrichesChannelsWithEPG(t *testing.T) {
 	if first.NextProgram == nil || first.NextProgram.Title != "Кино вечера" {
 		t.Fatalf("next programme missing: %+v", first.NextProgram)
 	}
+	if len(first.Programs) != 2 {
+		t.Fatalf("EPG grid window programmes = %d, want 2: %+v", len(first.Programs), first.Programs)
+	}
+	if first.Programs[0].Title != "Вести" || first.Programs[1].Title != "Кино вечера" {
+		t.Fatalf("unexpected EPG window order: %+v", first.Programs)
+	}
 	for _, ch := range channels {
-		if ch.ID == "epg:channel2.ru" && (ch.CurrentProgram != nil || ch.NextProgram != nil) {
+		if ch.ID == "epg:channel2.ru" && (ch.CurrentProgram != nil || ch.NextProgram != nil || len(ch.Programs) != 0) {
 			t.Fatalf("channel without EPG must have no programmes: %+v", ch)
 		}
+	}
+}
+
+func TestApplyEPGClippedProgrammeWindow(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	epg := map[string][]Program{
+		"ch": {
+			{ChannelID: "ch", Title: "Старое", Start: now.Add(-30 * time.Hour), Stop: now.Add(-29 * time.Hour)},
+			{ChannelID: "ch", Title: "Вчерашнее", Start: now.Add(-5 * time.Hour), Stop: now.Add(-4 * time.Hour)},
+			{ChannelID: "ch", Title: "Сейчас", Start: now.Add(-30 * time.Minute), Stop: now.Add(30 * time.Minute)},
+			{ChannelID: "ch", Title: "После", Start: now.Add(3 * time.Hour), Stop: now.Add(4 * time.Hour)},
+			{ChannelID: "ch", Title: "Далёкое", Start: now.Add(20 * time.Hour), Stop: now.Add(21 * time.Hour)},
+		},
+	}
+	channels := []Channel{{ID: "c1", EPGID: "ch"}}
+	applyEPG(channels, epg, now)
+	if channels[0].CurrentProgram == nil || channels[0].CurrentProgram.Title != "Сейчас" {
+		t.Fatalf("current = %+v", channels[0].CurrentProgram)
+	}
+	if channels[0].NextProgram == nil || channels[0].NextProgram.Title != "После" {
+		t.Fatalf("next = %+v", channels[0].NextProgram)
+	}
+	got := make([]string, 0, len(channels[0].Programs))
+	for _, p := range channels[0].Programs {
+		got = append(got, p.Title)
+	}
+	if len(got) != 2 || got[0] != "Сейчас" || got[1] != "После" {
+		t.Fatalf("EPG window = %v, want [Сейчас После]", got)
 	}
 }
 

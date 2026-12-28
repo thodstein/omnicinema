@@ -7,6 +7,8 @@ import '../account/account_controller.dart';
 import '../localization/localization_controller.dart';
 import '../localization/localization_models.dart';
 import '../localization/localization_screen.dart';
+import '../profiles/pin_dialogs.dart';
+import '../profiles/profile_controller.dart';
 import '../updates/update_controller.dart';
 import '../vpn/vpn_controller.dart';
 import '../vpn/vpn_models.dart';
@@ -19,21 +21,29 @@ class SettingsScreen extends StatelessWidget {
     required this.vpnController,
     required this.accountController,
     this.localizationController,
+    this.profileController,
+    this.kidsMode = false,
   });
 
   final UpdateController updateController;
   final VpnController vpnController;
   final AccountController accountController;
   final LocalizationController? localizationController;
+  final ProfileController? profileController;
+  final bool kidsMode;
 
   @override
   Widget build(BuildContext context) {
+    if (kidsMode && profileController != null) {
+      return _buildKidsSettings(context);
+    }
     return AnimatedBuilder(
       animation: Listenable.merge([
         updateController,
         vpnController,
         accountController,
         ?localizationController,
+        ?profileController,
       ]),
       builder: (context, _) {
         return ListView(
@@ -45,6 +55,10 @@ class SettingsScreen extends StatelessWidget {
                   ?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 16),
+            if (profileController != null) ...[
+              _ProfilesCard(controller: profileController!),
+              const SizedBox(height: 16),
+            ],
             _UpdatesCard(controller: updateController),
             const SizedBox(height: 16),
             _VpnCard(controller: vpnController),
@@ -59,6 +73,108 @@ class SettingsScreen extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildKidsSettings(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+      children: [
+        Icon(
+          Icons.child_care_outlined,
+          size: 56,
+          color: theme.colorScheme.primary,
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'Детский режим',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Включён безопасный каталог: только детские рейтинги. '
+          'Настройки, VPN и обновления доступны в стандартном профиле.',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 20),
+        FilledButton.icon(
+          key: const ValueKey('kids-exit-button'),
+          onPressed: () => showExitKidsDialog(context, profileController!),
+          icon: const Icon(Icons.lock_open),
+          label: const Text('Выйти из детского режима'),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () => showSetPinDialog(context, profileController!),
+          icon: const Icon(Icons.password),
+          label: const Text('Изменить PIN'),
+        ),
+        const SizedBox(height: 24),
+        _AboutCard(version: updateController.service.currentVersion),
+      ],
+    );
+  }
+}
+
+class _ProfilesCard extends StatelessWidget {
+  const _ProfilesCard({required this.controller});
+
+  final ProfileController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return _SectionCard(
+      title: 'Профили и PIN',
+      icon: Icons.family_restroom_outlined,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            controller.pinConfigured
+                ? 'PIN задан — детский профиль закрыт от выхода без PIN, '
+                      'Vault доступен по PIN.'
+                : 'PIN не задан. Он нужен для детского профиля и Vault.',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: () => showSetPinDialog(context, controller),
+                icon: const Icon(Icons.password),
+                label: Text(
+                  controller.pinConfigured ? 'Изменить PIN' : 'Задать PIN',
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  if (!controller.pinConfigured) {
+                    final saved = await showSetPinDialog(context, controller);
+                    if (!saved) return;
+                  }
+                  final error = await controller.enterKids();
+                  if (error != null && context.mounted) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text(error)));
+                  }
+                },
+                icon: const Icon(Icons.child_care),
+                label: const Text('Детский профиль'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

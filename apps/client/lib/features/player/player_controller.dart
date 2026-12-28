@@ -1,0 +1,1598 @@
+﻿import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../../api/hub_models.dart';
+import '../../api/omni_hub_client.dart';
+import '../../data/library_repository.dart';
+import '../localization/localization_api.dart';
+import '../localization/localization_controller.dart';
+import '../localization/localization_models.dart';
+import 'playback_backend.dart';
+import 'subtitle_format.dart';
+import 'voice_track_resolver.dart';
+
+/// A unified playable stream (from Hub resolve, TorrServer or IPTV mirrors).
+class PlayableSource {
+  const PlayableSource({
+    required this.sourceId,
+    required this.providerName,
+    required this.sourceType,
+    required this.title,
+    required this.quality,
+    required this.playUrl,
+    this.sizeBytes = 0,
+    this.seeders,
+    this.voiceStudio,
+    this.hasRuSubs = false,
+    this.magnetUri,
+    this.healthScore = 0,
+  });
+
+  final String sourceId;
+  final String providerName;
+  final String sourceType;
+  final String title;
+  final String quality;
+  final String playUrl;
+  final int sizeBytes;
+  final int? seeders;
+  final String? voiceStudio;
+  final bool hasRuSubs;
+  final String? magnetUri;
+  final double healthScore;
+
+  bool get isTorrent => sourceType == 'torrent';
+
+  bool get hasRuVoice => voiceStudio != null && voiceStudio!.trim().isNotEmpty;
+
+  bool get isDirectHttp {
+    if (isTorrent) return false;
+    final lower = playUrl.trim().toLowerCase();
+    return lower.startsWith('http://') ||
+        lower.startsWith('https://') ||
+        lower.startsWith('udp://') ||
+        lower.startsWith('rtp://');
+  }
+
+  bool get canPlay =>
+      isTorrent ? (magnetUri?.trim().isNotEmpty ?? false) : isDirectHttp;
+
+  String get label {
+    final parts = <String>[
+      if (providerName.trim().isNotEmpty) providerName.trim(),
+      if (quality.trim().isNotEmpty) quality.trim(),
+      sourceType,
+    ];
+    return parts.isEmpty ? sourceId : parts.join(' • ');
+  }
+
+  factory PlayableSource.fromStreamOption(StreamOption option) {
+    return PlayableSource(
+      sourceId: option.sourceId,
+      providerName: option.providerName,
+      sourceType: option.sourceType,
+      title: option.title,
+      quality: option.quality,
+      playUrl: option.playUrl,
+      sizeBytes: option.sizeBytes,
+      seeders: option.seeders,
+      voiceStudio: option.voiceStudio,
+      hasRuSubs: option.hasRuSubs,
+      magnetUri: option.magnetUri,
+      healthScore: option.healthScore,
+    );
+  }
+}
+
+/// Everything needed to start a playback session.
+class PlaybackRequest {
+  const PlaybackRequest({
+    required this.card,
+    required this.sources,
+    this.initialIndex = 0,
+    this.season = 0,
+    this.episode = 0,
+    this.profileType = 'standard',
+    this.saveHistory = true,
+    this.autoLocalize = true,
+    this.localFilePath = '',
+  });
+
+  final MediaCard card;
+  final List<PlayableSource> sources;
+  final int initialIndex;
+  final int season;
+  final int episode;
+  final String profileType;
+  final bool saveHistory;
+  final bool autoLocalize;
+
+  /// When set, plays a downloaded local file instead of Hub streams.
+  final String localFilePath;
+
+  String get episodeKey =>
+      (season > 0 && episode > 0) ? 's${season}e$episode' : '';
+
+  PlaybackRequest copyWith({
+    MediaCard? card,
+    List<PlayableSource>? sources,
+    int? initialIndex,
+    int? season,
+    int? episode,
+    String? localFilePath,
+  }) {
+    return PlaybackRequest(
+      card: card ?? this.card,
+      sources: sources ?? this.sources,
+      initialIndex: initialIndex ?? this.initialIndex,
+      season: season ?? this.season,
+      episode: episode ?? this.episode,
+      profileType: profileType,
+      saveHistory: saveHistory,
+      autoLocalize: autoLocalize,
+      localFilePath: localFilePath ?? this.localFilePath,
+    );
+  }
+}
+
+enum LocalizationPhase { idle, running, ready, degraded, failed }
+
+/// Controller for a single playback session: source failover, queue, tracks,
+/// RU-localization subtitles/voice with ducking, progress persistence and
+/// smart features (auto-next, buffer HUD).
+class PlayerController extends ChangeNotifier {
+  PlayerController({
+    required this.api,
+    required this.localizationApi,
+    required this.hub,
+    this.library,
+    PlaybackBackendFactory? backendFactory,
+    PlaybackBackendFactory? voiceBackendFactory,
+    this.voiceResolver,
+    this.deviceClass,
+  }) : _backendFactory =
+           backendFactory ??
+           (() => throw StateError('Не задан движок воспроизведения')),
+       _voiceBackendFactory =
+           voiceBackendFactory ??
+           backendFactory ??
+           (() => throw StateError('Не задан голосовой движок'));
+
+  final OmniHubClient api;
+  final LocalizationApi localizationApi;
+  final LocalizationController hub;
+  final LibraryRepository? library;
+  final PlaybackBackendFactory _backendFactory;
+  final PlaybackBackendFactory _voiceBackendFactory;
+  final VoiceTrackResolver? voiceResolver;
+  final String? deviceClass;
+
+  PlaybackBackend? _primary;
+  PlaybackBackend? _voice;
+  VoiceTrackResolver? _ownedResolver;
+
+  PlaybackRequest? request;
+  MediaCard? get card => request?.card;
+  List<PlayableSource> get sources => request?.sources ?? const [];
+  bool get canAutoNext =>
+      request != null &&
+      request!.episode > 0 &&
+      const {
+        'series',
+        'dorama',
+        'anime',
+        'ai_series',
+      }.contains(request!.card.mediaType);
+
+  int activeIndex = 0;
+  PlayableSource? activeSource;
+  bool preparing = false;
+  String? fatalError;
+  String? notice;
+  bool opening = false;
+
+  Duration position = Duration.zero;
+  Duration duration = Duration.zero;
+  bool playing = false;
+  bool buffering = false;
+  bool completed = false;
+  double volume = 100;
+  double playbackRate = 1.0;
+  bool muted = false;
+  List<MediaTrackInfo> audioTracks = const [];
+  List<MediaTrackInfo> subtitleTracks = const [];
+  String selectedAudioTrackId = 'auto';
+  String selectedSubtitleTrackId = 'auto';
+
+  TorrentCacheStats? cacheStats;
+  String? activeTorrentHash;
+
+  // Skip markers (TheIntroDB via Hub + MKV chapters from the engine).
+  SkipMarkers markers = const SkipMarkers();
+  SkipMarkers _providerMarkers = const SkipMarkers();
+  List<PlaybackChapter> _backendChapters = const [];
+
+  // Smart features.
+  int autoNextCountdown = -1;
+  Timer? _autoNextTimer;
+  bool _autoNextPrompted = false;
+  bool _switchingEpisode = false;
+
+  // RU localization.
+  LocalizationPhase localizationPhase = LocalizationPhase.idle;
+  LocalizationMode localizationMode = LocalizationMode.off;
+  int localizationProgress = 0;
+  String localizationStage = '';
+  String localizationMessage = '';
+  String? localizationError;
+  bool ruSubtitleAttached = false;
+  bool ruVoiceAttached = false;
+  bool ruSubtitleWanted = false;
+  static const double duckFactor = 0.35;
+
+  String? _ruSubtitleData;
+  String _ruSubtitleTitle = 'Русские (перевод)';
+
+  // Internal state.
+  int _locGeneration = 0;
+  int _sourceSeq = 0;
+  int _openGeneration = 0;
+  final Set<int> _attemptedSources = {};
+  bool _failoverInProgress = false;
+  String _lastBackendError = '';
+  String _lastVoiceError = '';
+  Timer? _progressTimer;
+  DateTime _lastProgressSave = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastVoiceSync = DateTime.fromMillisecondsSinceEpoch(0);
+  String _savedAudioPreference = '';
+  String _savedSubtitlePreference = '';
+  String _preferAudioLanguage = '';
+  String _preferAudioTitle = '';
+  bool _audioPreferenceApplied = false;
+  String? _pendingSubtitleSelect;
+  bool _disposed = false;
+
+  // ---------------------------------------------------------------- lifecycle
+
+  PlaybackBackend _ensurePrimary() {
+    if (_primary != null) return _primary!;
+    final backend = _backendFactory();
+    _primary = backend;
+    backend.addListener(_onPrimaryChanged);
+    return backend;
+  }
+
+  PlaybackBackend _ensureVoice() {
+    if (_voice != null) return _voice!;
+    final backend = _voiceBackendFactory();
+    _voice = backend;
+    backend.addListener(_onVoiceChanged);
+    return backend;
+  }
+
+  VoiceTrackResolver _ensureResolver() {
+    final injected = voiceResolver;
+    if (injected != null) return injected;
+    return _ownedResolver ??= createDefaultVoiceTrackResolver(
+      client: api.client,
+    );
+  }
+
+  /// Currently active video surface (view layer wraps it in AspectRatio etc.).
+  PlaybackBackend? get backend => _primary;
+
+  Future<void> open(PlaybackRequest next) async {
+    final gen = ++_openGeneration;
+    await _stopVoice();
+    _autoNextTimer?.cancel();
+    _autoNextTimer = null;
+    _autoNextPrompted = false;
+    autoNextCountdown = -1;
+    _locGeneration++;
+    await _saveProgress(force: true);
+    request = next;
+    activeIndex = next.initialIndex.clamp(
+      0,
+      next.sources.isEmpty ? 0 : next.sources.length - 1,
+    );
+    activeSource = null;
+    preparing = true;
+    opening = true;
+    fatalError = null;
+    notice = null;
+    position = Duration.zero;
+    duration = Duration.zero;
+    playing = false;
+    buffering = false;
+    completed = false;
+    audioTracks = const [];
+    subtitleTracks = const [];
+    selectedAudioTrackId = 'auto';
+    selectedSubtitleTrackId = 'auto';
+    cacheStats = null;
+    activeTorrentHash = null;
+    markers = const SkipMarkers();
+    _providerMarkers = const SkipMarkers();
+    _backendChapters = const [];
+    _attemptedSources.clear();
+    _failoverInProgress = false;
+    _lastBackendError = '';
+    _lastVoiceError = '';
+    _ruSubtitleData = null;
+    _ruSubtitleTitle = 'Русские (перевод)';
+    ruSubtitleAttached = false;
+    ruVoiceAttached = false;
+    ruSubtitleWanted = false;
+    localizationPhase = LocalizationPhase.idle;
+    localizationProgress = 0;
+    localizationStage = '';
+    localizationMessage = '';
+    localizationError = null;
+    localizationMode = LocalizationMode.off;
+    _audioPreferenceApplied = false;
+    _pendingSubtitleSelect = null;
+    _savedAudioPreference = '';
+    _savedSubtitlePreference = '';
+    _preferAudioLanguage = '';
+    _preferAudioTitle = '';
+    notifyListeners();
+
+    // Load persisted progress and user preferences.
+    var startPosition = Duration.zero;
+    if (next.saveHistory && library != null) {
+      try {
+        final saved = await library!.getProgress(
+          next.profileType,
+          next.card.id,
+          episodeKey: next.episodeKey,
+        );
+        if (gen != _openGeneration) return;
+        if (saved != null) {
+          if (saved.positionMs > 5000 &&
+              (saved.durationMs <= 0 ||
+                  saved.positionMs < saved.durationMs * 0.95)) {
+            startPosition = Duration(milliseconds: saved.positionMs);
+          }
+          _savedAudioPreference = saved.audioTrack;
+          _savedSubtitlePreference = saved.subtitleTrack;
+        }
+        final savedVolume = await library!.getSetting(
+          next.profileType,
+          'player',
+          'volume',
+        );
+        if (gen != _openGeneration) return;
+        final parsedVolume = double.tryParse(savedVolume ?? '');
+        if (parsedVolume != null && parsedVolume >= 0 && parsedVolume <= 100) {
+          volume = parsedVolume;
+        }
+        _preferAudioLanguage =
+            await library!.getSetting(
+              next.profileType,
+              'player',
+              'audio_language',
+            ) ??
+            '';
+        _preferAudioTitle =
+            await library!.getSetting(
+              next.profileType,
+              'player',
+              'audio_title',
+            ) ??
+            '';
+        final savedRate = await library!.getSetting(
+          next.profileType,
+          'player',
+          'rate',
+        );
+        final parsedRate = double.tryParse(savedRate ?? '');
+        if (parsedRate != null && parsedRate >= 0.25 && parsedRate <= 2) {
+          playbackRate = parsedRate;
+        }
+      } catch (_) {
+        // Local DB errors must not block playback.
+      }
+    }
+    if (gen != _openGeneration) return;
+
+    if (next.localFilePath.trim().isNotEmpty) {
+      await _startLocalFile(gen, next.localFilePath, startPosition);
+    } else if (next.sources.isEmpty) {
+      preparing = false;
+      opening = false;
+      fatalError = 'Для этого тайтла не найдено ни одного источника';
+      notifyListeners();
+    } else {
+      await _startSource(activeIndex, startPosition: startPosition);
+    }
+    if (gen != _openGeneration) return;
+    opening = false;
+    preparing = false;
+    notifyListeners();
+  }
+
+  Future<void> _startLocalFile(
+    int gen,
+    String path,
+    Duration startPosition,
+  ) async {
+    final backend = _ensurePrimary();
+    try {
+      await backend.open(
+        path,
+        startPosition: startPosition,
+        title: request?.card.title,
+      );
+      if (gen != _openGeneration) return;
+      await backend.setVolume(_effectivePrimaryVolume());
+      await backend.setRate(playbackRate);
+      _startProgressTimer();
+      notifyListeners();
+    } catch (e) {
+      if (gen != _openGeneration) return;
+      fatalError = 'Не удалось открыть скачанный файл: $e';
+    }
+  }
+
+  Future<void> _startSource(int index, {Duration? startPosition}) async {
+    final req = request;
+    if (req == null) return;
+    if (index < 0 || index >= req.sources.length) {
+      preparing = false;
+      fatalError = 'Источник недоступен';
+      notifyListeners();
+      return;
+    }
+    final gen = _openGeneration;
+    final seq = ++_sourceSeq;
+    activeIndex = index;
+    activeSource = req.sources[index];
+    preparing = true;
+    fatalError = null;
+    _lastBackendError = '';
+    notifyListeners();
+
+    final source = activeSource!;
+    if (!source.canPlay) {
+      await _failSource(
+        index,
+        source.isTorrent
+            ? 'в источнике нет magnet-ссылки'
+            : 'источник не вернул воспроизводимый URL',
+      );
+      return;
+    }
+
+    String url;
+    String? torrentHash;
+    TorrentCacheStats? stats;
+    final headers = <String, String>{};
+    if (source.isTorrent) {
+      if (!hub.settings.hasConnection) {
+        await _failSource(index, 'Hub не настроен');
+        return;
+      }
+      try {
+        final result = await api.torrentStream(
+          hub.settings,
+          magnetUri: source.magnetUri!.trim(),
+          deviceClass: deviceClass ?? defaultDeviceClass(),
+        );
+        if (seq != _sourceSeq || gen != _openGeneration) return;
+        url = result.streamUrl;
+        torrentHash = result.hash;
+        stats = result.cacheStats;
+      } on HubApiException catch (e) {
+        if (seq != _sourceSeq || gen != _openGeneration) return;
+        await _failSource(index, e.message);
+        return;
+      } catch (e) {
+        if (seq != _sourceSeq || gen != _openGeneration) return;
+        await _failSource(index, 'TorrServer недоступен: $e');
+        return;
+      }
+    } else {
+      url = source.playUrl;
+      if (url.startsWith('http://') || url.startsWith('https://')) {
+        headers['User-Agent'] = 'OmniCinema';
+      }
+    }
+    if (url.trim().isEmpty) {
+      await _failSource(index, 'пустой URL потока');
+      return;
+    }
+    if (seq != _sourceSeq || gen != _openGeneration) return;
+
+    cacheStats = stats;
+    activeTorrentHash = torrentHash;
+    final backend = _ensurePrimary();
+    try {
+      await backend.open(
+        url,
+        startPosition: startPosition,
+        headers: headers.isEmpty ? null : headers,
+        title: req.card.title,
+      );
+    } catch (e) {
+      if (seq != _sourceSeq || gen != _openGeneration) return;
+      await _failSource(index, 'плеер не смог открыть поток: $e');
+      return;
+    }
+    if (seq != _sourceSeq || gen != _openGeneration) return;
+    preparing = false;
+    try {
+      await backend.setVolume(_effectivePrimaryVolume());
+      await backend.setRate(playbackRate);
+    } catch (_) {}
+    // Re-attach RU subtitles after (re)open — MediaKitBackend clears external
+    // tracks on open.
+    if (ruSubtitleAttached && _ruSubtitleData != null) {
+      try {
+        await backend.loadSubtitleData(
+          _ruSubtitleData!,
+          id: 'ru-localization',
+          title: _ruSubtitleTitle,
+          language: 'ru',
+          select: true,
+        );
+      } catch (_) {}
+    } else if (_pendingSubtitleSelect != null) {
+      try {
+        await backend.selectSubtitleTrack(_pendingSubtitleSelect!);
+      } catch (_) {}
+    }
+    _syncVoicePlayback();
+    _startProgressTimer();
+    if (req.saveHistory) {
+      unawaited(_loadSkipMarkers(gen));
+    }
+    notifyListeners();
+
+    if (req.autoLocalize &&
+        req.saveHistory &&
+        req.card.id.isNotEmpty &&
+        hub.settings.hasConnection &&
+        hub.settings.mode != LocalizationMode.off &&
+        !source.hasRuSubs &&
+        !source.hasRuVoice) {
+      unawaited(startLocalization(auto: true));
+    }
+  }
+
+  Future<void> _failSource(int index, String reason) async {
+    if (_disposed) return;
+    if (_failoverInProgress) return;
+    _failoverInProgress = true;
+    _attemptedSources.add(index);
+    final req = request;
+    if (req != null) {
+      for (var i = 1; i <= req.sources.length; i++) {
+        final candidate = (index + i) % req.sources.length;
+        if (_attemptedSources.contains(candidate)) continue;
+        if (!req.sources[candidate].canPlay) {
+          _attemptedSources.add(candidate);
+          continue;
+        }
+        final currentPosition = position;
+        notice =
+            'Источник «${req.sources[index].providerName}» недоступен ($reason). '
+            'Переключаюсь на «${req.sources[candidate].providerName}».';
+        _failoverInProgress = false;
+        notifyListeners();
+        await _startSource(candidate, startPosition: currentPosition);
+        return;
+      }
+    }
+    _failoverInProgress = false;
+    preparing = false;
+    playing = false;
+    buffering = false;
+    final detail = reason.trim();
+    fatalError =
+        'Не удалось воспроизвести ни один источник'
+        '${detail.isEmpty ? '' : ': $detail'}. '
+        'Позиция сохранена — попробуйте другой источник или повторите позже.';
+    await _saveProgress(force: true);
+    notifyListeners();
+  }
+
+  Future<void> retry() async {
+    final req = request;
+    if (req == null) return;
+    _attemptedSources.clear();
+    fatalError = null;
+    notice = null;
+    if (req.localFilePath.trim().isNotEmpty) {
+      preparing = true;
+      notifyListeners();
+      await _startLocalFile(_openGeneration, req.localFilePath, position);
+      preparing = false;
+      notifyListeners();
+      return;
+    }
+    await _startSource(activeIndex, startPosition: position);
+  }
+
+  /// Switches to another stream/mirror keeping the current playback position.
+  Future<void> switchSource(int index) async {
+    final req = request;
+    if (req == null || index < 0 || index >= req.sources.length) return;
+    if (index == activeIndex && fatalError == null) return;
+    final currentPosition = position;
+    _attemptedSources.clear();
+    fatalError = null;
+    notice = null;
+    await _saveProgress(force: true);
+    await _startSource(index, startPosition: currentPosition);
+  }
+
+  // --------------------------------------------------------------- primary events
+
+  void _onPrimaryChanged() {
+    if (_disposed) return;
+    final backend = _primary;
+    if (backend == null) return;
+    final snap = backend.snapshot;
+    position = snap.position;
+    duration = snap.duration;
+    playing = snap.playing;
+    buffering = snap.buffering;
+    completed = snap.completed;
+    audioTracks = snap.audioTracks;
+    subtitleTracks = snap.subtitleTracks;
+    selectedAudioTrackId = snap.audioTrackId;
+    selectedSubtitleTrackId = snap.subtitleTrackId;
+    if (_chaptersChanged(snap.chapters)) {
+      _backendChapters = snap.chapters;
+      _rebuildMarkers();
+    }
+
+    if (snap.error.isNotEmpty && snap.error != _lastBackendError) {
+      _lastBackendError = snap.error;
+      if (!preparing) {
+        unawaited(_failSource(activeIndex, snap.error));
+      }
+    }
+    _maybeApplyPendingAudio();
+    _syncVoicePlayback();
+    _syncVoicePosition();
+    _maybeStartAutoNext();
+    notifyListeners();
+  }
+
+  void _onVoiceChanged() {
+    if (_disposed) return;
+    final voice = _voice;
+    if (voice == null) return;
+    final snap = voice.snapshot;
+    if (snap.error.isNotEmpty && snap.error != _lastVoiceError) {
+      _lastVoiceError = snap.error;
+      ruVoiceAttached = false;
+      localizationMessage = 'Голосовая дорожка остановлена: ${snap.error}';
+      notifyListeners();
+    }
+  }
+
+  void _maybeApplyPendingAudio() {
+    if (_audioPreferenceApplied) return;
+    if (audioTracks.isEmpty) return;
+    MediaTrackInfo? match;
+    // 1) Exact saved track id from local history.
+    if (_savedAudioPreference.isNotEmpty) {
+      for (final track in audioTracks) {
+        if (track.id == _savedAudioPreference) {
+          match = track;
+          break;
+        }
+      }
+    }
+    // 2) Same language/title chosen in a previous episode/session.
+    if (match == null &&
+        (_preferAudioLanguage.isNotEmpty || _preferAudioTitle.isNotEmpty)) {
+      for (final track in audioTracks) {
+        final langOk =
+            _preferAudioLanguage.isEmpty ||
+            track.language.toLowerCase() == _preferAudioLanguage.toLowerCase();
+        final titleOk =
+            _preferAudioTitle.isEmpty || track.title == _preferAudioTitle;
+        if (langOk && titleOk) {
+          match = track;
+          break;
+        }
+      }
+    }
+    _audioPreferenceApplied = true;
+    if (match != null && match.id != selectedAudioTrackId) {
+      _primary?.selectAudioTrack(match.id);
+    }
+  }
+
+  // --------------------------------------------------------------- controls
+
+  Future<void> play() async {
+    final backend = _primary;
+    if (backend == null) return;
+    if (completed) {
+      await seek(Duration.zero);
+    }
+    await backend.play();
+    _syncVoicePlayback();
+  }
+
+  Future<void> pause() async {
+    await _primary?.pause();
+    await _voice?.pause();
+    await _saveProgress(force: true);
+  }
+
+  Future<void> togglePlay() async {
+    if (playing) {
+      await pause();
+    } else {
+      await play();
+    }
+  }
+
+  Future<void> seek(Duration target) async {
+    final backend = _primary;
+    if (backend == null) return;
+    var value = target;
+    if (value < Duration.zero) value = Duration.zero;
+    if (duration > Duration.zero && value > duration) value = duration;
+    position = value;
+    completed = false;
+    await backend.seek(value);
+    if (ruVoiceAttached && _voice != null) {
+      try {
+        await _voice!.seek(value);
+      } catch (_) {}
+    }
+    _lastVoiceSync = DateTime.now();
+    notifyListeners();
+  }
+
+  Future<void> seekBy(Duration delta) => seek(position + delta);
+
+  Future<void> setVolume(double value) async {
+    volume = value.clamp(0, 100);
+    if (volume > 0) muted = false;
+    await _applyVolumes();
+    notifyListeners();
+  }
+
+  Future<void> toggleMute() async {
+    muted = !muted;
+    await _applyVolumes();
+    notifyListeners();
+  }
+
+  double _effectivePrimaryVolume() {
+    final base = muted ? 0.0 : volume;
+    return base * (ruVoiceAttached ? duckFactor : 1.0);
+  }
+
+  double _effectiveVoiceVolume() => muted ? 0.0 : volume;
+
+  Future<void> _applyVolumes() async {
+    try {
+      await _primary?.setVolume(_effectivePrimaryVolume());
+    } catch (_) {}
+    if (_voice != null) {
+      try {
+        await _voice!.setVolume(_effectiveVoiceVolume());
+      } catch (_) {}
+    }
+  }
+
+  Future<void> setRate(double rate) async {
+    playbackRate = rate.clamp(0.25, 2.0);
+    try {
+      await _primary?.setRate(playbackRate);
+      await _voice?.setRate(playbackRate);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> selectAudioTrack(String id) async {
+    _savedAudioPreference = id;
+    MediaTrackInfo? info;
+    for (final track in audioTracks) {
+      if (track.id == id) {
+        info = track;
+        break;
+      }
+    }
+    if (info != null) {
+      _preferAudioLanguage = info.language;
+      _preferAudioTitle = info.title;
+    }
+    selectedAudioTrackId = id;
+    _audioPreferenceApplied = true;
+    notifyListeners();
+    try {
+      await _primary?.selectAudioTrack(id);
+      if (library != null && request != null) {
+        await library!.setSetting(
+          request!.profileType,
+          'player',
+          'audio_language',
+          _preferAudioLanguage,
+        );
+        await library!.setSetting(
+          request!.profileType,
+          'player',
+          'audio_title',
+          _preferAudioTitle,
+        );
+      }
+    } catch (e) {
+      notice = 'Не удалось переключить аудиодорожку: $e';
+      notifyListeners();
+    }
+    await _saveProgress(force: true);
+  }
+
+  Future<void> selectSubtitleTrack(String id) async {
+    selectedSubtitleTrackId = id;
+    _pendingSubtitleSelect = id == 'no' ? null : id;
+    _savedSubtitlePreference = id;
+    notifyListeners();
+    try {
+      if (id == 'ru-localization' && _ruSubtitleData != null) {
+        await _primary?.loadSubtitleData(
+          _ruSubtitleData!,
+          id: 'ru-localization',
+          title: _ruSubtitleTitle,
+          language: 'ru',
+          select: true,
+        );
+      } else {
+        await _primary?.selectSubtitleTrack(id);
+      }
+      if (id != 'ru-localization') {
+        ruSubtitleAttached = false;
+      }
+    } catch (e) {
+      notice = 'Не удалось переключить субтитры: $e';
+      notifyListeners();
+    }
+    await _saveProgress(force: true);
+  }
+
+  // --------------------------------------------------------------- voice sync
+
+  void _syncVoicePlayback() {
+    final voice = _voice;
+    final backend = _primary;
+    if (voice == null || backend == null || !ruVoiceAttached) return;
+    final snap = backend.snapshot;
+    if (snap.playing && !snap.buffering && !snap.completed) {
+      unawaited(voice.play().catchError((_) {}));
+    } else {
+      unawaited(voice.pause().catchError((_) {}));
+    }
+  }
+
+  void _syncVoicePosition() {
+    final voice = _voice;
+    final backend = _primary;
+    if (voice == null || backend == null || !ruVoiceAttached) return;
+    if (!playing || buffering) return;
+    final now = DateTime.now();
+    if (now.difference(_lastVoiceSync) < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    final voicePos = voice.snapshot.position;
+    final drift = (voicePos - position).abs();
+    if (drift > const Duration(milliseconds: 700)) {
+      _lastVoiceSync = now;
+      unawaited(voice.seek(position).catchError((_) {}));
+    }
+  }
+
+  void _startProgressTimer() {
+    _progressTimer?.cancel();
+    _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(_saveProgress());
+    });
+  }
+
+  Future<void> _saveProgress({bool force = false}) async {
+    final req = request;
+    final lib = library;
+    if (req == null || lib == null || !req.saveHistory) return;
+    if (!force &&
+        DateTime.now().difference(_lastProgressSave) <
+            const Duration(seconds: 3)) {
+      return;
+    }
+    _lastProgressSave = DateTime.now();
+    try {
+      await lib.saveProgress(
+        profileType: req.profileType,
+        mediaId: req.card.id,
+        title: req.card.title,
+        mediaType: req.card.mediaType,
+        posterUrl: req.card.posterUrl,
+        category: req.card.category,
+        imdbId: req.card.imdbId,
+        episodeKey: req.episodeKey,
+        sourceId: activeSource?.sourceId ?? '',
+        audioTrack: _savedAudioPreference,
+        subtitleTrack: _savedSubtitlePreference,
+        positionMs: position.inMilliseconds,
+        durationMs: duration.inMilliseconds,
+      );
+      if (force) {
+        await lib.setSetting(
+          req.profileType,
+          'player',
+          'volume',
+          '${volume.round()}',
+        );
+        await lib.setSetting(
+          req.profileType,
+          'player',
+          'rate',
+          playbackRate.toStringAsFixed(2),
+        );
+      }
+    } catch (_) {
+      // Never crash playback because of local persistence issues.
+    }
+  }
+
+  // --------------------------------------------------------------- RU localization
+
+  Future<void> startLocalization({
+    LocalizationMode? mode,
+    bool auto = false,
+  }) async {
+    final req = request;
+    if (req == null) return;
+    final chosen = mode ?? hub.settings.mode;
+    if (chosen == LocalizationMode.off) {
+      localizationPhase = LocalizationPhase.idle;
+      localizationMode = LocalizationMode.off;
+      localizationMessage = 'RU-локализация выключена в настройках';
+      localizationError = null;
+      notifyListeners();
+      return;
+    }
+    final gen = ++_locGeneration;
+    localizationMode = chosen;
+    localizationPhase = LocalizationPhase.running;
+    localizationProgress = 0;
+    localizationStage = 'Подготовка';
+    localizationMessage = '';
+    localizationError = null;
+    notifyListeners();
+
+    if (!hub.settings.hasConnection) {
+      _setLocalizationFailure('Hub не настроен — RU-локализация недоступна');
+      return;
+    }
+    final settings = hub.settings;
+    final card = req.card;
+    final season = req.season > 0 ? req.season : 0;
+    final episode = req.episode > 0 ? req.episode : 0;
+
+    // 1) Cached artifacts from a previous job.
+    final cacheKey = LibraryRepository.localizationKey(
+      imdbId: card.localizationImdbId,
+      title: card.title,
+      mode: chosen.apiValue,
+      voice: settings.voice,
+      speed: settings.speed,
+      season: season,
+      episode: episode,
+    );
+    if (library != null) {
+      try {
+        final cached = await library!.getLocalizationCache(cacheKey);
+        if (gen != _locGeneration) return;
+        if (cached != null &&
+            (cached.subtitleUrl.isNotEmpty || cached.audioUrl.isNotEmpty)) {
+          localizationStage = 'Загрузка из кэша';
+          notifyListeners();
+          final ok = await _attachLocalizationArtifacts(
+            gen: gen,
+            mode: chosen,
+            subtitleUrl: cached.subtitleUrl,
+            audioUrl: cached.audioUrl,
+            degraded: cached.degraded,
+            degradedReason: cached.degradedReason,
+          );
+          if (gen != _locGeneration) return;
+          if (ok) {
+            await library!.touchLocalizationCache(cacheKey);
+            if (gen != _locGeneration) return;
+            _finishLocalizationAttach(
+              mode: chosen,
+              degraded: cached.degraded,
+              degradedReason: cached.degradedReason,
+            );
+            return;
+          }
+        }
+      } catch (_) {
+        // Cache read failure -> fresh job.
+      }
+    }
+    if (gen != _locGeneration) return;
+
+    // 2) Capability check.
+    LocalizationInfo? info = hub.info;
+    if (info == null) {
+      try {
+        info = await localizationApi.fetchInfo(settings);
+      } catch (_) {
+        info = null;
+      }
+      if (gen != _locGeneration) return;
+    }
+    if (info != null && !info.enabled) {
+      _setLocalizationFailure('RU-локализация отключена на Hub');
+      return;
+    }
+
+    // 3) Create job (Hub searches subtitles itself by IMDb/title).
+    localizationStage = 'Поиск субтитров';
+    notifyListeners();
+    LocalizationJob job;
+    try {
+      job = await localizationApi.createJob(
+        settings,
+        LocalizationJobRequest(
+          imdbId: card.localizationImdbId,
+          title: card.title,
+          year: card.year > 0 ? card.year : null,
+          season: season > 0 ? season : null,
+          episode: episode > 0 ? episode : null,
+          targetLanguage: info?.targetLanguage ?? 'ru',
+          mode: chosen,
+          voice: settings.voice,
+          speed: settings.speed,
+        ),
+      );
+    } on LocalizationApiException catch (e) {
+      _setLocalizationFailure(e.message);
+      return;
+    } catch (e) {
+      _setLocalizationFailure('Не удалось запустить RU-локализацию: $e');
+      return;
+    }
+    if (gen != _locGeneration) return;
+
+    // 4) Poll until finished.
+    final startedAt = DateTime.now();
+    var pollErrors = 0;
+    while (true) {
+      if (gen != _locGeneration) return;
+      localizationProgress = job.progress.clamp(0, 100);
+      localizationStage = job.stage.isNotEmpty ? job.stage : 'Обработка';
+      notifyListeners();
+      if (job.isFinished) break;
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      if (gen != _locGeneration) return;
+      if (DateTime.now().difference(startedAt) > const Duration(minutes: 15)) {
+        _setLocalizationFailure(
+          'Локализация выполняется слишком долго — попробуйте позже',
+        );
+        return;
+      }
+      try {
+        job = await localizationApi.getJob(settings, job.id);
+        pollErrors = 0;
+      } catch (_) {
+        pollErrors++;
+        if (pollErrors >= 20) {
+          _setLocalizationFailure('Потеряна связь с Hub при ожидании задания');
+          return;
+        }
+      }
+    }
+    if (gen != _locGeneration) return;
+    if (job.isError) {
+      _setLocalizationFailure(
+        job.error.isNotEmpty ? job.error : 'Не удалось выполнить локализацию',
+      );
+      return;
+    }
+    final result = job.result;
+    if (result == null) {
+      _setLocalizationFailure('Hub не вернул результат локализации');
+      return;
+    }
+    localizationStage = 'Подключение дорожек';
+    notifyListeners();
+    final ok = await _attachLocalizationArtifacts(
+      gen: gen,
+      mode: chosen,
+      subtitleUrl: result.hasSubtitle ? result.subtitleUrl : '',
+      audioUrl: result.hasAudio ? result.audioUrl : '',
+      degraded: result.degraded,
+      degradedReason: result.degradedReason,
+    );
+    if (gen != _locGeneration) return;
+    if (!ok) {
+      final details = [
+        if (result.degradedReason.isNotEmpty) result.degradedReason,
+        ?localizationError,
+      ].join('; ');
+      _setLocalizationFailure(
+        details.isEmpty ? 'Не удалось подключить субтитры/озвучку' : details,
+      );
+      return;
+    }
+    if (library != null && (result.hasSubtitle || result.hasAudio)) {
+      try {
+        await library!.saveLocalizationCache(
+          cacheKey: cacheKey,
+          imdbId: card.localizationImdbId,
+          title: card.title,
+          mode: chosen.apiValue,
+          voice: settings.voice,
+          speed: settings.speed,
+          subtitleUrl: result.subtitleUrl,
+          audioUrl: result.audioUrl,
+          degraded: result.degraded,
+          degradedReason: result.degradedReason,
+        );
+      } catch (_) {}
+    }
+    if (gen != _locGeneration) return;
+    _finishLocalizationAttach(
+      mode: chosen,
+      degraded: result.degraded,
+      degradedReason: result.degradedReason,
+    );
+  }
+
+  /// Downloads/attaches artifacts. Returns false when nothing usable attached.
+  Future<bool> _attachLocalizationArtifacts({
+    required int gen,
+    required LocalizationMode mode,
+    required String subtitleUrl,
+    required String audioUrl,
+    required bool degraded,
+    required String degradedReason,
+  }) async {
+    final wantSubtitles =
+        mode == LocalizationMode.subtitles || mode == LocalizationMode.both;
+    final wantVoice =
+        mode == LocalizationMode.voice || mode == LocalizationMode.both;
+    var subtitleOk = mode == LocalizationMode.voice;
+    var voiceOk = !wantVoice;
+    final failures = <String>[];
+
+    if (wantSubtitles) {
+      if (subtitleUrl.trim().isEmpty) {
+        failures.add('субтитры не найдены');
+      } else {
+        try {
+          final raw = await localizationApi.fetchArtifactText(
+            hub.settings,
+            subtitleUrl,
+            maxBytes: 4 * 1024 * 1024,
+          );
+          if (gen != _locGeneration) return false;
+          final vtt = ensureWebVtt(raw);
+          _ruSubtitleData = vtt;
+          _ruSubtitleTitle = degraded
+              ? 'Субтитры (оригинал)'
+              : 'Русские (перевод)';
+          ruSubtitleWanted = true;
+          await _primary?.loadSubtitleData(
+            vtt,
+            id: 'ru-localization',
+            title: _ruSubtitleTitle,
+            language: 'ru',
+            select: true,
+          );
+          ruSubtitleAttached = true;
+          _savedSubtitlePreference = 'ru-localization';
+          _pendingSubtitleSelect = 'ru-localization';
+          selectedSubtitleTrackId = 'ru-localization';
+          subtitleOk = true;
+        } on LocalizationApiException catch (e) {
+          failures.add('субтитры: ${e.message}');
+          ruSubtitleAttached = false;
+        } catch (e) {
+          failures.add('субтитры: $e');
+          ruSubtitleAttached = false;
+        }
+      }
+    }
+    if (gen != _locGeneration) return false;
+
+    if (wantVoice) {
+      if (audioUrl.trim().isEmpty) {
+        failures.add('голосовая дорожка не сгенерирована');
+      } else {
+        try {
+          final resolved = await _ensureResolver().resolve(
+            hub.settings,
+            audioUrl,
+          );
+          if (gen != _locGeneration) return false;
+          final voice = _ensureVoice();
+          _lastVoiceError = '';
+          await voice.open(
+            resolved.url,
+            headers: resolved.headers,
+            title: 'RU озвучка',
+          );
+          if (gen != _locGeneration) return false;
+          ruVoiceAttached = true;
+          await voice.setVolume(_effectiveVoiceVolume());
+          await voice.setRate(playbackRate);
+          await _primary?.setVolume(_effectivePrimaryVolume());
+          _syncVoicePlayback();
+          voiceOk = true;
+        } catch (e) {
+          failures.add('озвучка: $e');
+          ruVoiceAttached = false;
+        }
+      }
+    }
+    if (gen != _locGeneration) return false;
+
+    if (failures.isNotEmpty) {
+      localizationError = failures.join('; ');
+    }
+    if (!subtitleOk && !voiceOk) return false;
+    // Mode "both": subtitles attached but voice failed -> degraded.
+    if (mode == LocalizationMode.both && subtitleOk && !voiceOk) {
+      localizationMessage =
+          'Озвучка недоступна${failures.isEmpty ? '' : ' (${failures.join('; ')})'} — показаны субтитры';
+      localizationError = null;
+      await _saveProgress(force: true);
+      notifyListeners();
+      return true;
+    }
+    if (mode == LocalizationMode.voice && !voiceOk) return false;
+    if (mode == LocalizationMode.subtitles && !subtitleOk) return false;
+    if (degraded && degradedReason.isNotEmpty) {
+      localizationMessage = degradedReason;
+    }
+    await _saveProgress(force: true);
+    notifyListeners();
+    return true;
+  }
+
+  void _finishLocalizationAttach({
+    required LocalizationMode mode,
+    required bool degraded,
+    required String degradedReason,
+  }) {
+    final voiceFailedInBoth = mode == LocalizationMode.both && !ruVoiceAttached;
+    if (voiceFailedInBoth || (degraded && mode != LocalizationMode.voice)) {
+      localizationPhase = LocalizationPhase.degraded;
+      localizationProgress = 100;
+      localizationStage = 'Готово с ограничениями';
+      if (localizationMessage.isEmpty &&
+          ruSubtitleAttached &&
+          !ruVoiceAttached) {
+        localizationMessage = 'Озвучка недоступна — показаны субтитры';
+      }
+      if (localizationMessage.isEmpty && degradedReason.isNotEmpty) {
+        localizationMessage = degradedReason;
+      }
+    } else {
+      localizationPhase = LocalizationPhase.ready;
+      localizationProgress = 100;
+      localizationStage = 'Готово';
+      if (localizationMessage.isEmpty) {
+        localizationMessage = switch (mode) {
+          LocalizationMode.subtitles =>
+            ruSubtitleAttached ? 'Русские субтитры подключены' : '',
+          LocalizationMode.voice =>
+            ruVoiceAttached ? 'Русская озвучка подключена' : '',
+          LocalizationMode.both =>
+            'Подключены субтитры и озвучка (оригинал приглушён)',
+          LocalizationMode.off => '',
+        };
+      }
+    }
+    localizationError = null;
+    notifyListeners();
+  }
+
+  void _setLocalizationFailure(String message) {
+    localizationPhase = LocalizationPhase.failed;
+    localizationProgress = 0;
+    localizationStage = 'Ошибка';
+    localizationError = message;
+    localizationMessage = message;
+    notifyListeners();
+  }
+
+  void cancelLocalization() {
+    _locGeneration++;
+    if (localizationPhase == LocalizationPhase.running) {
+      localizationPhase = LocalizationPhase.idle;
+      localizationStage = 'Отменено';
+      localizationProgress = 0;
+      notifyListeners();
+    }
+  }
+
+  /// Turns off the synthetic voice-over and restores the original audio level.
+  Future<void> disableVoiceOver() async {
+    await _stopVoice();
+    await _primary?.setVolume(_effectivePrimaryVolume());
+    notifyListeners();
+  }
+
+  Future<void> _stopVoice() async {
+    ruVoiceAttached = false;
+    final voice = _voice;
+    if (voice != null) {
+      try {
+        await voice.pause();
+      } catch (_) {}
+    }
+    try {
+      await _primary?.setVolume(_effectivePrimaryVolume());
+    } catch (_) {}
+  }
+
+  // --------------------------------------------------------------- skip markers
+
+  Future<void> _loadSkipMarkers(int gen) async {
+    final req = request;
+    if (req == null || !hub.settings.hasConnection) return;
+    final card = req.card;
+    final imdb = card.localizationImdbId;
+    final tmdb = card.tmdbId ?? 0;
+    if (imdb.isEmpty && tmdb <= 0) return;
+    try {
+      final result = await api.introMarkers(
+        hub.settings,
+        imdbId: imdb,
+        tmdbId: tmdb,
+        season: req.season,
+        episode: req.episode,
+      );
+      if (gen != _openGeneration || _disposed) return;
+      _providerMarkers = result;
+      _rebuildMarkers();
+      notifyListeners();
+    } catch (_) {
+      // Marker provider is optional; playback continues without skip buttons.
+    }
+  }
+
+  static final RegExp _introChapterPattern = RegExp(
+    r'intro|opening|opening credits|заставк|опенинг',
+    caseSensitive: false,
+  );
+  static final RegExp _creditsChapterPattern = RegExp(
+    r'credits|outro|ending|титр|концовк|финальн',
+    caseSensitive: false,
+  );
+
+  bool _chaptersChanged(List<PlaybackChapter> next) {
+    if (next.length != _backendChapters.length) return true;
+    for (var i = 0; i < next.length; i++) {
+      if (next[i].start != _backendChapters[i].start ||
+          next[i].title != _backendChapters[i].title) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _rebuildMarkers() {
+    final intro = List<SkipSegment>.from(_providerMarkers.intro);
+    final credits = List<SkipSegment>.from(_providerMarkers.credits);
+    if (intro.isEmpty && _backendChapters.isNotEmpty) {
+      for (var i = 0; i < _backendChapters.length; i++) {
+        final chapter = _backendChapters[i];
+        if (!_introChapterPattern.hasMatch(chapter.title)) continue;
+        final nextStart = i + 1 < _backendChapters.length
+            ? _backendChapters[i + 1].start
+            : chapter.start + const Duration(seconds: 90);
+        final end = nextStart > chapter.start
+            ? nextStart
+            : chapter.start + const Duration(seconds: 90);
+        intro.add(SkipSegment(start: chapter.start, end: end));
+        break;
+      }
+    }
+    if (credits.isEmpty && _backendChapters.isNotEmpty) {
+      for (var i = _backendChapters.length - 1; i >= 0; i--) {
+        final chapter = _backendChapters[i];
+        if (!_creditsChapterPattern.hasMatch(chapter.title)) continue;
+        credits.add(SkipSegment(start: chapter.start));
+        break;
+      }
+    }
+    markers = SkipMarkers(
+      type: _providerMarkers.type,
+      intro: intro,
+      credits: credits,
+    );
+  }
+
+  SkipSegment? get activeIntro {
+    for (final segment in markers.intro) {
+      if (segment.contains(position)) return segment;
+    }
+    return null;
+  }
+
+  SkipSegment? get activeCredits {
+    for (final segment in markers.credits) {
+      if (segment.contains(position)) return segment;
+    }
+    return null;
+  }
+
+  Future<void> skipIntro() async {
+    final segment = activeIntro;
+    if (segment == null) return;
+    final target = segment.end ?? position + const Duration(seconds: 60);
+    await seek(target);
+  }
+
+  Future<void> skipCredits() async {
+    if (activeCredits == null) return;
+    if (canAutoNext) {
+      await playNextEpisode();
+      return;
+    }
+    final end = duration > Duration.zero ? duration : position;
+    await seek(end);
+  }
+
+  // --------------------------------------------------------------- auto-next
+
+  void _maybeStartAutoNext() {
+    if (!canAutoNext || _autoNextPrompted || _switchingEpisode) return;
+    if (duration <= const Duration(seconds: 30)) return;
+    final remaining = duration - position;
+    if (remaining > const Duration(seconds: 15)) return;
+    if (remaining.isNegative) return;
+    _autoNextPrompted = true;
+    autoNextCountdown = remaining.inSeconds.clamp(0, 15);
+    _autoNextTimer?.cancel();
+    _autoNextTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
+      if (autoNextCountdown <= 0) {
+        timer.cancel();
+        unawaited(playNextEpisode());
+        return;
+      }
+      autoNextCountdown--;
+      if (autoNextCountdown <= 0) {
+        timer.cancel();
+        autoNextCountdown = 0;
+        notifyListeners();
+        unawaited(playNextEpisode());
+        return;
+      }
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void cancelAutoNext() {
+    _autoNextTimer?.cancel();
+    _autoNextTimer = null;
+    _autoNextPrompted = true;
+    autoNextCountdown = -1;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> playNextEpisode() async {
+    final req = request;
+    if (req == null || _switchingEpisode) return;
+    cancelAutoNext();
+    if (!hub.settings.hasConnection) {
+      notice = 'Hub не настроен — следующая серия недоступна';
+      notifyListeners();
+      return;
+    }
+    _switchingEpisode = true;
+    notice = 'Загрузка следующей серии…';
+    notifyListeners();
+    try {
+      final nextSeason = req.season > 0 ? req.season : 1;
+      final nextEpisode = (req.episode > 0 ? req.episode : 0) + 1;
+      final options = await api.resolveStreams(
+        hub.settings,
+        ResolveRequest(
+          mediaId: req.card.id,
+          title: req.card.title,
+          originalTitle: req.card.originalTitle,
+          imdbId: req.card.imdbId,
+          category: req.card.category,
+          profileType: req.profileType,
+          year: req.card.year,
+          season: nextSeason,
+          episode: nextEpisode,
+          sourceUrl: req.card.sourceUrl,
+        ),
+      );
+      if (options.isEmpty) {
+        notice =
+            'Серия S${nextSeason.toString().padLeft(2, '0')}E${nextEpisode.toString().padLeft(2, '0')} не найдена в источниках';
+        _switchingEpisode = false;
+        notifyListeners();
+        return;
+      }
+      final savedVolume = volume;
+      final savedRate = playbackRate;
+      final nextRequest = req.copyWith(
+        sources: options.map(PlayableSource.fromStreamOption).toList(),
+        initialIndex: 0,
+        season: nextSeason,
+        episode: nextEpisode,
+      );
+      _switchingEpisode = false;
+      await open(nextRequest);
+      // Preserve user volume/rate across episodes.
+      volume = savedVolume;
+      playbackRate = savedRate;
+      await _applyVolumes();
+      await _primary?.setRate(playbackRate);
+      notifyListeners();
+    } on HubApiException catch (e) {
+      notice = 'Не удалось загрузить следующую серию: ${e.message}';
+      notifyListeners();
+    } catch (e) {
+      notice = 'Не удалось загрузить следующую серию: $e';
+      notifyListeners();
+    } finally {
+      _switchingEpisode = false;
+    }
+  }
+
+  // --------------------------------------------------------------- dispose
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _locGeneration++;
+    _sourceSeq++;
+    _autoNextTimer?.cancel();
+    _progressTimer?.cancel();
+    unawaited(_saveProgress(force: true));
+    final primary = _primary;
+    if (primary != null) {
+      primary.removeListener(_onPrimaryChanged);
+      unawaited(primary.close());
+    }
+    final voice = _voice;
+    if (voice != null) {
+      voice.removeListener(_onVoiceChanged);
+      unawaited(voice.close());
+    }
+    final resolver = _ownedResolver;
+    if (resolver != null) {
+      unawaited(resolver.dispose());
+    }
+    super.dispose();
+  }
+
+  static String defaultDeviceClass() {
+    if (kIsWeb) return 'desktop';
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        return 'mobile';
+      case TargetPlatform.windows:
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+        return 'desktop';
+      default:
+        return 'desktop';
+    }
+  }
+}

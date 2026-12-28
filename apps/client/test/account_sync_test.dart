@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:omnicinema/data/app_database_opener.dart';
+import 'package:omnicinema/data/library_repository.dart';
 import 'package:omnicinema/features/account/account_controller.dart';
 import 'package:omnicinema/features/account/pocketbase_client.dart';
 import 'package:omnicinema/features/account/sync_models.dart';
@@ -197,5 +199,56 @@ void main() {
     await offline.logout();
     await offline.syncNow();
     expect(offline.message, contains('войдите'));
+  });
+
+  test('AccountController mirrors snapshot in Drift and applies remote progress to Drift history', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final db = openMemoryDatabase();
+    final repo = LibraryRepository(db);
+    const remoteState =
+        '{"progress":{"m9":{"position_ms":12345,"duration_ms":60000,"updated_at":9000000000000,"title":"Облачный фильм"}},"favorites":{},"watchlist":{},"settings":{},"setting_times":{}}';
+    final encodedState = jsonEncode(remoteState);
+    final mock = MockClient((request) async {
+      final path = request.url.path;
+      if (path.contains('auth-with-password')) {
+        return jsonResponse(
+          '{"token":"tok","record":{"id":"u1","email":"user@example.com"}}',
+        );
+      }
+      if (request.method == 'GET' && path.contains('omnicinema_sync/records')) {
+        return jsonResponse('{"items":[{"id":"s1","state":$encodedState}]}');
+      }
+      return jsonResponse('{"id":"s1"}');
+    });
+    final controller = AccountController(
+      client: PocketBaseClient(client: mock, baseUrl: 'http://pb.example'),
+      preferences: prefs,
+      library: repo,
+    );
+    await controller.init();
+    expect(await controller.login('user@example.com', 'secret123'), isTrue);
+    await controller.syncNow();
+    expect(controller.message, contains('Синхронизация завершена'));
+    final row = await repo.getProgress('standard', 'm9');
+    expect(row, isNotNull);
+    expect(row!.title, 'Облачный фильм');
+    expect(row.positionMs, 12345);
+    final mirror = await repo.getSetting('standard', 'sync', 'snapshot');
+    expect(mirror, contains('m9'));
+
+    // A fresh controller with empty preferences restores the snapshot from Drift.
+    final prefs2 = await SharedPreferences.getInstance();
+    await prefs2.clear();
+    final controller2 = AccountController(
+      client: PocketBaseClient(client: mock, baseUrl: 'http://pb.example'),
+      preferences: prefs2,
+      library: repo,
+    );
+    await controller2.init();
+    expect(controller2.snapshot.progress.containsKey('m9'), isTrue);
+    controller.dispose();
+    controller2.dispose();
+    await db.close();
   });
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../data/library_repository.dart';
 import 'pocketbase_client.dart';
 import 'sync_models.dart';
 
@@ -12,9 +13,17 @@ import 'sync_models.dart';
 /// immediately on the device; "Синхронизировать" pulls the remote state,
 /// merges it with LWW per item/setting, pushes the result back and stores it.
 class AccountController extends ChangeNotifier {
-  AccountController({required this.client, required this.preferences}) {
+  AccountController({
+    required this.client,
+    required this.preferences,
+    this.library,
+  }) {
     _loadLocal();
   }
+
+  /// Optional Drift library used to mirror the sync snapshot and apply remote
+  /// playback progress to local history (offline-first Drift ↔ PocketBase).
+  final LibraryRepository? library;
 
   static const String sessionKey = 'account.session';
   static const String baseUrlKey = 'account.pocketbase_url';
@@ -59,6 +68,37 @@ class AccountController extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    final lib = library;
+    if (lib != null) {
+      try {
+        final rawDrift = await lib.getSetting('standard', 'sync', 'snapshot');
+        if (rawDrift != null && rawDrift.trim().isNotEmpty) {
+          final decoded = _decode(rawDrift);
+          if (decoded is Map<String, dynamic>) {
+            snapshot = snapshot.merge(SyncSnapshot.fromJson(decoded));
+          }
+        }
+        final rows = await lib.recentProgress(
+          'standard',
+          limit: 500,
+          minPositionMs: 0,
+        );
+        for (final row in rows) {
+          final existing = snapshot.progress[row.mediaId];
+          final existingTs = (existing?['updated_at'] as num?)?.toInt() ?? 0;
+          if (row.updatedAt > existingTs) {
+            snapshot.progress[row.mediaId] = {
+              'position_ms': row.positionMs,
+              'duration_ms': row.durationMs,
+              'updated_at': row.updatedAt,
+              'title': row.title,
+            };
+          }
+        }
+      } catch (_) {
+        // Drift mirror is best-effort; prefs snapshot remains available.
+      }
+    }
     initialized = true;
     notifyListeners();
   }
@@ -146,6 +186,7 @@ class AccountController extends ChangeNotifier {
       await client.pushState(current, stamped);
       snapshot = stamped;
       await _persistLocal();
+      await _applyProgressToDrift(stamped);
       message =
           'Синхронизация завершена: избранное ${snapshot.favorites.length}, что посмотреть ${snapshot.watchlist.length}, прогресс ${snapshot.progress.length}.';
     } on SyncException catch (error) {
@@ -159,7 +200,46 @@ class AccountController extends ChangeNotifier {
   }
 
   Future<void> _persistLocal() async {
-    await preferences.setString(stateKey, jsonEncode(snapshot.toJson()));
+    final encoded = jsonEncode(snapshot.toJson());
+    await preferences.setString(stateKey, encoded);
+    final lib = library;
+    if (lib != null) {
+      try {
+        await lib.setSetting('standard', 'sync', 'snapshot', encoded);
+      } catch (_) {
+        // Drift mirror is best-effort; prefs already persisted.
+      }
+    }
+  }
+
+  /// Materializes merged cloud progress into Drift local history so
+  /// "Продолжить просмотр" picks up titles watched on other devices.
+  Future<void> _applyProgressToDrift(SyncSnapshot merged) async {
+    final lib = library;
+    if (lib == null) return;
+    for (final entry in merged.progress.entries) {
+      final item = entry.value;
+      final ts = (item['updated_at'] as num?)?.toInt() ?? 0;
+      final position = (item['position_ms'] as num?)?.toInt() ?? 0;
+      final duration = (item['duration_ms'] as num?)?.toInt() ?? 0;
+      if (ts <= 0 || position <= 0) continue;
+      try {
+        final existing = await lib.getProgress('standard', entry.key);
+        if (existing != null && existing.updatedAt > ts) continue;
+        await lib.saveProgress(
+          profileType: 'standard',
+          mediaId: entry.key,
+          title: (item['title']?.toString().isNotEmpty ?? false)
+              ? item['title'].toString()
+              : (existing?.title ?? entry.key),
+          positionMs: position,
+          durationMs: duration,
+          updatedAt: DateTime.fromMillisecondsSinceEpoch(ts),
+        );
+      } catch (_) {
+        // Skip unparsable/foreign progress keys.
+      }
+    }
   }
 
   /// Saves playback progress for a media item (device-local until sync).

@@ -1,0 +1,197 @@
+import 'package:flutter/widgets.dart';
+
+/// A selectable audio or subtitle track exposed by a playback backend.
+class MediaTrackInfo {
+  const MediaTrackInfo({
+    required this.id,
+    required this.kind,
+    this.title = '',
+    this.language = '',
+    this.isExternal = false,
+    this.isDefault = false,
+  });
+
+  final String id;
+
+  /// `audio` or `subtitle`.
+  final String kind;
+  final String title;
+  final String language;
+  final bool isExternal;
+  final bool isDefault;
+
+  String get displayTitle {
+    final label = title.trim().isNotEmpty ? title.trim() : id;
+    if (language.trim().isEmpty) return label;
+    final lang = languageLabel(language);
+    if (label.toLowerCase().contains(lang.toLowerCase())) return label;
+    return '$label ($lang)';
+  }
+
+  static String languageLabel(String code) {
+    switch (code.trim().toLowerCase()) {
+      case 'rus':
+      case 'ru':
+        return 'русский';
+      case 'eng':
+      case 'en':
+        return 'английский';
+      case 'ukr':
+      case 'uk':
+        return 'украинский';
+      case 'jpn':
+      case 'ja':
+        return 'японский';
+      case 'kor':
+      case 'ko':
+        return 'корейский';
+      case 'chi':
+      case 'zho':
+      case 'zh':
+        return 'китайский';
+      case 'spa':
+      case 'es':
+        return 'испанский';
+      case 'fre':
+      case 'fra':
+      case 'fr':
+        return 'французский';
+      case 'ger':
+      case 'deu':
+      case 'de':
+        return 'немецкий';
+      default:
+        return code.trim();
+    }
+  }
+}
+
+/// A chapter marker from the media container (MKV chapters).
+class PlaybackChapter {
+  const PlaybackChapter({required this.start, this.title = ''});
+
+  final Duration start;
+  final String title;
+}
+
+/// Immutable snapshot of a playback engine state.
+class PlaybackSnapshot {
+  const PlaybackSnapshot({
+    this.playing = false,
+    this.buffering = false,
+    this.completed = false,
+    this.position = Duration.zero,
+    this.duration = Duration.zero,
+    this.volume = 100,
+    this.rate = 1,
+    this.audioTracks = const [],
+    this.subtitleTracks = const [],
+    this.audioTrackId = 'auto',
+    this.subtitleTrackId = 'auto',
+    this.chapters = const [],
+    this.error = '',
+    this.ready = false,
+  });
+
+  final bool playing;
+  final bool buffering;
+  final bool completed;
+  final Duration position;
+  final Duration duration;
+
+  /// Volume 0..100.
+  final double volume;
+  final double rate;
+  final List<MediaTrackInfo> audioTracks;
+  final List<MediaTrackInfo> subtitleTracks;
+  final String audioTrackId;
+  final String subtitleTrackId;
+  final List<PlaybackChapter> chapters;
+  final String error;
+  final bool ready;
+
+  PlaybackSnapshot copyWith({
+    bool? playing,
+    bool? buffering,
+    bool? completed,
+    Duration? position,
+    Duration? duration,
+    double? volume,
+    double? rate,
+    List<MediaTrackInfo>? audioTracks,
+    List<MediaTrackInfo>? subtitleTracks,
+    String? audioTrackId,
+    String? subtitleTrackId,
+    List<PlaybackChapter>? chapters,
+    String? error,
+    bool? ready,
+  }) {
+    return PlaybackSnapshot(
+      playing: playing ?? this.playing,
+      buffering: buffering ?? this.buffering,
+      completed: completed ?? this.completed,
+      position: position ?? this.position,
+      duration: duration ?? this.duration,
+      volume: volume ?? this.volume,
+      rate: rate ?? this.rate,
+      audioTracks: audioTracks ?? this.audioTracks,
+      subtitleTracks: subtitleTracks ?? this.subtitleTracks,
+      audioTrackId: audioTrackId ?? this.audioTrackId,
+      subtitleTrackId: subtitleTrackId ?? this.subtitleTrackId,
+      chapters: chapters ?? this.chapters,
+      error: error ?? this.error,
+      ready: ready ?? this.ready,
+    );
+  }
+}
+
+/// Platform-independent playback engine contract.
+///
+/// The app uses `MediaKitBackend` (libmpv/HTML video); tests inject a fake
+/// implementation so controller logic (failover, RU tracks, ducking, progress)
+/// is verified without native libraries.
+abstract class PlaybackBackend extends ChangeNotifier {
+  PlaybackSnapshot get snapshot;
+
+  /// Visual surface for video playback (audio-only backends return an empty box).
+  Widget buildVideoSurface(BuildContext context);
+
+  Future<void> open(
+    String url, {
+    Duration? startPosition,
+    Map<String, String>? headers,
+    String? title,
+  });
+
+  Future<void> play();
+  Future<void> pause();
+  Future<void> seek(Duration position);
+  Future<void> setVolume(double volume);
+  Future<void> setRate(double rate);
+  Future<void> selectAudioTrack(String id);
+  Future<void> selectSubtitleTrack(String id);
+
+  /// Registers an in-memory subtitle track and selects it when [select] is true.
+  Future<void> loadSubtitleData(
+    String data, {
+    required String id,
+    String title = '',
+    String language = '',
+    bool select = true,
+  });
+
+  Future<void> close();
+}
+
+typedef PlaybackBackendFactory = PlaybackBackend Function();
+
+/// Human-readable time `mm:ss` / `h:mm:ss` used by player controls.
+String formatPlaybackTime(Duration value) {
+  if (value.isNegative) value = Duration.zero;
+  final hours = value.inHours;
+  final minutes = value.inMinutes.remainder(60);
+  final seconds = value.inSeconds.remainder(60);
+  String two(int n) => n.toString().padLeft(2, '0');
+  if (hours > 0) return '$hours:${two(minutes)}:${two(seconds)}';
+  return '${two(minutes)}:${two(seconds)}';
+}

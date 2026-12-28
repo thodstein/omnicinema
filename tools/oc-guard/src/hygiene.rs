@@ -90,6 +90,9 @@ fn is_generated(rel: &str) -> bool {
         || name.ends_with(".gen.go")
         || rel.contains("/generated/")
         || rel.contains("/ephemeral/")
+        // Vendored Drift web worker (built from drift 2.36.0 release assets);
+        // it contains framework strings such as "UnimplementedError".
+        || rel == "apps/client/web/drift_worker.js"
 }
 
 pub fn run_stubs(root: &Path) -> i32 {

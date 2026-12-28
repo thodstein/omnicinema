@@ -571,6 +571,13 @@
       "job_ttl_hours": 24
     }
   },
+  "intro_markers": {
+    "enabled": true,
+    "provider": "theintrodb",
+    "base_url": "https://api.theintrodb.org/v2",
+    "timeout_ms": 4500,
+    "cache_ttl_minutes": 720
+  },
   "adult_vault_sources": {
     "isolated": true,
     "require_vault_token": true,

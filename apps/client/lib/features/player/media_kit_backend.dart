@@ -1,0 +1,317 @@
+﻿import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import 'mpv_chapters.dart';
+import 'mpv_chapters_observer.dart';
+import 'playback_backend.dart';
+
+/// Real playback engine backed by media_kit (libmpv on native, `<video>` on web).
+class MediaKitBackend extends PlaybackBackend {
+  MediaKitBackend({bool video = true})
+    : _videoEnabled = video,
+      _player = Player(
+        configuration: const PlayerConfiguration(title: 'OmniCinema'),
+      ) {
+    if (_videoEnabled) {
+      _videoController = VideoController(_player);
+    }
+    _bind();
+  }
+
+  final bool _videoEnabled;
+  final Player _player;
+  VideoController? _videoController;
+
+  PlaybackSnapshot _snapshot = const PlaybackSnapshot();
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+  final Map<String, _ExternalSubtitle> _externalSubtitles = {};
+  String? _selectedSubtitleId;
+  bool _closed = false;
+  bool _chaptersObserving = false;
+
+  @override
+  PlaybackSnapshot get snapshot => _snapshot;
+
+  void _bind() {
+    final stream = _player.stream;
+    _subscriptions.addAll([
+      stream.position.listen((value) => _update(position: value)),
+      stream.duration.listen((value) => _update(duration: value)),
+      stream.playing.listen((value) => _update(playing: value)),
+      stream.buffering.listen((value) => _update(buffering: value)),
+      stream.completed.listen((value) => _update(completed: value)),
+      stream.volume.listen((value) => _update(volume: value)),
+      stream.rate.listen((value) => _update(rate: value)),
+      stream.tracks.listen((_) => _emit()),
+      stream.track.listen((_) => _emit()),
+      stream.error.listen((message) {
+        if (_closed) return;
+        _snapshot = _snapshot.copyWith(error: message);
+        notifyListeners();
+      }),
+    ]);
+  }
+
+  void _update({
+    Duration? position,
+    Duration? duration,
+    bool? playing,
+    bool? buffering,
+    bool? completed,
+    double? volume,
+    double? rate,
+  }) {
+    if (_closed) return;
+    _snapshot = _snapshot.copyWith(
+      position: position,
+      duration: duration,
+      playing: playing,
+      buffering: buffering,
+      completed: completed,
+      volume: volume,
+      rate: rate,
+    );
+    notifyListeners();
+  }
+
+  void _emit() {
+    if (_closed) return;
+    final state = _player.state;
+    final audio = state.tracks.audio
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .map(
+          (t) => MediaTrackInfo(
+            id: t.id,
+            kind: 'audio',
+            title: t.title ?? '',
+            language: t.language ?? '',
+            isDefault: t.isDefault ?? false,
+          ),
+        )
+        .toList(growable: false);
+    final externalTitles = _externalSubtitles.values
+        .map((e) => e.title)
+        .where((t) => t.isNotEmpty)
+        .toSet();
+    final embeddedSubtitles = state.tracks.subtitle
+        .where(
+          (t) =>
+              t.id != 'auto' &&
+              t.id != 'no' &&
+              !(t.title != null && externalTitles.contains(t.title)),
+        )
+        .map(
+          (t) => MediaTrackInfo(
+            id: t.id,
+            kind: 'subtitle',
+            title: t.title ?? '',
+            language: t.language ?? '',
+            isDefault: t.isDefault ?? false,
+          ),
+        )
+        .toList();
+    final external = _externalSubtitles.entries
+        .map(
+          (e) => MediaTrackInfo(
+            id: e.key,
+            kind: 'subtitle',
+            title: e.value.title,
+            language: e.value.language,
+            isExternal: true,
+          ),
+        )
+        .toList(growable: false);
+    var subtitleTrackId = _selectedSubtitleId ?? state.track.subtitle.id;
+    if (subtitleTrackId == 'auto' && external.isNotEmpty) {
+      // keep auto until the user selects a track explicitly
+    }
+    final currentAudio = state.track.audio.id;
+    _snapshot = _snapshot.copyWith(
+      ready: true,
+      audioTracks: audio,
+      subtitleTracks: [...embeddedSubtitles, ...external],
+      audioTrackId: currentAudio,
+      subtitleTrackId: subtitleTrackId,
+      position: state.position,
+      duration: state.duration,
+      playing: state.playing,
+      buffering: state.buffering,
+      completed: state.completed,
+      volume: state.volume,
+      rate: state.rate,
+    );
+    notifyListeners();
+  }
+
+  @override
+  Widget buildVideoSurface(BuildContext context) {
+    final controller = _videoController;
+    if (controller == null) return const SizedBox.shrink();
+    return Video(
+      controller: controller,
+      controls: NoVideoControls,
+      fit: BoxFit.contain,
+      fill: Colors.black,
+      wakelock: true,
+      subtitleViewConfiguration: const SubtitleViewConfiguration(
+        style: TextStyle(
+          height: 1.35,
+          fontSize: 30,
+          color: Colors.white,
+          fontWeight: FontWeight.w600,
+          backgroundColor: Color(0x99000000),
+        ),
+        padding: EdgeInsets.fromLTRB(24, 0, 24, 36),
+      ),
+    );
+  }
+
+  @override
+  Future<void> open(
+    String url, {
+    Duration? startPosition,
+    Map<String, String>? headers,
+    String? title,
+  }) async {
+    _externalSubtitles.clear();
+    _selectedSubtitleId = null;
+    _snapshot = _snapshot.copyWith(
+      error: '',
+      completed: false,
+      ready: false,
+      audioTracks: const [],
+      subtitleTracks: const [],
+      audioTrackId: 'auto',
+      subtitleTrackId: 'auto',
+      chapters: const [],
+    );
+    notifyListeners();
+    final media = Media(
+      url,
+      httpHeaders: headers,
+      start: startPosition != null && startPosition > Duration.zero
+          ? startPosition
+          : null,
+    );
+    await _player.open(media, play: true);
+    _emit();
+    unawaited(_observeChapters());
+  }
+
+  Future<void> _observeChapters() async {
+    if (_chaptersObserving) return;
+    _chaptersObserving = await observeMpvChapters(_player, (raw) {
+      if (_closed) return;
+      _snapshot = _snapshot.copyWith(chapters: parseMpvChapters(raw));
+      notifyListeners();
+    });
+  }
+
+  @override
+  Future<void> play() => _player.play();
+
+  @override
+  Future<void> pause() => _player.pause();
+
+  @override
+  Future<void> seek(Duration position) => _player.seek(position);
+
+  @override
+  Future<void> setVolume(double volume) =>
+      _player.setVolume(volume.clamp(0, 100));
+
+  @override
+  Future<void> setRate(double rate) => _player.setRate(rate.clamp(0.25, 4));
+
+  @override
+  Future<void> selectAudioTrack(String id) async {
+    if (id == 'auto') {
+      await _player.setAudioTrack(AudioTrack.auto());
+    } else if (id == 'no') {
+      await _player.setAudioTrack(AudioTrack.no());
+    } else {
+      final tracks = _player.state.tracks.audio;
+      final track = tracks.firstWhere(
+        (t) => t.id == id,
+        orElse: () => AudioTrack(id, null, null),
+      );
+      await _player.setAudioTrack(track);
+    }
+  }
+
+  @override
+  Future<void> selectSubtitleTrack(String id) async {
+    _selectedSubtitleId = id;
+    if (id == 'no') {
+      await _player.setSubtitleTrack(SubtitleTrack.no());
+    } else if (id == 'auto') {
+      await _player.setSubtitleTrack(SubtitleTrack.auto());
+    } else {
+      final external = _externalSubtitles[id];
+      if (external != null) {
+        await _player.setSubtitleTrack(
+          SubtitleTrack.data(
+            external.data,
+            title: external.title,
+            language: external.language,
+          ),
+        );
+      } else {
+        final tracks = _player.state.tracks.subtitle;
+        final track = tracks.firstWhere(
+          (t) => t.id == id,
+          orElse: () => SubtitleTrack(id, null, null),
+        );
+        await _player.setSubtitleTrack(track);
+      }
+    }
+    _emit();
+  }
+
+  @override
+  Future<void> loadSubtitleData(
+    String data, {
+    required String id,
+    String title = '',
+    String language = '',
+    bool select = true,
+  }) async {
+    _externalSubtitles[id] = _ExternalSubtitle(
+      data: data,
+      title: title.isEmpty ? id : title,
+      language: language,
+    );
+    if (select) {
+      await selectSubtitleTrack(id);
+    } else {
+      _emit();
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    for (final sub in _subscriptions) {
+      await sub.cancel();
+    }
+    _subscriptions.clear();
+    await _player.dispose();
+    super.dispose();
+  }
+}
+
+class _ExternalSubtitle {
+  const _ExternalSubtitle({
+    required this.data,
+    required this.title,
+    required this.language,
+  });
+
+  final String data;
+  final String title;
+  final String language;
+}

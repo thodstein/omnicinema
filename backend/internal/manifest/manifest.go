@@ -261,6 +261,15 @@ type LocalizationConfig struct {
 	Limits                LocalizationLimits      `json:"limits"`
 }
 
+// IntroMarkersConfig declares the external skip-marker provider (TheIntroDB).
+type IntroMarkersConfig struct {
+	Enabled         bool   `json:"enabled"`
+	Provider        string `json:"provider,omitempty"`
+	BaseURL         string `json:"base_url,omitempty"`
+	TimeoutMS       int    `json:"timeout_ms,omitempty"`
+	CacheTTLMinutes int    `json:"cache_ttl_minutes,omitempty"`
+}
+
 // Manifest is the typed representation of sources.manifest.json.
 type Manifest struct {
 	ManifestVersion         string             `json:"manifest_version"`
@@ -275,6 +284,7 @@ type Manifest struct {
 	MediaFeeds              MediaFeeds         `json:"media_feeds,omitempty"`
 	SubtitleSources         []SubtitleSource   `json:"subtitle_sources,omitempty"`
 	Localization            LocalizationConfig `json:"localization"`
+	IntroMarkers            IntroMarkersConfig `json:"intro_markers,omitempty"`
 }
 
 // MediaFeeds groups declarative RSS/Atom/JSON feeds for non-AI content
@@ -741,6 +751,23 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		}
 		if loc.Limits.MaxCues < 0 || loc.Limits.MaxSubtitleBytes < 0 || loc.Limits.MaxJobs < 0 || loc.Limits.JobTTLHours < 0 {
 			addErr("localization.limits: отрицательные значения недопустимы")
+		}
+	}
+
+	// Intro/credits skip markers (TheIntroDB-compatible provider).
+	if im := m.IntroMarkers; im.Enabled {
+		provider := strings.ToLower(strings.TrimSpace(im.Provider))
+		if provider != "" && provider != "theintrodb" {
+			addErr("intro_markers.provider: поддерживается только theintrodb (получено %q)", im.Provider)
+		}
+		if !isHTTPURL(im.BaseURL) || IsPlaceholder(im.BaseURL) {
+			addErr("intro_markers.base_url должен быть абсолютным http(s) URL")
+		}
+		if im.TimeoutMS < 0 || im.TimeoutMS > 30000 {
+			addErr("intro_markers.timeout_ms должен быть в диапазоне 0..30000")
+		}
+		if im.CacheTTLMinutes < 0 {
+			addErr("intro_markers.cache_ttl_minutes не может быть отрицательным")
 		}
 	}
 

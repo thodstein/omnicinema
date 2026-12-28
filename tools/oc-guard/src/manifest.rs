@@ -676,6 +676,40 @@ pub fn run(root: &Path) -> i32 {
         }
     }
 
+    // --- intro_markers (skip intro/credits provider) ---
+    if let Some(intro) = root_obj.get("intro_markers").and_then(as_obj) {
+        if intro
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let provider = str_field(intro, "provider")
+                .unwrap_or("theintrodb")
+                .to_lowercase();
+            if !provider.is_empty() && provider != "theintrodb" {
+                report.err(format!(
+                    "intro_markers.provider: поддерживается только theintrodb (получено `{provider}`)"
+                ));
+            }
+            match str_field(intro, "base_url") {
+                Some(url)
+                    if (url.starts_with("http://") || url.starts_with("https://"))
+                        && !url.contains("REPLACE_WITH_") => {}
+                _ => report.err("intro_markers.base_url должен быть абсолютным http(s) URL"),
+            }
+            if let Some(timeout) = intro.get("timeout_ms").and_then(Value::as_i64) {
+                if !(0..=30000).contains(&timeout) {
+                    report.err("intro_markers.timeout_ms должен быть в диапазоне 0..30000");
+                }
+            }
+            if let Some(ttl) = intro.get("cache_ttl_minutes").and_then(Value::as_i64) {
+                if ttl < 0 {
+                    report.err("intro_markers.cache_ttl_minutes не может быть отрицательным");
+                }
+            }
+        }
+    }
+
     // --- adult_vault_sources ---
     let Some(vault) = root_obj.get("adult_vault_sources").and_then(as_obj) else {
         report.err("нет объекта `adult_vault_sources`");

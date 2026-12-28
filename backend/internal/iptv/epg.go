@@ -191,16 +191,28 @@ func (s *Service) fetchEPG(ctx context.Context, epgURLs []string, ttl time.Durat
 	return merged, nil
 }
 
-// applyEPG fills CurrentProgram/NextProgram for channels that match by tvg-id.
+// EPG grid window returned with each channel: a couple of hours of history for
+// catch-up and a forward schedule for the programme grid.
+const (
+	epgGridPast    = 2 * time.Hour
+	epgGridFuture  = 12 * time.Hour
+	maxEPGPrograms = 64
+)
+
+// applyEPG fills the schedule window plus CurrentProgram/NextProgram for
+// channels that match by tvg-id.
 func applyEPG(channels []Channel, epg map[string][]Program, now time.Time) {
 	if len(epg) == 0 {
 		return
 	}
+	windowStart := now.Add(-epgGridPast)
+	windowEnd := now.Add(epgGridFuture)
 	for i := range channels {
 		programs := epg[channels[i].EPGID]
 		if len(programs) == 0 {
 			continue
 		}
+		channels[i].Programs = nil
 		for j := range programs {
 			p := programs[j]
 			if !now.Before(p.Start) && now.Before(p.Stop) {
@@ -209,6 +221,9 @@ func applyEPG(channels []Channel, epg map[string][]Program, now time.Time) {
 			} else if p.Start.After(now) && channels[i].NextProgram == nil {
 				copyP := p
 				channels[i].NextProgram = &copyP
+			}
+			if p.Stop.After(windowStart) && p.Start.Before(windowEnd) && len(channels[i].Programs) < maxEPGPrograms {
+				channels[i].Programs = append(channels[i].Programs, p)
 			}
 		}
 	}

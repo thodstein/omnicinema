@@ -17,6 +17,7 @@ import (
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/health"
+	"github.com/thodstein/omnicinema/backend/internal/intro"
 	"github.com/thodstein/omnicinema/backend/internal/iptv"
 	"github.com/thodstein/omnicinema/backend/internal/localization"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
@@ -37,6 +38,7 @@ type Deps struct {
 	Vault           *vault.Service
 	VaultToken      string
 	Localization    *localization.Service
+	Intro           *intro.Service
 	Logger          *zap.Logger
 	HealthProviders []string
 }
@@ -74,12 +76,77 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.POST("/localization/jobs", h.createLocalizationJob)
 	v1.GET("/localization/jobs/:id", h.getLocalizationJob)
 	v1.GET("/localization/files/:id/:name", h.localizationFile)
+	v1.GET("/intro/markers", h.introMarkers)
 	vaultGroup := v1.Group("/vault", requireVaultToken(deps.VaultToken))
 	vaultGroup.GET("/adult/catalog", h.vaultCatalog)
 	return router
 }
 
 // requireVaultToken guards every /api/v1/vault/* route with X-Vault-Token.
+func (h *handlers) introMarkers(c *gin.Context) {
+	if h.deps.Intro == nil || !h.deps.Intro.Enabled() {
+		c.JSON(http.StatusOK, gin.H{
+			"enabled": false,
+			"type":    "movie",
+			"intro":   []intro.Segment{},
+			"credits": []intro.Segment{},
+		})
+		return
+	}
+	parsePositive := func(name string, max int) (int, bool) {
+		raw := strings.TrimSpace(c.Query(name))
+		if raw == "" {
+			return 0, true
+		}
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 || value > max {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "некорректный параметр " + name})
+			return 0, false
+		}
+		return value, true
+	}
+	tmdbID, ok := parsePositive("tmdb_id", 10_000_000)
+	if !ok {
+		return
+	}
+	season, ok := parsePositive("season", 1000)
+	if !ok {
+		return
+	}
+	episode, ok := parsePositive("episode", 10000)
+	if !ok {
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 5*time.Second)
+	defer cancel()
+	markers, err := h.deps.Intro.Markers(ctx, c.Query("imdb_id"), tmdbID, season, episode)
+	if err != nil {
+		if errors.Is(err, intro.ErrInvalidQuery) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, intro.ErrDisabled) {
+			c.JSON(http.StatusOK, gin.H{
+				"enabled": false,
+				"type":    "movie",
+				"intro":   []intro.Segment{},
+				"credits": []intro.Segment{},
+			})
+			return
+		}
+		h.deps.Logger.Warn("intro markers failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "не удалось получить маркеры интро и титров"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"enabled":  true,
+		"type":     markers.Type,
+		"provider": markers.Provider,
+		"intro":    markers.Intro,
+		"credits":  markers.Credits,
+	})
+}
+
 func requireVaultToken(token string) gin.HandlerFunc {
 	expected := strings.TrimSpace(token)
 	return func(c *gin.Context) {

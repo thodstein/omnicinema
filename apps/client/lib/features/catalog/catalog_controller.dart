@@ -7,8 +7,12 @@ import '../localization/localization_controller.dart';
 
 /// State controller for catalog browsing, search and stream resolution.
 class CatalogController extends ChangeNotifier {
-  CatalogController({required this.api, required LocalizationController hub})
-    : _hub = hub {
+  CatalogController({
+    required this.api,
+    required LocalizationController hub,
+    String initialProfileType = 'standard',
+  }) : _hub = hub,
+       profileType = initialProfileType == 'kids' ? 'kids' : 'standard' {
     _lastBase = hub.settings.baseUrl;
     _lastToken = hub.settings.token;
     _hub.addListener(_onHubChanged);
@@ -20,7 +24,7 @@ class CatalogController extends ChangeNotifier {
   String _lastBase = '';
   String _lastToken = '';
 
-  String profileType = 'standard';
+  String profileType;
   String category = '';
   List<CatalogShelf> shelves = const [];
   List<MediaCard> searchResults = const [];
@@ -31,6 +35,8 @@ class CatalogController extends ChangeNotifier {
   String? error;
 
   MediaCard? selectedCard;
+  int selectedSeason = 0;
+  int selectedEpisode = 0;
   List<StreamOption> streams = const [];
   bool resolving = false;
   String? streamError;
@@ -186,8 +192,14 @@ class CatalogController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> resolveCard(MediaCard card) async {
+  Future<void> resolveCard(
+    MediaCard card, {
+    int season = 0,
+    int episode = 0,
+  }) async {
     selectedCard = card;
+    selectedSeason = season;
+    selectedEpisode = episode;
     streams = const [];
     streamError = null;
     resolving = true;
@@ -211,6 +223,8 @@ class CatalogController extends ChangeNotifier {
       category: card.category,
       profileType: profileType,
       year: card.year,
+      season: season,
+      episode: episode,
       sourceUrl: card.sourceUrl,
     );
     try {
@@ -232,6 +246,8 @@ class CatalogController extends ChangeNotifier {
   void closeCard() {
     _resolveSeq++;
     selectedCard = null;
+    selectedSeason = 0;
+    selectedEpisode = 0;
     streams = const [];
     resolving = false;
     streamError = null;

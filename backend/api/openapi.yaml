@@ -305,7 +305,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Channel list with backup URLs, EPG entries and catch-up metadata (catchup.enabled/type/days/source/timeshift_hours).
+          description: Channel list with backup URLs, EPG entries (current_program, next_program and programs window for the EPG grid) and catch-up metadata (catchup.enabled/type/days/source/timeshift_hours).
 
   /subtitles/search:
     get:
@@ -472,6 +472,28 @@ paths:
               schema: { type: string, format: binary }
         "404":
           description: Artifact not found.
+
+  /intro/markers:
+    get:
+      summary: Intro and credits skip markers (TheIntroDB-compatible provider from manifest)
+      parameters:
+        - name: imdb_id
+          in: query
+          schema: { type: string }
+        - name: tmdb_id
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: season
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: episode
+          in: query
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Skip markers in milliseconds; enabled=false when the provider is disabled in the manifest.
+        "400":
+          description: Invalid query parameters.
 
   /vault/adult/catalog:
     get:
