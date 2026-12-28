@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'profile_controller.dart';
@@ -160,11 +162,42 @@ class _ExitKidsDialogState extends State<_ExitKidsDialog> {
   final _pinController = TextEditingController();
   String? _validationError;
   bool _busy = false;
+  bool _biometricAvailable = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(
+      widget.controller.isBiometricsAvailable().then((available) {
+        if (mounted && available) {
+          setState(() => _biometricAvailable = true);
+        }
+      }),
+    );
+  }
 
   @override
   void dispose() {
     _pinController.dispose();
     super.dispose();
+  }
+
+  Future<void> _submitBiometric() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _validationError = null;
+    });
+    final error = await widget.controller.exitKidsWithBiometric();
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        _busy = false;
+        _validationError = error;
+      });
+      return;
+    }
+    Navigator.of(context).pop(true);
   }
 
   Future<void> _submit() async {
@@ -208,6 +241,15 @@ class _ExitKidsDialogState extends State<_ExitKidsDialog> {
               border: OutlineInputBorder(),
             ),
           ),
+          if (_biometricAvailable) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const ValueKey('kids-exit-biometric-button'),
+              onPressed: _busy ? null : _submitBiometric,
+              icon: const Icon(Icons.fingerprint),
+              label: const Text('Выйти по биометрии'),
+            ),
+          ],
           if (_validationError != null) ...[
             const SizedBox(height: 8),
             Text(

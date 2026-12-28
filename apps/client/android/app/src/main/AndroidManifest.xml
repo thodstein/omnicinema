@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Biometric unlock for Kids exit and Vault (OS BiometricPrompt). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
 
     <!-- Android TV / Leanback: installable on TV boxes, D-Pad navigation. -->
     <uses-feature

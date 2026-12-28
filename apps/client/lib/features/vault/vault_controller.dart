@@ -69,11 +69,42 @@ class VaultController extends ChangeNotifier {
       return error;
     }
     pinVerified = true;
+    return _unlockWithStoredToken();
+  }
+
+  /// First step via OS biometrics (Android BiometricPrompt/Windows Hello).
+  /// PIN remains configured as the required fallback.
+  Future<String?> unlockWithBiometrics() async {
+    error = null;
+    if (!hub.settings.hasConnection) {
+      error = 'Сначала настройте подключение к Hub в стандартном профиле';
+      notifyListeners();
+      return error;
+    }
+    if (!profiles.pinConfigured) {
+      error = 'PIN не задан — задайте PIN в настройках стандартного профиля';
+      notifyListeners();
+      return error;
+    }
+    final ok = await profiles.authenticateWithBiometrics(
+      'Разблокировка Vault 18+',
+    );
+    if (!ok) {
+      error = 'Биометрическая аутентификация не пройдена';
+      pinVerified = false;
+      notifyListeners();
+      return error;
+    }
+    pinVerified = true;
+    return _unlockWithStoredToken();
+  }
+
+  Future<String?> _unlockWithStoredToken() async {
     final stored = (await secrets.read(tokenSecretKey))?.trim() ?? '';
     if (stored.isEmpty) {
       tokenRequired = true;
       error = null;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       return null;
     }
     final submitError = await _loadWithToken(stored, persistToken: false);

@@ -50,6 +50,7 @@ dependencies:
   path: 1.9.1
   file_selector: 1.1.0
   cryptography: 2.9.0
+  local_auth: 3.0.4
 
 dev_dependencies:
   flutter_test:

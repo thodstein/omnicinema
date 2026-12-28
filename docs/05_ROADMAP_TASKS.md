@@ -143,14 +143,14 @@
 
 **Цель:** профили и PIN, Vault с биометрией и RAM-only, CI/CD и артефакты, production Docker-образ Hub.
 
-| #    | Задача                                                                                                                                                                                    | Артефакты                                                  |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| M6.1 | Переключение профилей; Детский режим: white-list, упрощённый UI, выход только по PIN/биометрии                                                                                            | клиент + серверная проверка (`profile_type=kids`), тесты   |
-| M6.2 | Vault 18+: активация жестом, `local_auth` (биометрия/PIN), выдача/хранение `X-Vault-Token`, отдельная БД                                                                                  | клиент + Hub, тесты                                        |
-| M6.3 | RAM-only режим изображений Vault: запрет записи на диск, очистка при паузе/сворачивании, отсутствие следов в истории/поиске/синхронизации                                                 | клиент, тесты                                              |
-| M6.4 | CI/CD GitHub Actions: Android Mobile APK (`armeabi-v7a`, `arm64-v8a`, split), Android TV APK (Leanback compliant), Desktop Windows x64 (portable/installer), Web/PWA, Docker-образ Go Hub | `.github/workflows/*.yml`, `backend/Dockerfile`, `deploy/` |
-| M6.5 | Release-процесс: версия, changelog, теги, артефакты; проверка подписанных/воспроизводимых сборок                                                                                          | `docs/`, `.github/workflows`, skill `omnicinema-release`   |
-| M6.6 | Финальный аудит безопасности и качества (security-reviewer, verifier, guard `all`, отчёт по DoD)                                                                                          | отчёт в `PROGRESS.md`, `docs/AGENTS-MEMORY.md`             |
+| #    | Задача                                                                                                                                                                                                           | Артефакты                                                  |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| M6.1 | Переключение профилей; Детский режим: white-list, упрощённый UI, выход только по PIN/биометрии — **✅ сделано** (PIN-хеш в secure storage + `local_auth` биометрия с PIN-fallback, скрытый Vault/IPTV/RU в Kids) | клиент + серверная проверка (`profile_type=kids`), тесты   |
+| M6.2 | Vault 18+: активация жестом, `local_auth` (биометрия/PIN), выдача/хранение `X-Vault-Token`, отдельная БД — **✅ сделано** (5 нажатий, `local_auth` + PIN, RAM-only каталог/постеры)                              | клиент + Hub, тесты                                        |
+| M6.3 | RAM-only режим изображений Vault: запрет записи на диск, очистка при паузе/сворачивании, отсутствие следов в истории/поиске/синхронизации                                                                        | клиент, тесты                                              |
+| M6.4 | CI/CD GitHub Actions: Android Mobile APK (`armeabi-v7a`, `arm64-v8a`, split), Android TV APK (Leanback compliant), Desktop Windows x64 (portable/installer), Web/PWA, Docker-образ Go Hub                        | `.github/workflows/*.yml`, `backend/Dockerfile`, `deploy/` |
+| M6.5 | Release-процесс: версия, changelog, теги, артефакты; проверка подписанных/воспроизводимых сборок                                                                                                                 | `docs/`, `.github/workflows`, skill `omnicinema-release`   |
+| M6.6 | Финальный аудит безопасности и качества (security-reviewer, verifier, guard `all`, отчёт по DoD)                                                                                                                 | отчёт в `PROGRESS.md`, `docs/AGENTS-MEMORY.md`             |
 
 **Критерии готовности M6 (релиз):**
 

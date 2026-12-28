@@ -5,12 +5,17 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/biometric_verifier.dart';
 import '../../core/secret_store.dart';
 
 /// Profiles: standard (all content except Vault) and Kids (strict white-list,
 /// exit only by PIN). Vault is a hidden contour outside both profiles.
 class ProfileController extends ChangeNotifier {
-  ProfileController({required this.preferences, required this.secrets});
+  ProfileController({
+    required this.preferences,
+    required this.secrets,
+    this.biometrics,
+  });
 
   static const String activeKey = 'profile.active';
   static const String pinSecretKey = 'profile.pin_hash';
@@ -19,6 +24,9 @@ class ProfileController extends ChangeNotifier {
 
   final SharedPreferences preferences;
   final SecretStore secrets;
+
+  /// Optional OS biometric verifier (BiometricPrompt/Windows Hello/Face ID).
+  final BiometricVerifier? biometrics;
 
   String activeProfile = standardProfile;
   bool pinConfigured = false;
@@ -111,6 +119,43 @@ class ProfileController extends ChangeNotifier {
     if (!pinConfigured) return 'PIN не настроен';
     final ok = await verifyPin(pin);
     if (!ok) return 'Неверный PIN';
+    activeProfile = standardProfile;
+    await preferences.setString(activeKey, activeProfile);
+    error = null;
+    notifyListeners();
+    return null;
+  }
+
+  /// Whether OS biometric authentication is available on this device.
+  Future<bool> isBiometricsAvailable() async {
+    final verifier = biometrics;
+    if (verifier == null || !pinConfigured) return false;
+    try {
+      return await verifier.isAvailable();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Runs OS biometric verification. PIN always remains the fallback.
+  Future<bool> authenticateWithBiometrics(String reason) async {
+    final verifier = biometrics;
+    if (verifier == null || !pinConfigured) return false;
+    try {
+      return await verifier.authenticate(reason: reason);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Exits Kids via OS biometrics (or device credential) with PIN fallback.
+  Future<String?> exitKidsWithBiometric() async {
+    if (!isKids) return null;
+    if (!pinConfigured) return 'PIN не настроен';
+    final ok = await authenticateWithBiometrics(
+      'Подтвердите выход из детского профиля',
+    );
+    if (!ok) return 'Биометрическая аутентификация не пройдена';
     activeProfile = standardProfile;
     await preferences.setString(activeKey, activeProfile);
     error = null;

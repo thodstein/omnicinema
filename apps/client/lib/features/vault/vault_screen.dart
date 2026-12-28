@@ -31,6 +31,7 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
   final _searchController = TextEditingController();
   Timer? _searchDebounce;
   bool _submitting = false;
+  bool _biometricAvailable = false;
 
   VaultController get _c => widget.controller;
 
@@ -38,6 +39,13 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(
+      _c.profiles.isBiometricsAvailable().then((available) {
+        if (mounted && available) {
+          setState(() => _biometricAvailable = true);
+        }
+      }),
+    );
   }
 
   @override
@@ -83,6 +91,14 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
         // Token form is shown by the AnimatedBuilder.
       }
     }
+  }
+
+  Future<void> _submitBiometric() async {
+    if (_submitting) return;
+    setState(() => _submitting = true);
+    await _c.unlockWithBiometrics();
+    if (!mounted) return;
+    setState(() => _submitting = false);
   }
 
   Future<void> _submitToken() async {
@@ -250,6 +266,17 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
                           : () => unawaited(_submitPin()),
                       child: const Text('Продолжить'),
                     ),
+                    if (_biometricAvailable) ...[
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        key: const ValueKey('vault-biometric-button'),
+                        onPressed: _submitting
+                            ? null
+                            : () => unawaited(_submitBiometric()),
+                        icon: const Icon(Icons.fingerprint),
+                        label: const Text('Открыть по биометрии'),
+                      ),
+                    ],
                   ] else ...[
                     TextField(
                       key: const ValueKey('vault-token-field'),

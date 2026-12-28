@@ -10,12 +10,11 @@ import android.util.Rational
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import com.thodstein.omnicinema.vpn.VpnBridge
-import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val UPDATER_CHANNEL = "com.thodstein.omnicinema/updater"
     }

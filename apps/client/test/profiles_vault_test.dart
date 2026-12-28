@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:omnicinema/api/omni_hub_client.dart';
+import 'package:omnicinema/core/biometric_verifier.dart';
 import 'package:omnicinema/core/secret_store.dart';
 import 'package:omnicinema/data/app_database_opener.dart';
 import 'package:omnicinema/data/library_repository.dart';
@@ -16,6 +17,7 @@ import 'package:omnicinema/features/localization/localization_api.dart';
 import 'package:omnicinema/features/localization/localization_controller.dart';
 import 'package:omnicinema/features/localization/localization_models.dart';
 import 'package:omnicinema/features/player/player_controller.dart';
+import 'package:omnicinema/features/profiles/pin_dialogs.dart';
 import 'package:omnicinema/features/profiles/profile_controller.dart';
 import 'package:omnicinema/features/vault/vault_api.dart';
 import 'package:omnicinema/features/vault/vault_controller.dart';
@@ -161,10 +163,33 @@ class _VaultHubMock {
   });
 }
 
-Future<ProfileController> _makeProfiles(SecretStore secrets) async {
+class FakeBiometricVerifier implements BiometricVerifier {
+  FakeBiometricVerifier({this.available = true, this.succeed = true});
+
+  bool available;
+  bool succeed;
+  int calls = 0;
+  String? lastReason;
+
+  @override
+  Future<bool> isAvailable() async => available;
+
+  @override
+  Future<bool> authenticate({required String reason}) async {
+    calls++;
+    lastReason = reason;
+    return succeed;
+  }
+}
+
+Future<ProfileController> _makeProfiles(
+  SecretStore secrets, {
+  BiometricVerifier? biometrics,
+}) async {
   final profiles = ProfileController(
     preferences: await SharedPreferences.getInstance(),
     secrets: secrets,
+    biometrics: biometrics,
   );
   await profiles.init();
   return profiles;
@@ -292,6 +317,38 @@ void main() {
     final healed = await _makeProfiles(emptySecrets);
     expect(healed.isStandard, isTrue);
   });
+
+  test(
+    'biometric auth gates Kids exit and requires a configured PIN fallback',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final secrets = MemorySecretStore();
+      final bio = FakeBiometricVerifier();
+      final profiles = await _makeProfiles(secrets, biometrics: bio);
+      // No PIN yet -> biometrics are not offered.
+      expect(await profiles.isBiometricsAvailable(), isFalse);
+      expect(await profiles.authenticateWithBiometrics('x'), isFalse);
+      expect(bio.calls, 0);
+
+      expect(await profiles.setPin(pin: '1234', confirm: '1234'), isNull);
+      expect(await profiles.isBiometricsAvailable(), isTrue);
+      expect(await profiles.enterKids(), isNull);
+      bio.succeed = false;
+      expect(await profiles.exitKidsWithBiometric(), contains('не пройдена'));
+      expect(profiles.isKids, isTrue);
+      expect(bio.lastReason, contains('детского'));
+      bio.succeed = true;
+      expect(await profiles.exitKidsWithBiometric(), isNull);
+      expect(profiles.isStandard, isTrue);
+      // PIN remains a working fallback after biometric failure.
+      await profiles.enterKids();
+      expect(await profiles.exitKidsWithPin('1234'), isNull);
+      expect(profiles.isStandard, isTrue);
+      // Unavailable hardware hides biometrics even with PIN.
+      bio.available = false;
+      expect(await profiles.isBiometricsAvailable(), isFalse);
+    },
+  );
 
   test('VaultController requires PIN + token, keeps content/poster RAM-only and clears on lock/pause', () async {
     SharedPreferences.setMockInitialValues({});
@@ -467,6 +524,131 @@ void main() {
       hub.dispose();
     },
   );
+
+  test(
+    'VaultController unlocks with biometrics and keeps PIN/token fallback',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final secrets = MemorySecretStore();
+      final bio = FakeBiometricVerifier();
+      final profiles = await _makeProfiles(secrets, biometrics: bio);
+      expect(await profiles.setPin(pin: '1234', confirm: '1234'), isNull);
+      await secrets.write(VaultController.tokenSecretKey, 'vault-secret-token');
+      final mock = _VaultHubMock();
+      final hub = await _makeHub(mock.client);
+      final vault = VaultController(
+        api: VaultApi(client: mock.client),
+        hub: hub,
+        secrets: secrets,
+        profiles: profiles,
+      );
+      bio.succeed = false;
+      expect(await vault.unlockWithBiometrics(), contains('не пройдена'));
+      expect(vault.unlocked, isFalse);
+      bio.succeed = true;
+      expect(await vault.unlockWithBiometrics(), isNull);
+      expect(vault.unlocked, isTrue);
+      expect(vault.pinVerified, isTrue);
+      expect(vault.items, isNotEmpty);
+      expect(bio.lastReason, contains('Vault'));
+
+      vault.lock();
+      bio.succeed = false;
+      expect(await vault.unlockWithPin('1234'), isNull);
+      expect(vault.unlocked, isTrue);
+
+      // Without PIN fallback configured, biometrics are rejected.
+      final noPinProfiles = await _makeProfiles(
+        MemorySecretStore(),
+        biometrics: FakeBiometricVerifier(),
+      );
+      expect(await noPinProfiles.isBiometricsAvailable(), isFalse);
+      expect(await noPinProfiles.authenticateWithBiometrics('x'), isFalse);
+
+      vault.dispose();
+      hub.dispose();
+      profiles.dispose();
+      noPinProfiles.dispose();
+    },
+  );
+
+  testWidgets('VaultScreen offers biometric unlock when available', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final secrets = MemorySecretStore();
+    final bio = FakeBiometricVerifier();
+    final profiles = await _makeProfiles(secrets, biometrics: bio);
+    await profiles.setPin(pin: '4321', confirm: '4321');
+    await secrets.write(VaultController.tokenSecretKey, 'vault-secret-token');
+    final mock = _VaultHubMock();
+    final hub = await _makeHub(mock.client);
+    final vault = VaultController(
+      api: VaultApi(client: mock.client),
+      hub: hub,
+      secrets: secrets,
+      profiles: profiles,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: VaultScreen(controller: vault, onPlay: (_) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('vault-biometric-button')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('vault-biometric-button')));
+    await tester.pumpAndSettle();
+    expect(bio.calls, 1);
+    expect(vault.unlocked, isTrue);
+    expect(find.text('Скрытый фильм'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(vault.unlocked, isFalse);
+    vault.dispose();
+    hub.dispose();
+    profiles.dispose();
+  });
+
+  testWidgets('Kids exit dialog offers biometric exit with PIN fallback', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final secrets = MemorySecretStore();
+    final bio = FakeBiometricVerifier();
+    final profiles = await _makeProfiles(secrets, biometrics: bio);
+    await profiles.setPin(pin: '1234', confirm: '1234');
+    await profiles.enterKids();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () {
+                unawaited(showExitKidsDialog(context, profiles));
+              },
+              child: const Text('exit'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('exit'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('kids-exit-biometric-button')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('kids-exit-biometric-button')));
+    await tester.pumpAndSettle();
+    expect(bio.calls, 1);
+    expect(profiles.isStandard, isTrue);
+    profiles.dispose();
+  });
 
   testWidgets(
     'HomeScreen kids mode requires PIN to enter/exit, hides risky entries and vault gesture',

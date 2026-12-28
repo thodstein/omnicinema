@@ -727,6 +727,20 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
   сохраняются при переводе; пункт уточнён в `docs/10_BACKLOG.md`.
 - **Проверки:** см. финальный прогон (backend `go test ./...`, Flutter analyze/test, guard `all`, prettier, CI).
 
+### 2026-12-28 — Биометрия (финальный шаг по просьбе владельца): local_auth для Kids и Vault
+
+- **Зависимость:** `local_auth 3.0.4` (Android BiometricPrompt, Windows Hello, Darwin), `MainActivity` переведён
+  на `FlutterFragmentActivity`, добавлен `USE_BIOMETRIC` в манифест.
+- **Абстракция:** `core/biometric_verifier.dart` (`LocalAuthBiometricVerifier` / `UnsupportedBiometricVerifier`,
+  без хранения биометрии; при отсутствии плагина/железа честно `false`).
+- **ProfileController:** `isBiometricsAvailable()` (только при настроенном PIN), `authenticateWithBiometrics()`,
+  `exitKidsWithBiometric()`; PIN остаётся обязательным fallback. Диалог выхода из Kids показывает кнопку
+  «Выйти по биометрии» (`kids-exit-biometric-button`).
+- **VaultController/VaultScreen:** `unlockWithBiometrics()` — биометрия → `pinVerified` → сохранённый/новый
+  `X-Vault-Token`; кнопка «Открыть по биометрии» (`vault-biometric-button`) в экране блокировки.
+- **Тесты:** `profiles_vault_test.dart` расширены (биометрия Kids/Vault, отказ без PIN, PIN-fallback, виджет-тесты
+  кнопок) — 8 тестов в файле; полный прогон Flutter и CI — см. ниже.
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

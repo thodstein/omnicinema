@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api/omni_hub_client.dart';
 import 'app.dart';
 import 'core/app_version.dart';
+import 'core/biometric_verifier.dart';
 import 'core/secret_store.dart';
 import 'data/app_database_opener.dart';
 import 'data/library_repository.dart';
@@ -83,6 +84,7 @@ Future<void> main() async {
   final profileController = ProfileController(
     preferences: preferences,
     secrets: secretStore,
+    biometrics: LocalAuthBiometricVerifier(),
   );
   await profileController.init();
   final catalogController = CatalogController(
