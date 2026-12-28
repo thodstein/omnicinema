@@ -830,7 +830,12 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
   запуска горутины `executeJob`, которая мутирует тот же `*Job` под `s.jobsMu`. Исправлено: снимок
   `created := cloneJob(job)` формируется до `go func`. Повторный полный прогон — PASS по всем пакетам (бергамотный
   тест под race-detector идёт ~2,3 минуты, поэтому его контекстный дедлайн увеличен до 8 минут, а CI-прогон идёт с
-  `-timeout 15m`). CI-джоба Go Hub переведена на `go test -race -count=1 -timeout 15m ./...`.
+  `-timeout 15m`). CI-джоба Go Hub переведена на `go test -race -count=1 -timeout 15m ./...`. Первый CI-прогон
+  с race (`52397667670`, `fbbd416`) поймал тестовую гонку в `balancers.TestAllohaMovieAndSerial` (конкурентные
+  `/direct`-запросы errgroup писали в общий `directRequests`); исправлено мьютексом и снимком, превентивно
+  защищены `postedForm` в `kodik_test.go` и `placeholderRequested` в `ai/feeds_test.go` (`atomic.Bool`).
+  Усиленные прогоны `-race -count=10 ./internal/balancers/...` и `-race -count=3` по providers/ai/streams/
+  iptv/tts/catalog/localization — PASS.
 - **VPN end-to-end на эмуляторе (x86_64 QA-движок):** по скрипту `D:\NahemVPN\scripts\build-libbox.ps1` из
   `SagerNet/sing-box@v1.15.0-alpha.13` + патчей `hb5588973/sing-box-ext-build` (`amneziawg`, `masque-outbound`,
   `xhttp-client`) и `wireguard-go-awg` собран `gomobile bind -target=android/amd64` (теги

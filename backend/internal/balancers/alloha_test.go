@@ -8,13 +8,25 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 )
 
 func TestAllohaMovieAndSerial(t *testing.T) {
+	var directMu sync.Mutex
 	var directRequests []string
+	recordDirect := func(rawQuery string) {
+		directMu.Lock()
+		directRequests = append(directRequests, rawQuery)
+		directMu.Unlock()
+	}
+	snapshotDirect := func() []string {
+		directMu.Lock()
+		defer directMu.Unlock()
+		return append([]string(nil), directRequests...)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v2/movies/name/list":
@@ -54,7 +66,7 @@ func TestAllohaMovieAndSerial(t *testing.T) {
 				"translations": []map[string]any{{"id": 87, "name": "Профессиональный многоголосый", "quality": "BDRip"}},
 			}})
 		case r.URL.Path == "/direct":
-			directRequests = append(directRequests, r.URL.RawQuery)
+			recordDirect(r.URL.RawQuery)
 			if r.URL.Query().Get("secret_token") != "alloha-secret" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -99,10 +111,11 @@ func TestAllohaMovieAndSerial(t *testing.T) {
 	if !voices["Профессиональный многоголосый"] || !voices["Дубляж"] {
 		t.Fatalf("voices = %v", voices)
 	}
-	if len(directRequests) != 2 {
-		t.Fatalf("direct requests = %d: %v", len(directRequests), directRequests)
+	movieDirect := snapshotDirect()
+	if len(movieDirect) != 2 {
+		t.Fatalf("direct requests = %d: %v", len(movieDirect), movieDirect)
 	}
-	for _, raw := range directRequests {
+	for _, raw := range movieDirect {
 		if !strings.Contains(raw, "token_movie=tok-movie") || !strings.Contains(raw, "ip=203.0.113.5") {
 			t.Fatalf("direct query missing params: %s", raw)
 		}
@@ -114,8 +127,13 @@ func TestAllohaMovieAndSerial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("series SearchRequest: %v", err)
 	}
-	if len(series) == 0 || !strings.Contains(series[0].SourceID, ":s1:e2") || !strings.Contains(directRequests[len(directRequests)-1], "season=1") || !strings.Contains(directRequests[len(directRequests)-1], "episode=2") {
-		t.Fatalf("series options/query wrong: %+v / %v", series, directRequests)
+	seriesDirect := snapshotDirect()
+	lastDirect := ""
+	if len(seriesDirect) > 0 {
+		lastDirect = seriesDirect[len(seriesDirect)-1]
+	}
+	if len(series) == 0 || !strings.Contains(series[0].SourceID, ":s1:e2") || !strings.Contains(lastDirect, "season=1") || !strings.Contains(lastDirect, "episode=2") {
+		t.Fatalf("series options/query wrong: %+v / %v", series, seriesDirect)
 	}
 
 	// IMDB id search resolves directly through /movies/search.

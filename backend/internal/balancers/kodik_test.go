@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/thodstein/omnicinema/backend/internal/streams"
@@ -38,6 +39,7 @@ func inverseRot18(value string) string {
 }
 
 func TestKodikMovieAndSeriesSelection(t *testing.T) {
+	var postedMu sync.Mutex
 	var postedForm map[string]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -78,10 +80,13 @@ func TestKodikMovieAndSeriesSelection(t *testing.T) {
 				return
 			}
 			_ = r.ParseForm()
-			postedForm = map[string]string{}
+			form := map[string]string{}
 			for k := range r.Form {
-				postedForm[k] = r.Form.Get(k)
+				form[k] = r.Form.Get(k)
 			}
+			postedMu.Lock()
+			postedForm = form
+			postedMu.Unlock()
 			obfuscated := inverseRot18(base64.StdEncoding.EncodeToString([]byte("https://cdn.example/kodik/1080.m3u8")))
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"default": 720,
@@ -127,8 +132,11 @@ func TestKodikMovieAndSeriesSelection(t *testing.T) {
 	if !seenQuality["1080p"] || !seenQuality["720p"] {
 		t.Fatalf("qualities = %v", seenQuality)
 	}
-	if postedForm["d"] != "cdn1" || postedForm["d_sign"] != "ds" || postedForm["pd_sign"] != "pds" || postedForm["hash"] != "hhh" || postedForm["id"] != "42" || postedForm["type"] != "foreign-movie" {
-		t.Fatalf("POST form mismatch: %+v", postedForm)
+	postedMu.Lock()
+	gotForm := postedForm
+	postedMu.Unlock()
+	if gotForm["d"] != "cdn1" || gotForm["d_sign"] != "ds" || gotForm["pd_sign"] != "pds" || gotForm["hash"] != "hhh" || gotForm["id"] != "42" || gotForm["type"] != "foreign-movie" {
+		t.Fatalf("POST form mismatch: %+v", gotForm)
 	}
 
 	// Series: episode 2 of season 1 must select the matching link.

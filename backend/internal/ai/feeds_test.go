@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
@@ -203,7 +204,7 @@ func TestDetectEngineTagsMultiple(t *testing.T) {
 }
 
 func TestProviderSkipsPlaceholdersAndSearches(t *testing.T) {
-	var placeholderRequested bool
+	var placeholderRequested atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/atom.xml":
@@ -211,7 +212,7 @@ func TestProviderSkipsPlaceholdersAndSearches(t *testing.T) {
 		case "/feed.json":
 			_, _ = w.Write([]byte(jsonFixture))
 		default:
-			placeholderRequested = true
+			placeholderRequested.Store(true)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
@@ -227,7 +228,7 @@ func TestProviderSkipsPlaceholdersAndSearches(t *testing.T) {
 	if provider.ActiveFeeds() != 2 {
 		t.Fatalf("active feeds = %d, want 2", provider.ActiveFeeds())
 	}
-	if placeholderRequested {
+	if placeholderRequested.Load() {
 		t.Fatal("placeholder feed must never be requested")
 	}
 

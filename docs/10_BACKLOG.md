@@ -100,7 +100,11 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
       `executeJob`, которая мутирует job под `jobsMu`). Исправлено снимком `created := cloneJob(job)` до `go func`;
       полный `go test -race -count=1 ./...` PASS (все пакеты; для `bergamot` контекстный дедлайн увеличен до 8 минут —
       WASM-интерпретатор под race-detector идёт ~2,3 минуты, в CI прогон с `-timeout 15m`). CI-джоба Go Hub теперь
-      запускает `go test -race -count=1 -timeout 15m ./...`.
+      запускает `go test -race -count=1 -timeout 15m ./...`; первый CI-прогон с race дополнительно выявил тестовую
+      гонку в `balancers.TestAllohaMovieAndSerial` (общий `directRequests` из конкурентных `/direct`-запросов) —
+      исправлено мьютексом/снимком, превентивно защищены `postedForm` (`kodik_test`) и `placeholderRequested`
+      (`ai/feeds_test`, `atomic.Bool`); усиленные прогоны `-race -count=10` (balancers) и `-count=3`
+      (providers/ai/streams/iptv/tts/catalog/localization) — PASS.
 - [x] **Windows desktop runtime и сгенерированные плагины:** актуализированы отслеживаемые
       `windows/flutter/generated_plugin_registrant.cc` и `generated_plugins.cmake` — добавлен отсутствовавший
       `local_auth_windows` (без него `--no-pub` сборка из чистого дерева не регистрирует биометрию на Windows).
