@@ -859,6 +859,12 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
   из `docker-compose.yml` удалён устаревший `version: "3.9"`; запуск engine (`up`) по-прежнему BLOCKED (нет Docker/WSL).
 - **Внешние ограничения перепроверены:** `api.cloudflareclient.com` и YouTube Atom — TCP/HTTPS timeout ~12 с;
   ключи владельца в `.env` отсутствуют; Docker engine/WSL нет; физического arm64-устройства нет.
+- **CI (`88ee238`, run 52400940693):** все 8 job'ов `success` (Guards, Flutter analyze & tests, Go Hub с
+  `go test -race -count=1 -timeout 15m ./...` и Docker-образом `ubuntu:24.04`, Version metadata, Web/PWA,
+  Windows x64, Android Mobile+TV APK, Publish Release & update manifest). Опубликован build **38**
+  (`auto-latest` + ветка `updates`): `version=0.1.0`, `channel=beta`, Ed25519 `key_id=omnicinema-1`,
+  `released_at=2026-12-28T22:48:10Z`. Предыдущий прогон с race (`fbbd416`, run 52397667670) падал только на
+  тестовой гонке `TestAllohaMovieAndSerial`, исправленной в `88ee238`.
 
 ## Шаблон записи о закрытии этапа
 
