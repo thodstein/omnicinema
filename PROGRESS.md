@@ -811,8 +811,15 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
   главная загрузила живые витрины (Фильмы 23, Сериалы 22, Аниме и дорамы 24, Мультфильмы 44, Клипы YTS 25);
   «Настройки → Генератор профиля (WARP / Worker)» открыл экран с секциями WARP+AmneziaWG и Cloudflare Worker;
   «RU-локализация» показала сохранённые настройки, голос `ru-irinia-medium` и режимы. VPN-туннель на x86_64
-  эмуляторе не проверяется (libbox только arm64-v8a — BLOCKED физическим устройством). CI и финальный push —
-  см. следующий коммит.
+  эмуляторе не проверяется (libbox только arm64-v8a — BLOCKED физическим устройством).
+- **CI (`3f33ca0`, run 52335031929):** все 8 job'ов `success` (Guards & harness checks, Flutter analyze & tests —
+  177 тестов, Go Hub vet/tests/Docker image — образ `ubuntu:24.04` собран, Version metadata, Web/PWA, Windows x64,
+  Android Mobile+TV APK, Publish Release & update manifest). Опубликован build **35** (`auto-latest` + ветка
+  `updates`): `version=0.1.0`, `channel=beta`, `released_at=2026-12-28T16:26:34Z`, Ed25519-подпись
+  `key_id=omnicinema-1`, 8 ассетов (4 APK, Windows zip, Web/PWA zip, манифест, SHA256SUMS).
+- **Live после push:** `raw.githubusercontent.com/thodstein/omnicinema/main/backend/config/feeds/ai_independent.json`
+  → HTTP 200, 8 записей; Hub `/catalog/search?q=Theseus&category=ai_series` → 1 карточка
+  `Theseus 2077 — AI short film (Luma Dream Machine)` (`ai:ai_independent_json:ia:youtube-DHVNX-u0wMY`).
 
 ## Шаблон записи о закрытии этапа
 
