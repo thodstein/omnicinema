@@ -141,7 +141,8 @@ opencode debug config
 
 ## 6. Ограничения окружения
 
-- Docker CLI/Desktop не установлен → `docker compose config/up` и сборка образа Hub локально BLOCKED (проверка в CI/на
-  машине с Docker).
+- Docker engine/Desktop не установлен (WSL-дистрибутивов нет) → `docker compose up` и сборка образа Hub локально
+  BLOCKED (проверка в CI/на машине с Docker); `docker compose config` проверяется standalone-бинарём Compose v5.8.1
+  (`docker-compose-windows-x86_64.exe`, engine не нужен).
 - MCP `browse`/`context7`: remote-MCP может требовать входа (`/mcps`) — интерактивную авторизацию агент не запускает.
 - Состав обвязки может расширяться по мере этапов (например, Android-эмулятор-плагин под TV AVD — отдельной задачей).

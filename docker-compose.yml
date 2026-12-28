@@ -1,5 +1,3 @@
-version: "3.9"
-
 # OmniCinema Self-Hosted Backend Hub
 # Stack: Go Hub + TorrServer + Prowlarr + FlareSolverr + JacRed + PocketBase
 # Zero Python services. Designed for home PC, mini-PC, NAS, or VPS.

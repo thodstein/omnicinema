@@ -82,9 +82,9 @@ jobs:
       - name: go vet
         working-directory: backend
         run: go vet ./...
-      - name: go test
+      - name: go test (race)
         working-directory: backend
-        run: go test ./...
+        run: go test -race -count=1 -timeout 15m ./...
       - name: Docker build (backend/Dockerfile)
         run: docker build -t omnicinema-hub:ci backend
 

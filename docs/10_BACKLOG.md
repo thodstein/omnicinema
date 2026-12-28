@@ -85,24 +85,56 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
       подключён локальный Hub через `10.0.2.2:18093`, загружены живые витрины (Фильмы/Сериалы/Аниме и дорамы/
       Мультфильмы/Клипы YTS), открыты экран генератора VPN (WARP+AmneziaWG/Cloudflare Worker) и RU-локализация
       (голос `ru-irinia-medium` из `/localization/config`).
+- [x] **VPN end-to-end на эмуляторе (2026-12-29, вторая волна):** из того же `sing-box v1.15.0-alpha.13` + патчей
+      `sing-box-ext-build` (`0001-amneziawg`, `0002-masque-outbound`, `0003-xhttp-client`) и `wireguard-go-awg`
+      локально собран QA-вариант `libgojni.so` для `android/amd64` (`gomobile bind -target=android/amd64`, теги
+      `with_wireguard,with_utls,with_clash_api,with_awg`, NDK 30.0.16248370). Оригинальный arm64 `libbox.aar`
+      восстановлен без изменений (SHA-256 сверен). Debug x86_64 APK установлен на `lansync36`: импорт sing-box JSON
+      (tun inbound + direct) → системное согласие VPN → `Статус: Подключён`, `tun0` `172.19.0.1/30` + IPv6
+      `fdfe:dcba:9876::1/126`, таблица маршрутов `default dev tun0`. Сквозной data-plane: `org.chromium.webview_shell`
+      открыл `http://10.0.2.2:18095/probe` → HTTP-запрос реально дошёл до локального TcpListener через TUN
+      (счётчики `tun0` выросли). «Отключить» → `tun0` удалён, foreground-сервис остановлен, UI вернулся в
+      «Отключён». Приложение в поставке по-прежнему arm64-v8a only.
+- [x] **`go test -race` (2026-12-29):** локальный прогон с портативным Mingw-w64 GCC 16.2.0 (`CGO_ENABLED=1`,
+      `CC=gcc`) выявил DATA RACE в `localization.CreateJob` (`cloneJob(job)` читал job после запуска горутины
+      `executeJob`, которая мутирует job под `jobsMu`). Исправлено снимком `created := cloneJob(job)` до `go func`;
+      полный `go test -race -count=1 ./...` PASS (все пакеты; для `bergamot` контекстный дедлайн увеличен до 8 минут —
+      WASM-интерпретатор под race-detector идёт ~2,3 минуты, в CI прогон с `-timeout 15m`). CI-джоба Go Hub теперь
+      запускает `go test -race -count=1 -timeout 15m ./...`.
+- [x] **Windows desktop runtime и сгенерированные плагины:** актуализированы отслеживаемые
+      `windows/flutter/generated_plugin_registrant.cc` и `generated_plugins.cmake` — добавлен отсутствовавший
+      `local_auth_windows` (без него `--no-pub` сборка из чистого дерева не регистрирует биометрию на Windows).
+      Скачанный CI-артефакт build 35 (`OmniCinema-windows-x64.zip`) запущен локально: окно `omnicinema` создано и
+      отвечает, создана Drift-БД `%APPDATA%/com.thodstein/omnicinema/omnicinema.sqlite`, русский UI отрисован.
+- [x] **Docker Compose config:** `docker compose config` проверен standalone Compose v5.8.1 (без Docker engine):
+      конфигурация валидна, сервисы `omnicinema-hub`, `torrserver`, `prowlarr`, `flaresolverr`, `jacred`, `pocketbase`;
+      удалён устаревший атрибут `version:` из `docker-compose.yml`.
 
 ## Внешние ограничения (BLOCKED, не требуют кода)
 
-- [ ] **Физическое Android arm64-устройство:** проверка реального VPN-туннеля через `libbox.aar` (arm64-v8a;
-      на x86_64-эмуляторе `lansync36` нативной библиотеки libbox нет). Генератор/JSON/парсер покрыты тестами, desktop
-      `sing-box` v1.45 (with_awg) присутствует, но физического arm64-устройства нет.
+- [ ] **Физическое Android arm64-устройство:** проверка `libbox.aar` (arm64-v8a) на реальном железе. Runtime-путь
+      `VpnService`/`libbox`/TUN/маршрутизация/data-plane/disconnect проверен на эмуляторе `lansync36` с локальной
+      x86_64-сборкой того же движка (см. выше); физического arm64-устройства для arm64-специфичной и аппаратной
+      проверки (AFR, аппаратные кодеки, arm64 `libgojni.so`) нет.
 - [ ] **Живая регистрация Cloudflare WARP с машины разработки:** `api.cloudflareclient.com` недоступен из локальной
-      сети (таймаут TCP/HTTPS); протокол проверен unit-тестами (X25519 RFC 7748, ретраи, разбор ответа, reserved).
-      Аналогично YouTube Atom фиды (Curious Refuge, AISTLabs) недоступны напрямую без `PARSER_PROXY_URL`/VPN; их
-      содержимое подтверждено архивным снапшотом/конвертером, парсер — тестами.
+      сети (повторно проверено 2026-12-29: TCP/HTTPS timeout ~12 с); протокол проверен unit-тестами (X25519
+      RFC 7748, ретраи, разбор ответа, reserved). Аналогично YouTube Atom фиды (Curious Refuge, AISTLabs) недоступны
+      напрямую без `PARSER_PROXY_URL`/VPN (timeout ~12 с); их содержимое подтверждено архивным снапшотом/конвертером,
+      парсер — тестами, а курируемый `ai_independent.json` — LIVE после push.
 - [ ] **Ключи владельца в `.env`:** `TMDB_API_KEY`, `KP_API_KEY`, `TRAKT_CLIENT_ID`, `REZKA_COOKIE`,
       `ALLOHA_SECRET_TOKEN`, `PARSER_PROXY_URL` — фабриковать нельзя. Без них live-проверки TMDB/Kinopoisk/Trakt,
       Rezka, Alloha direct (нужен secret token) и заблокированных локальной сетью источников (YTS, Kitsu, AniList,
       TVMaze, Jikan, Eporner) остаются BLOCKED; провайдеры без ключей (Internet Archive, OpenSubtitles, Kodik, Collaps,
       Alloha search, MyDramaList, Dailymotion, IPTV, RSS/JSON) проверены LIVE.
-- [ ] **Локальный Docker/Compose:** Docker CLI/Desktop отсутствует на машине; `docker compose` не запустить.
+- [ ] **Локальный Docker engine:** Docker CLI/Desktop отсутствует, WSL-дистрибутивы не установлены; `docker compose up`
+      и live-сервисы локально не запустить. `docker compose config` проверен standalone-бинарём Compose v5.8.1;
       Docker-образ Hub (`ubuntu:24.04`) собирается в CI-джобе Go Hub; внешний Linux Piper 1.9.2 рассчитан на glibc ≥ 2.38.
-- [ ] **Локальная Windows desktop-сборка:** блокируется Developer Mode/symlink в окружении; Windows x64 job в CI
-      собирает релизный zip (зелёный). Физическая проверка воспроизведения `media_kit` на Windows/Android TV —
-      требуется устройство (на эмуляторе `lansync36` запуск/загрузка `libmpv.so` проверяются отдельно).
-- [ ] **`go test -race`:** локально BLOCKED — нет gcc/CGO (`-race requires cgo`); на CI/машине с gcc доступно.
+- [ ] **Локальная Windows desktop-сборка из исходников:** блокировка Developer Mode/symlink обойдена без прав
+      администратора — junctions (`mklink /J`) в `windows/flutter/ephemeral/.plugin_symlinks` и
+      `linux/flutter/ephemeral/.plugin_symlinks` + нормализация двойных `\\` в `.flutter-plugins-dependencies`
+      (Flutter 3.50.3 на Windows генерирует их с двойным экранированием, из-за чего сверка цели junction не проходит).
+      Сборка доходит до компиляции плагинов и останавливается на отсутствующем компоненте ATL в `D:\BuildTools`
+      (`atlstr.h` для `flutter_secure_storage_windows`; нужен `Microsoft.VisualStudio.Component.VC.ATL` через
+      Visual Studio Installer, требуются права администратора). CI Windows x64 собирает релизный zip (зелёный),
+      скачанный артефакт build 35 проверен локальным запуском. Физическая проверка воспроизведения `media_kit` на
+      Windows/Android TV — требуется устройство (на эмуляторе `lansync36` запуск/загрузка `libmpv.so` проверяются отдельно).

@@ -811,7 +811,8 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
   главная загрузила живые витрины (Фильмы 23, Сериалы 22, Аниме и дорамы 24, Мультфильмы 44, Клипы YTS 25);
   «Настройки → Генератор профиля (WARP / Worker)» открыл экран с секциями WARP+AmneziaWG и Cloudflare Worker;
   «RU-локализация» показала сохранённые настройки, голос `ru-irinia-medium` и режимы. VPN-туннель на x86_64
-  эмуляторе не проверяется (libbox только arm64-v8a — BLOCKED физическим устройством).
+  эмуляторе на тот момент не проверялся (в APK только arm64-v8a `libbox`); закрыто в записи ниже локальной
+  x86_64-сборкой движка.
 - **CI (`3f33ca0`, run 52335031929):** все 8 job'ов `success` (Guards & harness checks, Flutter analyze & tests —
   177 тестов, Go Hub vet/tests/Docker image — образ `ubuntu:24.04` собран, Version metadata, Web/PWA, Windows x64,
   Android Mobile+TV APK, Publish Release & update manifest). Опубликован build **35** (`auto-latest` + ветка
@@ -820,6 +821,39 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
 - **Live после push:** `raw.githubusercontent.com/thodstein/omnicinema/main/backend/config/feeds/ai_independent.json`
   → HTTP 200, 8 записей; Hub `/catalog/search?q=Theseus&category=ai_series` → 1 карточка
   `Theseus 2077 — AI short film (Luma Dream Machine)` (`ai:ai_independent_json:ia:youtube-DHVNX-u0wMY`).
+
+### 2026-12-29 — вторая волна: `go test -race`, VPN x86_64 на эмуляторе, Windows runtime, compose config
+
+- **`go test -race` (найден и исправлен DATA RACE):** портативный Mingw-w64 GCC 16.2.0 (распакован в
+  `D:\tools\tmp\winlibs`, `CGO_ENABLED=1`, `CC=gcc`, отдельный `GOCACHE`), `go test -race -count=1 ./...`. Первый
+  прогон выявил гонку в `backend/internal/localization/jobs.go`: `CreateJob` возвращал `cloneJob(job)` уже после
+  запуска горутины `executeJob`, которая мутирует тот же `*Job` под `s.jobsMu`. Исправлено: снимок
+  `created := cloneJob(job)` формируется до `go func`. Повторный полный прогон — PASS по всем пакетам (бергамотный
+  тест под race-detector идёт ~2,3 минуты, поэтому его контекстный дедлайн увеличен до 8 минут, а CI-прогон идёт с
+  `-timeout 15m`). CI-джоба Go Hub переведена на `go test -race -count=1 -timeout 15m ./...`.
+- **VPN end-to-end на эмуляторе (x86_64 QA-движок):** по скрипту `D:\NahemVPN\scripts\build-libbox.ps1` из
+  `SagerNet/sing-box@v1.15.0-alpha.13` + патчей `hb5588973/sing-box-ext-build` (`amneziawg`, `masque-outbound`,
+  `xhttp-client`) и `wireguard-go-awg` собран `gomobile bind -target=android/amd64` (теги
+  `with_wireguard,with_utls,with_clash_api,with_awg`, NDK 30.0.16248370) → `libbox-amd64.aar` 15.64 МБ.
+  Временно подменён AAR для debug APK (`--target-platform android-x64`), после сборки оригинальный arm64
+  `libbox.aar` восстановлен (SHA-256 совпал). На `emulator-5554` (`lansync36`, Android 16 x86_64): импорт
+  sing-box JSON (`tun` + `direct`), системное согласие VPN → `Статус: Подключён`, `tun0` с `172.19.0.1/30` и
+  `fdfe:dcba:9876::1/126`, `default dev tun0`; WebView Shell открыл `http://10.0.2.2:18095/probe` — запрос
+  реально пришёл на хост через TUN (счётчики `tun0` выросли); «Отключить» → `tun0` исчез, сервис остановлен,
+  UI «Отключён». Поставляемый APK остаётся arm64-v8a only.
+- **Windows desktop runtime:** обновлены сгенерированные `windows/flutter/generated_plugin_registrant.cc` и
+  `generated_plugins.cmake` (добавлен `local_auth_windows`). Скачанный CI-артефакт `auto-latest`
+  `OmniCinema-windows-x64.zip` (build 35) распакован и запущен: окно `omnicinema` создано и отвечает, создана
+  Drift-БД `%APPDATA%\com.thodstein\omnicinema\omnicinema.sqlite`, русский UI отрисован.
+- **Локальная Windows-сборка:** блокировка symlink обойдена junctions в `windows/flutter/ephemeral/.plugin_symlinks`
+  и `linux/flutter/ephemeral/.plugin_symlinks` + нормализацией двойных `\\` в `.flutter-plugins-dependencies`;
+  сборка доходит до C++-плагинов и упирается в отсутствие ATL (`atlstr.h`) в `D:\BuildTools` (нужен компонент
+  `Microsoft.VisualStudio.Component.VC.ATL`, права администратора) — зафиксировано в `docs/10_BACKLOG.md` как
+  внешнее ограничение; CI Windows x64 зелёный.
+- **Docker Compose config:** standalone Compose v5.8.1 (`docker compose config --quiet` → exit 0, 6 сервисов),
+  из `docker-compose.yml` удалён устаревший `version: "3.9"`; запуск engine (`up`) по-прежнему BLOCKED (нет Docker/WSL).
+- **Внешние ограничения перепроверены:** `api.cloudflareclient.com` и YouTube Atom — TCP/HTTPS timeout ~12 с;
+  ключи владельца в `.env` отсутствуют; Docker engine/WSL нет; физического arm64-устройства нет.
 
 ## Шаблон записи о закрытии этапа
 

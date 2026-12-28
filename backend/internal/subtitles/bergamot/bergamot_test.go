@@ -11,11 +11,14 @@ import (
 func TestEmbeddedEnglishRussianTranslation(t *testing.T) {
 	engine := New(Options{PoolSize: 1})
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = engine.Close(ctx)
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// The wazero WASM interpreter is much slower under the race detector
+	// (~2.3 min locally); keep a generous deadline so `go test -race ./...`
+	// stays reliable on slower CI runners as well.
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 
 	out, err := engine.Translate(ctx, "  Hello, world!  ", "eng", "rus")

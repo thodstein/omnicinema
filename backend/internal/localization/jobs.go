@@ -145,12 +145,13 @@ func (s *Service) CreateJob(req JobRequest) (*Job, error) {
 	s.jobsMu.Lock()
 	s.jobs[id] = job
 	s.jobsMu.Unlock()
+	created := cloneJob(job)
 	s.saveJob(cloneJob(job))
 	go func() {
 		defer s.jobsWG.Done()
 		s.executeJob(id, normalized, comp)
 	}()
-	return cloneJob(job), nil
+	return created, nil
 }
 
 func (s *Service) validateRequest(req JobRequest, comp Components) (JobRequest, error) {

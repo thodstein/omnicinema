@@ -146,8 +146,12 @@ error`; прогресс в процентах; русские сообщени�
 ### 2.3 Границы готовности и что осталось по VPN
 
 - **Android arm64-v8a:** движок подключён и собирается в APK (проверено `flutter build apk --debug`: `lib/arm64-v8a/
-libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиотеки libbox нет — VPN на этих ABI недоступен (как и в
-  NahemVPN); Android Mobile/TV устройства актуальны с arm64.
+libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиотеки libbox в поставляемом APK нет — VPN на этих ABI
+  недоступен (как и в NahemVPN); Android Mobile/TV устройства актуальны с arm64. Runtime-путь движка проверен
+  end-to-end на эмуляторе `lansync36` (Android 16 x86_64) с локальной QA-сборкой `android/amd64` из того же
+  `sing-box v1.15.0-alpha.13` + AmneziaWG/MASQUE/XHTTP-патчей (не входит в релиз): согласие VPN → `tun0`
+  `172.19.0.1/30`, `default dev tun0`, HTTP-запрос WebView Shell дошёл до хоста через TUN, «Отключить» снимает
+  `tun0` и сервис. Физическая проверка arm64 `libgojni.so`/AFR/аппаратных кодеков — на arm64-устройстве.
 - **Windows/Linux (M7.3 — сделано):** sidecar-режим: клиент находит `sing-box` (`OMNI_SINGBOX_BIN` или PATH),
   готовит копию профиля без `tun`-inbound с loopback `mixed`-портом (`SingBoxDesktopConfig`), запускает
   `sing-box run` и включает системный прокси (Windows: WinINET registry + `InternetSetOption`; Linux: GNOME
