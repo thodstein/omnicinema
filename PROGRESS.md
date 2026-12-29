@@ -866,6 +866,37 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
   `released_at=2026-12-28T22:48:10Z`. Предыдущий прогон с race (`fbbd416`, run 52397667670) падал только на
   тестовой гонке `TestAllohaMovieAndSerial`, исправленной в `88ee238`.
 
+### 2026-12-29 — третья волна: Rezka (Anubis/live-search/SNI-фронтинг), TMDB, локальный parser-proxy и live-источники
+
+- **Rezka (`rezka_adapter`):** добавлены live-search `/engine/ajax/search.php?q=` (fallback HTML `/search/`), решение
+  Anubis v1.27.0 (`fast`: `sha256(randomData+nonce)` → `pass-challenge`, cookie-jar, браузерные заголовки), `ctrl_favs`
+  из страницы в AJAX-форме, авто-перебор `mirrors` (в манифест добавлено зеркало `https://hdrezka-home.tv`), live-тест
+  `TestLiveRezka` (`REZKA_SNI_FRONTING`/прокси/напрямую) и unit-тест `TestRezkaSolvesAnubisChallenge`. LIVE через
+  прокси с разрешённой geo: `TestLiveRezka` → 5 потоков (SD, SD, 720p, 1080p, 1080p). Выяснено: `ctrl_token_id` несёт
+  `geo`; DE-выход получает `url:false` (7 запросов/озвучек); RU-IP после Anubis получает `301` на login-портал
+  `hdrezka.sb` (ТОО DNX-ART). Для SNI-блокировки у провайдера добавлен опциональный `REZKA_SNI_FRONTING`
+  (`transport.NewSNIFrontedClient`: decoy-SNI + Host исходного домена + проверка сертификата по реальному хосту; unit +
+  live: Anubis проходит, но RU-IP редиректится на `hdrezka.sb`). Публичные VLESS-ноды (7045, живых 7: SE/DE/PL/FR/BR/JP)
+  и публичные CIS-прокси (≈370 geo-списков + 6292 общих → 11 живых RU SOCKS5) для Rezka непригодны.
+- **TMDB:** локальный `.env` — `TMDB_API_KEY` (публичный ключ Lampa, live 200 через parser-proxy); `catalog:tmdb`,
+  `catalog:tmdb_asia`, `catalog:tmdb_kids` — `ok`.
+- **Локальный parser-proxy:** sing-box mixed `127.0.0.1:10882` (split: direct + urltest VLESS для Rezka, TMDB, YouTube,
+  TVMaze, Jikan, Shikimori, YTS, MyDramaList, strem.io); `.env`: `PARSER_PROXY_URL=socks5://127.0.0.1:10882`.
+  LIVE Hub (`18093`, TorrServer `18090`, Prowlarr `9696`, JacRed `9117`): `/health` 26/30 `ok` (pocketbase не запущен;
+  anilist/kitsu/anilibria — таймауты health-пробы), `/catalog/home` (standard 9 витрин, kids 2/33), `/catalog/search`
+  («Матрица» 47, «Дюна» 61), `/streams/resolve`: «Интерстеллар» — 14 опций (YTS 3, Kodik 9, Collaps 1, Internet Archive
+  1), «Дюна» — YTS 7; `/iptv/channels` — 3880 каналов, `/subtitles/search` — 80 субтитров, `/intro/markers` —
+  credits/intro, `/localization/config` — 200. Live-тесты через parser-proxy: `TestLiveKodik` (9 опций, 720p hls),
+  `TestLiveCollaps` (1 опция, SD hls), `TestLiveAllohaSearch` (Дюна 2021, 8 переводов) — PASS; Prowlarr/JacRed/TorrServer
+  live — PASS.
+- **Проверки:** `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./...` PASS (добавлены `fronting_test.go`,
+  `TestRezkaSolvesAnubisChallenge`, `liveClient` для live-тестов); `dart format` 0 изменений, `flutter analyze --no-pub`
+  0 issues, `flutter test --no-pub` 177/177 PASS; `node scripts/oc-guard.mjs all` 7/7 PASS; prettier и plugin syntax —
+  PASS; `git diff --check` чист.
+- **Внешние ограничения:** без изменений (физического arm64-устройства, Docker engine/WSL и WARP нет; ключи
+  `KP_API_KEY`, `TRAKT_CLIENT_ID`, `ALLOHA_SECRET_TOKEN`, `REZKA_COOKIE` — у владельца; Rezka live с локального IP требует
+  RU/CIS-прокси без VPN-флага или cookie `hdrezka.sb`).
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

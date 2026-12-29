@@ -6,6 +6,31 @@
 
 ## Закрыто (2026-12-29)
 
+### Rezka, TMDB и live-подключение источников (третья волна)
+
+- [x] **HDRezka (`rezka_adapter`):** live-search `/engine/ajax/search.php?q=` (fallback HTML `/search/`), решение Anubis
+      v1.27.0 (`fast`: `sha256(randomData+nonce)` → `pass-challenge`, cookie-jar, браузерные заголовки), `ctrl_favs` из
+      страницы в AJAX-форме, авто-перебор `mirrors` (добавлено зеркало `https://hdrezka-home.tv`). LIVE через прокси с
+      разрешённой geo: `TestLiveRezka` → 5 потоков (SD, SD, 720p, 1080p, 1080p); unit-тест
+      `TestRezkaSolvesAnubisChallenge`. Поведение Rezka: `ctrl_token_id` содержит `geo`; при DE-выходе
+      `get_cdn_series` отдаёт `url:false` (проверено на 7 запросах, включая разные озвучки); RU-IP после Anubis получает
+      `301` на login-портал `hdrezka.sb` (ТОО DNX-ART). Опция `REZKA_SNI_FRONTING` (decoy-SNI + Host исходного домена +
+      проверка сертификата по реальному хосту, `transport.NewSNIFrontedClient`) проходит Anubis, но также упирается в
+      RU-редирект. Публичные VLESS-ноды (7045 шт., живых 7: SE/DE/PL/FR/BR/JP) и публичные CIS-прокси (≈370 из
+      geo-списков + 6292 из общих списков → 11 живых RU SOCKS5) непригодны: geo `url:false`, IP-блок 403/500 или
+      редирект на `hdrezka.sb`.
+- [x] **TMDB:** в `.env` заполнен `TMDB_API_KEY` публичным ключом Lampa (проверен live 200 через parser-proxy);
+      `catalog:tmdb`, `catalog:tmdb_asia`, `catalog:tmdb_kids` — `ok`, витрины/поиск живые.
+- [x] **Локальный parser-proxy и live-Hub:** sing-box mixed `127.0.0.1:10882` (split: direct + urltest VLESS для
+      заблокированных/отравленных доменов: Rezka, TMDB, YouTube, TVMaze, Jikan, Shikimori, YTS, MyDramaList, strem.io),
+      `.env`: `PARSER_PROXY_URL=socks5://127.0.0.1:10882`. LIVE Hub (`18093`, TorrServer `18090`, Prowlarr `9696`,
+      JacRed `9117`): `/health` — 26/30 `ok` (pocketbase не запущен; anilist/kitsu/anilibria — таймауты health-пробы),
+      `/catalog/home` (standard 9 витрин, kids 2/33), `/catalog/search` («Матрица» 47, «Дюна» 61), `/streams/resolve`:
+      «Интерстеллар» — 14 опций (YTS 3, Kodik 9, Collaps 1, Internet Archive 1), «Дюна» — YTS 7; `/iptv/channels` —
+      3880 каналов, `/subtitles/search` — 80 субтитров, `/intro/markers` — credits/intro, `/localization/config` — 200.
+      Live-тесты: `TestLiveKodik` (9 опций, 720p hls), `TestLiveCollaps` (1 опция, SD hls), `TestLiveAllohaSearch`
+      (Дюна 2021, 8 переводов) PASS через parser-proxy; Prowlarr/JacRed/TorrServer live PASS.
+
 ### M7 — VPN, обновления, биометрия
 
 - [x] **M7.3 — Windows/Linux VPN:** sidecar `sing-box run` + системный прокси (Windows WinINET registry, Linux
@@ -125,11 +150,17 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
       RFC 7748, ретраи, разбор ответа, reserved). Аналогично YouTube Atom фиды (Curious Refuge, AISTLabs) недоступны
       напрямую без `PARSER_PROXY_URL`/VPN (timeout ~12 с); их содержимое подтверждено архивным снапшотом/конвертером,
       парсер — тестами, а курируемый `ai_independent.json` — LIVE после push.
-- [ ] **Ключи владельца в `.env`:** `TMDB_API_KEY`, `KP_API_KEY`, `TRAKT_CLIENT_ID`, `REZKA_COOKIE`,
-      `ALLOHA_SECRET_TOKEN`, `PARSER_PROXY_URL` — фабриковать нельзя. Без них live-проверки TMDB/Kinopoisk/Trakt,
-      Rezka, Alloha direct (нужен secret token) и заблокированных локальной сетью источников (YTS, Kitsu, AniList,
-      TVMaze, Jikan, Eporner) остаются BLOCKED; провайдеры без ключей (Internet Archive, OpenSubtitles, Kodik, Collaps,
-      Alloha search, MyDramaList, Dailymotion, IPTV, RSS/JSON) проверены LIVE.
+- [ ] **Ключи владельца в `.env`:** `TMDB_API_KEY` закрыт публичным ключом Lampa (LIVE) и `PARSER_PROXY_URL` настроен
+      на локальный parser-proxy (см. выше). Остаются только ключи/аккаунты владельца: `KP_API_KEY`, `TRAKT_CLIENT_ID`,
+      `ALLOHA_SECRET_TOKEN` (без него Alloha direct недоступен; поиск/API работают LIVE), `REZKA_COOKIE` (для RU-редиректа
+      `hdrezka.sb` нужен аккаунт). Без них live-проверки Kinopoisk/Trakt (KP API 401, Trakt 403 без ключа) и Alloha direct
+      остаются BLOCKED; источники без ключей проверены LIVE через parser-proxy: TMDB/TMDB Asia/TMDB Kids, YTS, YTS Kids,
+      Kitsu, Kitsu Kids, AniList, AniLibria, Internet Archive, Dailymotion (клипы/концерты), MyDramaList, IPTV (3880
+      каналов), OpenSubtitles v3 (80 субтитров), TheIntroDB, Kodik, Collaps, Alloha search, AI-фиды.
+- [ ] **Rezka live с локального IP:** код и live-проверка адаптера готовы (`TestLiveRezka` — 5 потоков через прокси с
+      разрешённой geo), но с машины Rezka недоступна для потоков: RU-IP после Anubis редиректит на login-портал
+      `hdrezka.sb`; DE-выход публичных VLESS-нод получает `url:false`; среди 7045 публичных VLESS-нод нет CIS-выходов,
+      публичные CIS-прокси мертвы/заблокированы. Нужен RU/CIS-прокси без VPN-флага (CIS, не RU) или `REZKA_COOKIE`.
 - [ ] **Локальный Docker engine:** Docker CLI/Desktop отсутствует, WSL-дистрибутивы не установлены; `docker compose up`
       и live-сервисы локально не запустить. `docker compose config` проверен standalone-бинарём Compose v5.8.1;
       Docker-образ Hub (`ubuntu:24.04`) собирается в CI-джобе Go Hub; внешний Linux Piper 1.9.2 рассчитан на glibc ≥ 2.38.

@@ -206,7 +206,17 @@ func run() error {
 				}
 				adapter = balancers.NewKodik(b.BaseURL, b.PlayerHost, token, b.ID, split.Proxied())
 			case "rezka_adapter":
-				adapter = balancers.NewRezka(b.BaseURL, b.Mirrors, envValue(b.CookieEnv, cfg.RezkaCookie), b.ID, split.Proxied())
+				rezkaClient := split.Proxied()
+				if cfg.RezkaSNIFronting != "" {
+					fronted, frontErr := transport.NewSNIFrontedClient(cfg.RezkaSNIFronting, 30*time.Second)
+					if frontErr != nil {
+						logger.Warn("Rezka: SNI-фронтинг недоступен", zap.Error(frontErr))
+					} else {
+						rezkaClient = fronted
+						logger.Info("Rezka: включён SNI-фронтинг", zap.String("sni", cfg.RezkaSNIFronting))
+					}
+				}
+				adapter = balancers.NewRezka(b.BaseURL, b.Mirrors, envValue(b.CookieEnv, cfg.RezkaCookie), b.ID, rezkaClient)
 			case "collaps_adapter":
 				token := envValue(b.TokenEnv, cfg.CollapsToken)
 				if token == "" {

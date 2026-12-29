@@ -2,16 +2,21 @@ package balancers
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thodstein/omnicinema/backend/internal/release"
@@ -26,6 +31,9 @@ type Rezka struct {
 	baseURL []string
 	cookie  string
 	http    *http.Client
+
+	anubisMu     sync.Mutex
+	anubisPrimed time.Time
 }
 
 // NewRezka creates a Rezka balancer adapter. The first baseURL is primary,
@@ -36,6 +44,12 @@ func NewRezka(baseURL string, mirrors []string, cookie, id string, httpClient *h
 	}
 	if httpClient == nil {
 		httpClient = &http.Client{}
+	}
+	if httpClient.Jar == nil {
+		jar, _ := cookiejar.New(nil)
+		cloned := *httpClient
+		cloned.Jar = jar
+		httpClient = &cloned
 	}
 	var bases []string
 	for _, candidate := range append([]string{baseURL}, mirrors...) {
@@ -80,6 +94,7 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 	if title == "" {
 		return nil, fmt.Errorf("rezka: пустой запрос")
 	}
+	r.ensureAnubis(ctx)
 	item, err := r.findItem(ctx, req, title)
 	if err != nil {
 		return nil, err
@@ -124,15 +139,16 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 	form := url.Values{}
 	form.Set("id", itemID)
 	form.Set("translator_id", translatorID)
+	favs := firstMatch(reRezkaFavs, page)
 	if action == "get_movie" {
 		form.Set("is_camrip", "0")
 		form.Set("is_ads", "0")
 		form.Set("is_director", "0")
-		form.Set("favs", "")
+		form.Set("favs", favs)
 	} else {
 		form.Set("season", strconv.Itoa(season))
 		form.Set("episode", strconv.Itoa(episode))
-		form.Set("favs", "")
+		form.Set("favs", favs)
 	}
 	form.Set("action", action)
 	ajaxPath := fmt.Sprintf("/ajax/get_cdn_series/?t=%d101", time.Now().Unix())
@@ -145,7 +161,7 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 	}
 	var payload struct {
 		URL      json.RawMessage `json:"url"`
-		Subtitle string          `json:"subtitle"`
+		Subtitle json.RawMessage `json:"subtitle"`
 	}
 	if err := json.Unmarshal([]byte(body), &payload); err != nil {
 		return nil, fmt.Errorf("rezka: разбор ajax: %w", err)
@@ -153,6 +169,10 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 	var encoded string
 	if len(payload.URL) > 0 {
 		_ = json.Unmarshal(payload.URL, &encoded)
+	}
+	subtitle := ""
+	if len(payload.Subtitle) > 0 {
+		_ = json.Unmarshal(payload.Subtitle, &subtitle)
 	}
 	if strings.TrimSpace(encoded) == "" || strings.Contains(strings.ToLower(encoded), "false") {
 		return nil, fmt.Errorf("rezka: ajax не вернул ссылку на поток")
@@ -162,7 +182,7 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 	if len(links) == 0 {
 		return nil, fmt.Errorf("rezka: не найдены качества потока")
 	}
-	hasSubs := strings.Contains(payload.Subtitle, ".vtt") || strings.Contains(decoded, ".vtt")
+	hasSubs := strings.Contains(subtitle, ".vtt") || strings.Contains(decoded, ".vtt")
 	baseTitle := item.Title
 	if episode > 0 {
 		baseTitle += fmt.Sprintf(" — сезон %d, серия %d", season, episode)
@@ -214,6 +234,7 @@ var (
 	reRezkaAttrSeason         = regexp.MustCompile(`data-season_id="(\d+)"`)
 	reRezkaAttrEpisode        = regexp.MustCompile(`data-episode_id="(\d+)"`)
 	reRezkaSubtitle           = regexp.MustCompile(`\[([^\]]+)\](https?://[^\n\r,']+\.vtt)`)
+	reRezkaFavs               = regexp.MustCompile(`id="ctrl_favs"\s+value="([^"]*)"`)
 )
 
 func (r *Rezka) findItem(ctx context.Context, req streams.ResolveRequest, title string) (rezkaSearchItem, error) {
@@ -222,14 +243,29 @@ func (r *Rezka) findItem(ctx context.Context, req streams.ResolveRequest, title 
 		queries = []string{title}
 	}
 	var items []rezkaSearchItem
+	var lastErr error
 	for _, query := range queries {
+		// Live search endpoint returns the site's own AJAX suggestions and is
+		// not blocked by the Anubis challenge or Rezka's HTML search rate limit.
+		livePath := "/engine/ajax/search.php?q=" + url.QueryEscape(query)
+		_, liveBody, liveStatus, liveErr := r.request(ctx, http.MethodGet, livePath, nil, r.primaryBase()+"/", true)
+		if liveErr == nil && liveStatus == http.StatusOK {
+			items = parseRezkaLiveSearch(liveBody)
+			if len(items) > 0 {
+				break
+			}
+		} else if liveErr != nil {
+			lastErr = liveErr
+		}
 		searchPath := "/search/?" + url.Values{"do": {"search"}, "subaction": {"search"}, "q": {query}}.Encode()
 		_, body, status, err := r.request(ctx, http.MethodGet, searchPath, nil, r.primaryBase()+"/", false)
 		if err != nil {
-			return rezkaSearchItem{}, err
+			lastErr = err
+			continue
 		}
 		if status != http.StatusOK {
-			return rezkaSearchItem{}, fmt.Errorf("rezka: поиск HTTP %d", status)
+			lastErr = fmt.Errorf("rezka: поиск HTTP %d", status)
+			continue
 		}
 		items = parseRezkaSearch(body)
 		if len(items) > 0 {
@@ -237,6 +273,9 @@ func (r *Rezka) findItem(ctx context.Context, req streams.ResolveRequest, title 
 		}
 	}
 	if len(items) == 0 {
+		if lastErr != nil {
+			return rezkaSearchItem{}, lastErr
+		}
 		return rezkaSearchItem{}, fmt.Errorf("rezka: ничего не найдено")
 	}
 	// Prefer exact title/year matches.
@@ -252,6 +291,45 @@ func (r *Rezka) findItem(ctx context.Context, req streams.ResolveRequest, title 
 		return false
 	})
 	return items[0], nil
+}
+
+var (
+	reRezkaLiveItem = regexp.MustCompile(`(?s)<a href="([^"]*/\d+-[^"]+\.html)"[^>]*>(.*?)</a>`)
+	reRezkaTagStrip = regexp.MustCompile(`<[^>]+>`)
+	reRezkaLiveYear = regexp.MustCompile(`(?:19|20)\d{2}`)
+)
+
+// parseRezkaLiveSearch parses /engine/ajax/search.php HTML suggestions, where
+// each item looks like `<a href=".../981-matrica-1999-latest.html"><span
+// class="enty">Матрица</span> (The Matrix, 1999)</a>`.
+func parseRezkaLiveSearch(body string) []rezkaSearchItem {
+	var out []rezkaSearchItem
+	seen := map[string]bool{}
+	for _, match := range reRezkaLiveItem.FindAllStringSubmatch(body, -1) {
+		href := strings.TrimSpace(match[1])
+		if href == "" || seen[href] {
+			continue
+		}
+		text := strings.TrimSpace(html.UnescapeString(reRezkaTagStrip.ReplaceAllString(match[2], " ")))
+		text = strings.Join(strings.Fields(text), " ")
+		if text == "" {
+			continue
+		}
+		title := text
+		year := 0
+		if idx := strings.Index(text, " ("); idx > 0 {
+			title = strings.TrimSpace(text[:idx])
+			if ym := reRezkaLiveYear.FindString(text[idx:]); ym != "" {
+				year, _ = strconv.Atoi(ym)
+			}
+		}
+		if title == "" {
+			continue
+		}
+		seen[href] = true
+		out = append(out, rezkaSearchItem{Href: href, Title: title, Year: year})
+	}
+	return out
 }
 
 func parseRezkaSearch(html string) []rezkaSearchItem {
@@ -548,6 +626,164 @@ func sitePath(rawURL string) string {
 	return rawURL
 }
 
+const (
+	rezkaBrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	rezkaAnubisAPI = "/.within.website/x/cmd/anubis/api/pass-challenge"
+)
+
+var reAnubisChallenge = regexp.MustCompile(`(?s)<script[^>]*id="anubis_challenge"[^>]*>(.*?)</script>`)
+
+type anubisChallengeDoc struct {
+	Rules struct {
+		Algorithm  string `json:"algorithm"`
+		Difficulty int    `json:"difficulty"`
+	} `json:"rules"`
+	Challenge struct {
+		ID         string `json:"id"`
+		Method     string `json:"method"`
+		RandomData string `json:"randomData"`
+		Difficulty int    `json:"difficulty"`
+	} `json:"challenge"`
+}
+
+// solveAnubisChallenge parses the Anubis proof-of-work challenge page and
+// returns the solution parameters for pass-challenge (fast algorithm:
+// hex(sha256(randomData + nonce)) with the configured leading zero nibbles).
+func solveAnubisChallenge(html string, elapsed time.Duration) (id, nonce, response string, err error) {
+	match := reAnubisChallenge.FindStringSubmatch(html)
+	if len(match) != 2 {
+		return "", "", "", fmt.Errorf("anubis: challenge not found")
+	}
+	var doc anubisChallengeDoc
+	if err := json.Unmarshal([]byte(strings.TrimSpace(match[1])), &doc); err != nil {
+		return "", "", "", fmt.Errorf("anubis: challenge json: %w", err)
+	}
+	if doc.Challenge.ID == "" || doc.Challenge.RandomData == "" {
+		return "", "", "", fmt.Errorf("anubis: incomplete challenge")
+	}
+	if doc.Challenge.Method != "" && doc.Challenge.Method != "fast" {
+		return "", "", "", fmt.Errorf("anubis: unsupported method %q", doc.Challenge.Method)
+	}
+	difficulty := doc.Challenge.Difficulty
+	if difficulty <= 0 {
+		difficulty = doc.Rules.Difficulty
+	}
+	if difficulty < 0 || difficulty > 16 {
+		return "", "", "", fmt.Errorf("anubis: unsupported difficulty %d", difficulty)
+	}
+	prefix := strings.Repeat("0", difficulty)
+	sum := sha256.New()
+	limit := 20_000_000
+	for n := 0; n < limit; n++ {
+		nonce = strconv.Itoa(n)
+		sum.Reset()
+		_, _ = sum.Write([]byte(doc.Challenge.RandomData))
+		_, _ = sum.Write([]byte(nonce))
+		response = hex.EncodeToString(sum.Sum(nil))
+		if strings.HasPrefix(response, prefix) {
+			_ = elapsed
+			return doc.Challenge.ID, nonce, response, nil
+		}
+	}
+	return "", "", "", fmt.Errorf("anubis: solution not found")
+}
+
+func (r *Rezka) doRequest(ctx context.Context, method, target string, form url.Values, referer string, xhr bool) (int, string, error) {
+	var bodyReader io.Reader
+	if method == http.MethodPost {
+		bodyReader = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, bodyReader)
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("User-Agent", rezkaBrowserUA)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
+	req.Header.Set("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("DNT", "1")
+	req.Header.Set("Upgrade-Insecure-Requests", "1")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	if xhr {
+		req.Header.Set("Accept", "application/json, text/javascript, */*; q=0.01")
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		req.Header.Set("Pragma", "no-cache")
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if parsed, perr := url.Parse(target); perr == nil && parsed.Scheme != "" {
+			req.Header.Set("Origin", parsed.Scheme+"://"+parsed.Host)
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+		}
+	}
+	if r.cookie != "" {
+		req.Header.Set("Cookie", r.cookie)
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return resp.StatusCode, "", readErr
+	}
+	return resp.StatusCode, string(data), nil
+}
+
+func (r *Rezka) solveAnubis(ctx context.Context, base, html string) error {
+	id, nonce, response, err := solveAnubisChallenge(html, 0)
+	if err != nil {
+		return err
+	}
+	params := url.Values{
+		"id":          {id},
+		"response":    {response},
+		"nonce":       {nonce},
+		"redir":       {"/"},
+		"elapsedTime": {strconv.Itoa(10)},
+	}
+	passURL := strings.TrimRight(base, "/") + rezkaAnubisAPI + "?" + params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, passURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", rezkaBrowserUA)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+	client := *r.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("rezka: anubis pass-challenge: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusSeeOther && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("rezka: anubis pass-challenge HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// ensureAnubis primes the Anubis pass cookie by loading the site root and
+// solving its proof-of-work challenge. Rezka may answer protected paths with
+// HTTP 500 until the pass cookie is present.
+func (r *Rezka) ensureAnubis(ctx context.Context) {
+	r.anubisMu.Lock()
+	defer r.anubisMu.Unlock()
+	if !r.anubisPrimed.IsZero() && time.Since(r.anubisPrimed) < 15*time.Minute {
+		return
+	}
+	_, body, status, err := r.request(ctx, http.MethodGet, "/", nil, r.primaryBase()+"/", false)
+	if err == nil && status == http.StatusOK && !strings.Contains(body, "anubis_challenge") {
+		r.anubisPrimed = time.Now()
+	}
+}
+
 // request performs GET/POST across the primary base and mirrors. It retries
 // the next mirror on transport errors or 5xx/429/403 responses.
 func (r *Rezka) request(ctx context.Context, method, path string, form url.Values, referer string, xhr bool) (string, string, int, error) {
@@ -559,46 +795,32 @@ func (r *Rezka) request(ctx context.Context, method, path string, form url.Value
 	var lastStatus int
 	for _, base := range r.baseURL {
 		target := ajaxBasePath(base, path)
-		var bodyReader io.Reader
-		if method == http.MethodPost {
-			bodyReader = strings.NewReader(form.Encode())
-		}
-		req, err := http.NewRequestWithContext(ctx, method, target, bodyReader)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
-		req.Header.Set("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
-		req.Header.Set("Referer", referer)
-		if xhr {
-			req.Header.Set("X-Requested-With", "XMLHttpRequest")
-			req.Header.Set("Origin", base)
-			if method == http.MethodPost {
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+		var data string
+		var status int
+		var err error
+		for attempt := 0; attempt < 2; attempt++ {
+			status, data, err = r.doRequest(ctx, method, target, form, referer, xhr)
+			if err != nil {
+				break
+			}
+			if !strings.Contains(data, "anubis_challenge") {
+				break
+			}
+			if solveErr := r.solveAnubis(ctx, base, data); solveErr != nil {
+				err = solveErr
+				break
 			}
 		}
-		if r.cookie != "" {
-			req.Header.Set("Cookie", r.cookie)
-		}
-		resp, err := r.http.Do(req)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			lastErr = readErr
+		lastStatus = status
+		if status == http.StatusForbidden || status == http.StatusTooManyRequests || status >= 500 {
+			lastErr = fmt.Errorf("rezka: %s HTTP %d", target, status)
 			continue
 		}
-		lastStatus = resp.StatusCode
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("rezka: %s HTTP %d", target, resp.StatusCode)
-			continue
-		}
-		return base, string(data), resp.StatusCode, nil
+		return base, data, status, nil
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("rezka: HTTP %d", lastStatus)

@@ -26,6 +26,7 @@ type Config struct {
 	VaultToken        string
 	KodikToken        string
 	RezkaCookie       string
+	RezkaSNIFronting  string
 	CollapsToken      string
 	AllohaToken       string
 	AllohaSecretToken string
@@ -59,6 +60,7 @@ func FromLookup(get func(string) string) Config {
 		VaultToken:        strings.TrimSpace(get("VAULT_TOKEN")),
 		KodikToken:        strings.TrimSpace(get("KODIK_TOKEN")),
 		RezkaCookie:       strings.TrimSpace(get("REZKA_COOKIE")),
+		RezkaSNIFronting:  strings.TrimSpace(get("REZKA_SNI_FRONTING")),
 		CollapsToken:      strings.TrimSpace(get("COLLAPS_TOKEN")),
 		AllohaToken:       strings.TrimSpace(get("ALLOHA_TOKEN")),
 		AllohaSecretToken: strings.TrimSpace(get("ALLOHA_SECRET_TOKEN")),

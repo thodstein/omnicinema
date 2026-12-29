@@ -324,7 +324,7 @@
       "supports_dub_selection": true,
       "mirror_auto_resolve": true,
       "base_url": "https://rezka.ag",
-      "mirrors": ["https://hdrezka.ag"],
+      "mirrors": ["https://hdrezka.ag", "https://hdrezka-home.tv"],
       "cookie_env": "REZKA_COOKIE",
       "enabled": true
     },

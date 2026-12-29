@@ -2,8 +2,11 @@ package balancers
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -116,6 +119,80 @@ func TestRezkaMovieSeriesAndMirrorFallback(t *testing.T) {
 	}
 	if lastForm["action"] != "get_stream" || lastForm["season"] != "1" || lastForm["episode"] != "2" {
 		t.Fatalf("get_stream form mismatch: %+v", lastForm)
+	}
+}
+
+func TestRezkaSolvesAnubisChallenge(t *testing.T) {
+	const randomData = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	challengeHTML := fmt.Sprintf(`<!doctype html><html><head><title>Проверяем, что вы не робот!</title></head><body><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"fast","difficulty":2},"challenge":{"id":"ch-1","method":"fast","randomData":%q,"difficulty":2}}</script></body></html>`, randomData)
+	passes := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search/":
+			_, _ = io.WriteString(w, `<div class="b-content__inline_item"><a href="/films/123-dune.html">Дюна</a><div>2021</div></div>`)
+		case "/films/123-dune.html":
+			if c, err := r.Cookie("anubis-pass"); err != nil || c.Value != "ok" {
+				http.SetCookie(w, &http.Cookie{Name: "anubis-verification", Value: "v1", Path: "/"})
+				_, _ = io.WriteString(w, challengeHTML)
+				return
+			}
+			_, _ = io.WriteString(w, `<div><input type="hidden" id="ctrl_favs" value="fav-1" /><a href="#" data-translator_id="87">Дубляж</a><script>initCDNSeriesEvents(123, 87, 1, 1)</script></div>`)
+		case rezkaAnubisAPI:
+			q := r.URL.Query()
+			if q.Get("id") != "ch-1" || q.Get("redir") != "/" {
+				http.Error(w, "bad challenge params", http.StatusBadRequest)
+				return
+			}
+			if c, err := r.Cookie("anubis-verification"); err != nil || c.Value != "v1" {
+				http.Error(w, "missing verification cookie", http.StatusBadRequest)
+				return
+			}
+			sum := sha256.Sum256([]byte(randomData + q.Get("nonce")))
+			if want := hex.EncodeToString(sum[:]); q.Get("response") != want || !strings.HasPrefix(want, "00") {
+				http.Error(w, "bad solution", http.StatusBadRequest)
+				return
+			}
+			if q.Get("elapsedTime") == "" {
+				http.Error(w, "missing elapsedTime", http.StatusBadRequest)
+				return
+			}
+			passes++
+			http.SetCookie(w, &http.Cookie{Name: "anubis-pass", Value: "ok", Path: "/"})
+			http.Redirect(w, r, "/", http.StatusFound)
+		case "/ajax/get_cdn_series/":
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if c, err := r.Cookie("anubis-pass"); err != nil || c.Value != "ok" {
+				http.Error(w, "missing pass cookie", http.StatusForbidden)
+				return
+			}
+			_ = r.ParseForm()
+			if r.Form.Get("action") != "get_movie" || r.Form.Get("id") != "123" || r.Form.Get("translator_id") != "87" || r.Form.Get("favs") != "fav-1" {
+				http.Error(w, "unexpected form", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"url":      encodeRezkaFixture("[1080p]https://cdn.example/rezka/1080.m3u8"),
+				"subtitle": "[Русские](https://sub.example/rezka.vtt)",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	adapter := NewRezka(server.URL, nil, "", "rezka_adapter", server.Client())
+	options, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{Title: "Дюна", Year: 2021})
+	if err != nil {
+		t.Fatalf("SearchRequest with Anubis: %v", err)
+	}
+	if passes != 1 {
+		t.Fatalf("pass-challenge calls = %d, want 1", passes)
+	}
+	if len(options) != 1 || options[0].PlayURL != "https://cdn.example/rezka/1080.m3u8" || options[0].Quality != "1080p" {
+		t.Fatalf("unexpected options: %+v", options)
 	}
 }
 
