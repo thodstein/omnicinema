@@ -896,6 +896,10 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
 - **Внешние ограничения:** без изменений (физического arm64-устройства, Docker engine/WSL и WARP нет; ключи
   `KP_API_KEY`, `TRAKT_CLIENT_ID`, `ALLOHA_SECRET_TOKEN`, `REZKA_COOKIE` — у владельца; Rezka live с локального IP требует
   RU/CIS-прокси без VPN-флага или cookie `hdrezka.sb`).
+- **CI (`40bca0f`, run 52432365662):** все 8 job'ов `success` (Guards, Flutter analyze & tests, Go Hub с
+  `go test -race -count=1 -timeout 15m ./...`, Docker build, Version metadata, Web/PWA, Windows x64, Android Mobile+TV
+  APK, Publish Release & update manifest). Опубликован build **41** (`auto-latest` + ветка `updates`): `version=0.1.0`,
+  `channel=beta`, `released_at=2026-12-29T02:28:50Z`, Ed25519 `key_id=omnicinema-1`.
 
 ## Шаблон записи о закрытии этапа
 
