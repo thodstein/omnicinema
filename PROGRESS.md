@@ -937,6 +937,10 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
   Приключения, Семейный», overview 699 символов); `/catalog/similar?profile_type=standard&exclude_id=tmdb:791523&...&limit=6`
   — 6 рекомендаций («Кот в шляпе», «Одиссея», «Рамаяна. Возрождение легенды», «Джуманджи: Великий побег» и др.);
   `/torrents/stop` с `bad!` — HTTP 400, с dummy-hash `0123…4567` — 200 `{stopped: true, hash}` (TorrServer MatriX).
+- **CI (`4b70211`, run `52599331402`):** все 8 job'ов `success` (Version metadata, Guards & harness checks, Go Hub с
+  `go test -race`, Docker build, Flutter analyze & tests, Web/PWA, Windows x64, Android Mobile+TV APK, Publish Release
+  & update manifest). Опубликован build **45** (`auto-latest` + ветка `updates`): `version=0.1.0`, `channel=beta`,
+  `released_at=2026-12-29T19:52:52Z`, Ed25519 `key_id=omnicinema-1`.
 - **Внешние ограничения:** без изменений (физическое arm64-устройство, Docker engine/WSL, WARP, ключи владельца
   `KP_API_KEY`/`TRAKT_CLIENT_ID`/`ALLOHA_SECRET_TOKEN`/`REZKA_COOKIE`, Rezka live с локального IP).
 
