@@ -129,6 +129,60 @@ type tmdbItem struct {
 	Adult         bool     `json:"adult"`
 	OriginCountry []string `json:"origin_country"`
 	GenreIDs      []int    `json:"genre_ids"`
+	Overview      string   `json:"overview"`
+}
+
+// tmdbGenresRU maps TMDB genre ids to Russian names (TZ localization).
+var tmdbGenresRU = map[int]string{
+	28:    "Боевик",
+	12:    "Приключения",
+	16:    "Мультфильм",
+	35:    "Комедия",
+	80:    "Криминал",
+	99:    "Документальный",
+	18:    "Драма",
+	10751: "Семейный",
+	14:    "Фэнтези",
+	36:    "История",
+	27:    "Ужасы",
+	10402: "Музыка",
+	9648:  "Детектив",
+	10749: "Мелодрама",
+	878:   "Фантастика",
+	10770: "ТВ-фильм",
+	53:    "Триллер",
+	10752: "Военный",
+	37:    "Вестерн",
+	10759: "Боевик и приключения",
+	10762: "Детский",
+	10763: "Новости",
+	10764: "Реалити",
+	10765: "Фантастика и фэнтези",
+	10766: "Мыльная опера",
+	10767: "Ток-шоу",
+	10768: "Война и политика",
+}
+
+// genreNames converts TMDB genre ids into Russian genre names, skipping
+// unknown ids and duplicates while preserving the source order.
+func genreNames(ids []int) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		name, ok := tmdbGenresRU[id]
+		if !ok || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 type tmdbResponse struct {
@@ -682,6 +736,8 @@ func toCard(item tmdbItem) catalog.MediaCard {
 		RatingTMDB:  item.VoteAverage,
 		PosterURL:   imageURL(defaultImageBase, item.PosterPath),
 		BackdropURL: imageURL(backdropBase, item.BackdropPath),
+		Overview:    strings.TrimSpace(item.Overview),
+		Genres:      genreNames(item.GenreIDs),
 	}
 	if item.MediaType == "tv" {
 		card.MediaType = "series"
@@ -712,6 +768,8 @@ func toDoramaCard(item tmdbItem) catalog.MediaCard {
 		RatingTMDB:    item.VoteAverage,
 		PosterURL:     imageURL(defaultImageBase, item.PosterPath),
 		BackdropURL:   imageURL(backdropBase, item.BackdropPath),
+		Overview:      strings.TrimSpace(item.Overview),
+		Genres:        genreNames(item.GenreIDs),
 	}
 }
 

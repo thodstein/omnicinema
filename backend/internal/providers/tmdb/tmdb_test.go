@@ -25,8 +25,8 @@ func TestSearchAndHomeAgainstFixture(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"results":[
-				{"id":438631,"media_type":"movie","title":"Дюна","original_title":"Dune","release_date":"2021-09-15","vote_average":7.8,"poster_path":"/dune.jpg","backdrop_path":"/dune_bg.jpg","adult":false},
-				{"id":90228,"media_type":"tv","name":"Дюна: Пророчество","original_name":"Dune: Prophecy","first_air_date":"2024-11-17","vote_average":7.1,"poster_path":"/prophecy.jpg","adult":false},
+				{"id":438631,"media_type":"movie","title":"Дюна","original_title":"Dune","release_date":"2021-09-15","vote_average":7.8,"poster_path":"/dune.jpg","backdrop_path":"/dune_bg.jpg","adult":false,"overview":"  Пустынная планета  ","genre_ids":[878,28,878,999999]},
+				{"id":90228,"media_type":"tv","name":"Дюна: Пророчество","original_name":"Dune: Prophecy","first_air_date":"2024-11-17","vote_average":7.1,"poster_path":"/prophecy.jpg","adult":false,"overview":"Сериал о прошлом","genre_ids":[18,10765]},
 				{"id":999,"media_type":"person","name":"Тимоти Шаламе"},
 				{"id":666,"media_type":"movie","title":"Adult film","adult":true}
 			]}`))
@@ -63,9 +63,18 @@ func TestSearchAndHomeAgainstFixture(t *testing.T) {
 	if !strings.HasPrefix(movie.PosterURL, "https://image.tmdb.org/t/p/w500/") {
 		t.Fatalf("poster url = %q", movie.PosterURL)
 	}
+	if movie.Overview != "Пустынная планета" {
+		t.Fatalf("overview = %q", movie.Overview)
+	}
+	if len(movie.Genres) != 2 || movie.Genres[0] != "Фантастика" || movie.Genres[1] != "Боевик" {
+		t.Fatalf("genres = %v, want [Фантастика Боевик]", movie.Genres)
+	}
 	series := cards[1]
 	if series.MediaType != "series" || series.Category != "series" || series.Title != "Дюна: Пророчество" || series.Year != 2024 {
 		t.Fatalf("unexpected series card: %+v", series)
+	}
+	if series.Overview != "Сериал о прошлом" || len(series.Genres) != 2 || series.Genres[0] != "Драма" || series.Genres[1] != "Фантастика и фэнтези" {
+		t.Fatalf("unexpected series overview/genres: %+v", series)
 	}
 
 	shelves, err := client.Home(context.Background(), "")
@@ -102,6 +111,37 @@ func TestErrorsAreReported(t *testing.T) {
 	noKey := New(server.URL, "", "", server.Client())
 	if _, err := noKey.Search(context.Background(), "q", 5); err == nil {
 		t.Fatal("missing API key must fail without network call")
+	}
+}
+
+func TestGenreNamesMapping(t *testing.T) {
+	if got := genreNames(nil); got != nil {
+		t.Fatalf("nil ids => %v, want nil", got)
+	}
+	if got := genreNames([]int{999999, 0, -1}); got != nil {
+		t.Fatalf("unknown ids => %v, want nil", got)
+	}
+	got := genreNames([]int{28, 12, 28, 16, 35})
+	want := []string{"Боевик", "Приключения", "Мультфильм", "Комедия"}
+	if len(got) != len(want) {
+		t.Fatalf("genres = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("genres[%d] = %q, want %q (full %v)", i, got[i], want[i], got)
+		}
+	}
+	for id, wantName := range map[int]string{
+		80: "Криминал", 99: "Документальный", 18: "Драма", 10751: "Семейный",
+		14: "Фэнтези", 36: "История", 27: "Ужасы", 10402: "Музыка",
+		9648: "Детектив", 10749: "Мелодрама", 878: "Фантастика", 10770: "ТВ-фильм",
+		53: "Триллер", 10752: "Военный", 37: "Вестерн", 10759: "Боевик и приключения",
+		10762: "Детский", 10763: "Новости", 10764: "Реалити", 10765: "Фантастика и фэнтези",
+		10766: "Мыльная опера", 10767: "Ток-шоу", 10768: "Война и политика",
+	} {
+		if name := tmdbGenresRU[id]; name != wantName {
+			t.Fatalf("genre %d = %q, want %q", id, name, wantName)
+		}
 	}
 }
 

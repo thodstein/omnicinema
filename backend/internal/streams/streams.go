@@ -888,12 +888,22 @@ func torrentStatsFromStatus(found TorrentStatus) TorrentStats {
 
 var torrentHashPattern = regexp.MustCompile(`^[A-Za-z0-9]{8,64}$`)
 
+// NormalizeTorrentHash trims, lowercases and validates a torrent hash
+// (8..64 alphanumeric characters).
+func NormalizeTorrentHash(hash string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(hash))
+	if !torrentHashPattern.MatchString(normalized) {
+		return "", ErrInvalidTorrentHash
+	}
+	return normalized, nil
+}
+
 // Stats returns the live TorrServer cache state for an active torrent hash.
 // The bool result is false when the torrent is not registered in TorrServer.
 func (s *Streamer) Stats(ctx context.Context, hash string) (TorrentStats, bool, error) {
-	hash = strings.ToLower(strings.TrimSpace(hash))
-	if !torrentHashPattern.MatchString(hash) {
-		return TorrentStats{}, false, ErrInvalidTorrentHash
+	hash, err := NormalizeTorrentHash(hash)
+	if err != nil {
+		return TorrentStats{}, false, err
 	}
 	if s.client == nil || s.client.baseURL == "" {
 		return TorrentStats{}, false, errors.New("TORRSERVER_URL не задан")
@@ -941,10 +951,15 @@ func pickTorrentFileIndex(files []TorrentFile) int {
 	return bestAnyID
 }
 
-// Stop removes a torrent from TorrServer and frees its RAM buffer.
+// Stop removes a torrent from TorrServer and frees its RAM buffer. The hash is
+// normalized (trim/lowercase) and validated before any network call.
 func (s *Streamer) Stop(ctx context.Context, hash string) error {
+	normalized, err := NormalizeTorrentHash(hash)
+	if err != nil {
+		return err
+	}
 	if s.client == nil {
 		return errors.New("TorrServer не настроен")
 	}
-	return s.client.Remove(ctx, hash)
+	return s.client.Remove(ctx, normalized)
 }

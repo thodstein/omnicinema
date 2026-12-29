@@ -27,7 +27,10 @@ class WatchProgress extends Table {
   Set<Column> get primaryKey => {key};
 }
 
-/// Favorites / bookmarks (local library) per profile.
+/// Favorites / watchlist (local library) per profile.
+///
+/// `listType` distinguishes favorites (`favorite`) from "watch later"
+/// (`watchlist`). Existing rows default to favorites (migration v4).
 class Bookmarks extends Table {
   TextColumn get key => text()();
   TextColumn get profileType => text()();
@@ -38,6 +41,7 @@ class Bookmarks extends Table {
   TextColumn get category => text().withDefault(const Constant(''))();
   TextColumn get imdbId => text().withDefault(const Constant(''))();
   IntColumn get year => integer().withDefault(const Constant(0))();
+  TextColumn get listType => text().withDefault(const Constant('favorite'))();
   IntColumn get createdAt => integer()();
 
   @override
@@ -137,7 +141,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -161,6 +165,11 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(localizationCache, localizationCache.voiceFormat);
         await m.addColumn(localizationCache, localizationCache.voiceCues);
         await m.createTable(localizationClips);
+      }
+      // v4: favorites and "watch later" share the bookmarks table; legacy
+      // rows become favorites.
+      if (from < 4) {
+        await m.addColumn(bookmarks, bookmarks.listType);
       }
     },
     beforeOpen: (details) async {

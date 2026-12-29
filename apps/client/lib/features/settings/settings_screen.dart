@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_config.dart';
 import '../../core/app_version.dart';
+import '../../ui/theme_controller.dart';
 import '../account/account_card.dart';
 import '../account/account_controller.dart';
 import '../localization/localization_controller.dart';
@@ -9,6 +12,7 @@ import '../localization/localization_models.dart';
 import '../localization/localization_screen.dart';
 import '../profiles/pin_dialogs.dart';
 import '../profiles/profile_controller.dart';
+import 'playback_preferences.dart';
 import '../updates/update_controller.dart';
 import '../updates/update_manifest.dart';
 import '../vpn/vpn_controller.dart';
@@ -25,6 +29,8 @@ class SettingsScreen extends StatelessWidget {
     required this.accountController,
     this.localizationController,
     this.profileController,
+    this.themeController,
+    this.playbackPreferencesStore,
     this.kidsMode = false,
     this.vpnGeneratorControllerFactory,
   });
@@ -34,6 +40,8 @@ class SettingsScreen extends StatelessWidget {
   final AccountController accountController;
   final LocalizationController? localizationController;
   final ProfileController? profileController;
+  final ThemeController? themeController;
+  final PlaybackPreferencesStore? playbackPreferencesStore;
   final bool kidsMode;
 
   /// Optional factory for tests/DI of the VPN profile generator screen.
@@ -78,6 +86,12 @@ class SettingsScreen extends StatelessWidget {
               const SizedBox(height: 16),
             ],
             AccountCard(controller: accountController),
+            const SizedBox(height: 16),
+            if (themeController != null) ...[
+              _AppearanceCard(controller: themeController!),
+              const SizedBox(height: 16),
+            ],
+            _PlaybackPreferencesCard(store: playbackPreferencesStore),
             const SizedBox(height: 16),
             _AboutCard(version: updateController.service.currentVersion),
           ],
@@ -185,6 +199,226 @@ class _ProfilesCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AppearanceCard extends StatelessWidget {
+  const _AppearanceCard({required this.controller});
+
+  final ThemeController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) => _SectionCard(
+        title: 'Оформление',
+        icon: Icons.palette_outlined,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Тема интерфейса: «Тёмная» подходит для просмотра в затемнённой '
+              'комнате, «Светлая» — для дневного использования.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SegmentedButton<AppThemePreference>(
+                key: const ValueKey('appearance-theme-segmented'),
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: AppThemePreference.system,
+                    label: Text('Системная'),
+                    icon: Icon(Icons.brightness_auto),
+                  ),
+                  ButtonSegment(
+                    value: AppThemePreference.dark,
+                    label: Text('Тёмная'),
+                    icon: Icon(Icons.dark_mode_outlined),
+                  ),
+                  ButtonSegment(
+                    value: AppThemePreference.light,
+                    label: Text('Светлая'),
+                    icon: Icon(Icons.light_mode_outlined),
+                  ),
+                ],
+                selected: {controller.preference},
+                onSelectionChanged: (selection) {
+                  unawaited(controller.setPreference(selection.first));
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlaybackPreferencesCard extends StatefulWidget {
+  const _PlaybackPreferencesCard({this.store});
+
+  final PlaybackPreferencesStore? store;
+
+  @override
+  State<_PlaybackPreferencesCard> createState() =>
+      _PlaybackPreferencesCardState();
+}
+
+class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
+  late final PlaybackPreferencesStore _store;
+  final TextEditingController _studioController = TextEditingController();
+  String _quality = '';
+  bool _autoSkipIntro = false;
+  bool _loading = true;
+  bool _saving = false;
+
+  static const _qualities = <(String, String)>[
+    ('', 'Авто (по рейтингу Hub)'),
+    ('4K', '4K (DV / HDR / UHD)'),
+    ('1080p', '1080p'),
+    ('720p', '720p'),
+    ('SD', 'SD'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _store = widget.store ?? MemoryPlaybackPreferencesStore();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _studioController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final prefs = await _store.load();
+      if (!mounted) return;
+      setState(() {
+        _studioController.text = prefs.preferredStudio;
+        _quality = _qualities.any((e) => e.$1 == prefs.preferredQuality)
+            ? prefs.preferredQuality
+            : '';
+        _autoSkipIntro = prefs.autoSkipIntro;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    await _store.save(
+      PlaybackPreferences(
+        preferredStudio: _studioController.text.trim(),
+        preferredQuality: _quality,
+        autoSkipIntro: _autoSkipIntro,
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('Настройки воспроизведения сохранены')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return _SectionCard(
+      title: 'Воспроизведение и озвучка',
+      icon: Icons.tune,
+      child: _loading
+          ? const LinearProgressIndicator()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Любимая студия озвучки передаётся Hub при подборе потоков '
+                  'и получает приоритет в скоринге (+50). Качество сортирует '
+                  'найденные источники, не скрывая остальные.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('playback-studio-field'),
+                  controller: _studioController,
+                  maxLength: 120,
+                  decoration: const InputDecoration(
+                    labelText: 'Любимая студия озвучки / фандаба',
+                    hintText: 'Например: Дубляж, AniLibria, LostFilm',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Предпочитаемое качество',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                    DropdownButton<String>(
+                      key: const ValueKey('playback-quality-dropdown'),
+                      value: _quality,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final item in _qualities)
+                          DropdownMenuItem(
+                            value: item.$1,
+                            child: Text(item.$2),
+                          ),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _quality = value ?? ''),
+                    ),
+                  ],
+                ),
+                SwitchListTile(
+                  key: const ValueKey('playback-autoskip-switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Автоматически пропускать интро'),
+                  subtitle: const Text(
+                    'Скип заставки по маркерам TheIntroDB и главам MKV',
+                  ),
+                  value: _autoSkipIntro,
+                  onChanged: (value) => setState(() => _autoSkipIntro = value),
+                ),
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    key: const ValueKey('playback-save-button'),
+                    onPressed: _saving ? null : () => unawaited(_save()),
+                    icon: _saving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save_outlined),
+                    label: const Text('Сохранить'),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }

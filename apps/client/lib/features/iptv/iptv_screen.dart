@@ -47,6 +47,7 @@ class _IptvScreenState extends State<IptvScreen> {
       _snack('У канала нет воспроизводимых зеркал');
       return;
     }
+    unawaited(_c.markPlayed(channel.id));
     await widget.onPlay(_c.buildPlaybackRequest(channel));
   }
 
@@ -65,6 +66,7 @@ class _IptvScreenState extends State<IptvScreen> {
       );
       return;
     }
+    unawaited(_c.markPlayed(channel.id));
     await widget.onPlay(
       _c.buildPlaybackRequest(channel, catchupProgram: program),
     );
@@ -177,13 +179,31 @@ class _IptvScreenState extends State<IptvScreen> {
                           ),
                         ],
                       ),
-                      if (_c.groups.isNotEmpty) ...[
+                      if (_c.groups.isNotEmpty ||
+                          _c.recentChannels.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         SizedBox(
                           height: 38,
                           child: ListView(
                             scrollDirection: Axis.horizontal,
                             children: [
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: FilterChip(
+                                  key: const ValueKey('iptv-favorites-filter'),
+                                  avatar: Icon(
+                                    _c.favoritesOnly
+                                        ? Icons.star
+                                        : Icons.star_border,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    'Избранные (${_c.favorites.length})',
+                                  ),
+                                  selected: _c.favoritesOnly,
+                                  onSelected: _c.setFavoritesOnly,
+                                ),
+                              ),
                               Padding(
                                 padding: const EdgeInsets.only(right: 8),
                                 child: ChoiceChip(
@@ -199,6 +219,42 @@ class _IptvScreenState extends State<IptvScreen> {
                                     label: Text(group),
                                     selected: _c.selectedGroup == group,
                                     onSelected: (_) => _c.setGroup(group),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (_c.recentChannels.isNotEmpty &&
+                          !_c.favoritesOnly &&
+                          _c.selectedGroup.isEmpty &&
+                          _c.query.trim().isEmpty) ...[
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          height: 36,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Center(
+                                  child: Text(
+                                    'Недавние:',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall,
+                                  ),
+                                ),
+                              ),
+                              for (final channel in _c.recentChannels)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: ActionChip(
+                                    key: ValueKey('iptv-recent-${channel.id}'),
+                                    avatar: const Icon(Icons.history, size: 16),
+                                    label: Text(channel.name),
+                                    onPressed: () =>
+                                        unawaited(_playLive(channel)),
                                   ),
                                 ),
                             ],
@@ -398,7 +454,20 @@ class _IptvScreenState extends State<IptvScreen> {
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 4),
+              IconButton(
+                key: ValueKey('iptv-fav-${channel.id}'),
+                tooltip: _c.isFavorite(channel.id)
+                    ? 'Убрать из избранного'
+                    : 'В избранное',
+                onPressed: () => unawaited(_c.toggleFavorite(channel.id)),
+                icon: Icon(
+                  _c.isFavorite(channel.id) ? Icons.star : Icons.star_border,
+                  color: _c.isFavorite(channel.id)
+                      ? theme.colorScheme.tertiary
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
               Icon(Icons.play_circle_fill, color: theme.colorScheme.primary),
             ],
           ),

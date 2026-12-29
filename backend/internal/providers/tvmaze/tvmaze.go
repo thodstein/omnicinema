@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -21,6 +23,40 @@ const (
 	defaultLimit = 20
 	userAgent    = "OmniCinema-Hub/1.0"
 )
+
+var htmlTagPattern = regexp.MustCompile(`(?s)<[^>]*>`)
+
+// cleanSummary strips HTML tags/entities from the TVMaze summary and
+// collapses whitespace so the overview fits the MediaCard contract.
+func cleanSummary(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	stripped := htmlTagPattern.ReplaceAllString(raw, " ")
+	unescaped := html.UnescapeString(stripped)
+	return strings.Join(strings.Fields(unescaped), " ")
+}
+
+func cleanGenres(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 // Client is a TVMaze public API client.
 type Client struct {
@@ -153,6 +189,8 @@ func toCard(s show) (catalog.MediaCard, bool) {
 		OriginalTitle: name,
 		Year:          parseYear(s.Premiered),
 		PosterURL:     poster,
+		Overview:      cleanSummary(s.Summary),
+		Genres:        cleanGenres(s.Genres),
 	}
 	if imdb := strings.TrimSpace(s.Externals.IMDB); imdb != "" {
 		card.IMDBID = &imdb

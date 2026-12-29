@@ -56,6 +56,10 @@ components:
         rating_source: { type: string }
         poster_url: { type: string }
         backdrop_url: { type: string }
+        overview: { type: string }
+        genres:
+          type: array
+          items: { type: string }
         age_rating: { type: string }
         source_url: { type: string }
         ai_engine_tags:
@@ -249,6 +253,61 @@ paths:
         "200":
           description: Search results merged and deduplicated across metadata providers.
 
+  /catalog/similar:
+    get:
+      summary: Similar media recommendations for a profile
+      parameters:
+        - name: profile_type
+          in: query
+          required: true
+          schema: { type: string, enum: [standard, kids] }
+        - name: category
+          in: query
+          schema:
+            {
+              type: string,
+              enum:
+                [
+                  all,
+                  movies,
+                  series,
+                  doramas,
+                  ai_series,
+                  kids,
+                  concerts,
+                  clips,
+                ],
+            }
+        - name: exclude_id
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: media_type
+          in: query
+          schema: { type: string, maxLength: 40 }
+        - name: genre
+          in: query
+          schema: { type: string, maxLength: 60 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 30, default: 12 }
+      responses:
+        "200":
+          description: Ranked list of similar MediaCard items.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/MediaCard" }
+                  total: { type: integer }
+        "400":
+          description: Invalid query parameters.
+        "502":
+          description: Catalog providers unavailable.
+
   /streams/resolve:
     post:
       summary: Parallel multi-source stream lookup (Torrents + Balancers + Direct)
@@ -322,6 +381,38 @@ paths:
           description: Missing or invalid hash.
         "404":
           description: Torrent is not registered in TorrServer.
+
+  /torrents/stop:
+    post:
+      summary: Stop a torrent in TorrServer and free its RAM cache
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hash]
+              properties:
+                hash: { type: string, pattern: "^[A-Za-z0-9]{8,64}$" }
+      responses:
+        "200":
+          description: Torrent stopped; the hash is returned in lowercase.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stopped, hash]
+                properties:
+                  stopped: { type: boolean }
+                  hash: { type: string }
+        "400":
+          description: Missing or invalid hash.
+        "413":
+          description: Body too large.
+        "502":
+          description: TorrServer unavailable.
+        "503":
+          description: TorrServer is not configured.
 
   /iptv/channels:
     get:

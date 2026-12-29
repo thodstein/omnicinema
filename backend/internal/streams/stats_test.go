@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -72,5 +74,73 @@ func TestStreamerStatsPropagatesTorrServerErrors(t *testing.T) {
 	streamer := NewStreamer(NewTorrServer(server.URL, server.Client()))
 	if _, _, err := streamer.Stats(context.Background(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err == nil {
 		t.Fatal("expected TorrServer error")
+	}
+}
+
+func TestStreamerStopValidatesAndNormalizesHash(t *testing.T) {
+	var mu sync.Mutex
+	var received []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/torrents" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		var payload struct {
+			Action string `json:"action"`
+			Hash   string `json:"hash"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if payload.Action != "drop" {
+			http.Error(w, "bad action", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		received = append(received, payload.Hash)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	streamer := NewStreamer(NewTorrServer(server.URL, server.Client()))
+
+	for _, invalid := range []string{"", "   ", "short", "bad hash!", strings.Repeat("a", 65), "hash/with/slash"} {
+		if err := streamer.Stop(context.Background(), invalid); !errors.Is(err, ErrInvalidTorrentHash) {
+			t.Fatalf("Stop(%q) err = %v, want ErrInvalidTorrentHash", invalid, err)
+		}
+	}
+	mu.Lock()
+	if len(received) != 0 {
+		mu.Unlock()
+		t.Fatalf("invalid hashes must not reach TorrServer: %v", received)
+	}
+	mu.Unlock()
+
+	upper := "  ABCDEF0123456789ABCDEF0123456789ABCDEF01  "
+	if err := streamer.Stop(context.Background(), upper); err != nil {
+		t.Fatalf("Stop(valid): %v", err)
+	}
+	// Idempotent repeated stop.
+	if err := streamer.Stop(context.Background(), upper); err != nil {
+		t.Fatalf("second Stop: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 2 || received[0] != "abcdef0123456789abcdef0123456789abcdef01" || received[1] != received[0] {
+		t.Fatalf("received hashes = %v, want lowercase hash twice", received)
+	}
+
+	noClient := NewStreamer(nil)
+	if err := noClient.Stop(context.Background(), "abcdef0123456789abcdef0123456789abcdef01"); err == nil {
+		t.Fatal("Stop without TorrServer client must fail")
+	}
+}
+
+func TestNormalizeTorrentHash(t *testing.T) {
+	hash, err := NormalizeTorrentHash("  AbCdEf01  ")
+	if err != nil || hash != "abcdef01" {
+		t.Fatalf("NormalizeTorrentHash = %q, %v", hash, err)
+	}
+	if _, err := NormalizeTorrentHash(""); !errors.Is(err, ErrInvalidTorrentHash) {
+		t.Fatalf("empty hash err = %v", err)
 	}
 }

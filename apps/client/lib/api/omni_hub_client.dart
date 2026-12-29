@@ -147,6 +147,61 @@ class OmniHubClient {
         .toList(growable: false);
   }
 
+  Future<List<MediaCard>> similar(
+    HubSettings settings, {
+    required String profileType,
+    String? category,
+    String excludeId = '',
+    String mediaType = '',
+    String genre = '',
+    int limit = 12,
+  }) async {
+    final params = <String, String>{
+      'profile_type': profileType,
+      'limit': '$limit',
+    };
+    if (category != null && category.trim().isNotEmpty) {
+      params['category'] = category.trim();
+    }
+    if (excludeId.trim().isNotEmpty) {
+      params['exclude_id'] = excludeId.trim();
+    }
+    if (mediaType.trim().isNotEmpty) {
+      params['media_type'] = mediaType.trim();
+    }
+    if (genre.trim().isNotEmpty) {
+      params['genre'] = genre.trim();
+    }
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/catalog/similar', params),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось загрузить похожие материалы',
+    );
+    final raw = (payload['items'] as List?) ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(MediaCard.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<void> stopTorrent(HubSettings settings, {required String hash}) async {
+    final clean = hash.trim();
+    if (clean.isEmpty) return;
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/torrents/stop'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode({'hash': clean}),
+        )
+        .timeout(const Duration(seconds: 10));
+    await _decodeJson(response, 'Не удалось освободить буфер TorrServer');
+  }
+
   Future<List<StreamOption>> resolveStreams(
     HubSettings settings,
     ResolveRequest request,

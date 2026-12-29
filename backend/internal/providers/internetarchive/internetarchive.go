@@ -4,10 +4,12 @@
 package internetarchive
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -19,6 +21,38 @@ import (
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 )
+
+var htmlTagPattern = regexp.MustCompile(`(?s)<[^>]*>`)
+
+// cleanOverview strips HTML markup/entities from archive.org descriptions.
+func cleanOverview(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	stripped := htmlTagPattern.ReplaceAllString(raw, " ")
+	return strings.Join(strings.Fields(html.UnescapeString(stripped)), " ")
+}
+
+func cleanGenres(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 const (
 	defaultLimit = 20
@@ -107,6 +141,7 @@ type Item struct {
 	Title       string
 	Year        int
 	Description string
+	Genres      []string
 	Language    string
 	Downloads   int
 }
@@ -189,7 +224,7 @@ func (c *Client) collectionQuery() string {
 func (c *Client) query(ctx context.Context, q string, rows int, sortClause string) ([]Item, error) {
 	params := url.Values{}
 	params.Set("q", q)
-	for _, field := range []string{"identifier", "title", "year", "description", "language", "downloads"} {
+	for _, field := range []string{"identifier", "title", "year", "description", "subject", "language", "downloads"} {
 		params.Add("fl[]", field)
 	}
 	params.Set("rows", strconv.Itoa(rows))
@@ -224,12 +259,13 @@ func (c *Client) query(ctx context.Context, q string, rows int, sortClause strin
 	var payload struct {
 		Response struct {
 			Docs []struct {
-				Identifier  flexString `json:"identifier"`
-				Title       flexString `json:"title"`
-				Year        flexInt    `json:"year"`
-				Description flexString `json:"description"`
-				Language    flexString `json:"language"`
-				Downloads   flexInt    `json:"downloads"`
+				Identifier  flexString  `json:"identifier"`
+				Title       flexString  `json:"title"`
+				Year        flexInt     `json:"year"`
+				Description flexString  `json:"description"`
+				Subject     flexSubject `json:"subject"`
+				Language    flexString  `json:"language"`
+				Downloads   flexInt     `json:"downloads"`
 			} `json:"docs"`
 		} `json:"response"`
 	}
@@ -248,6 +284,7 @@ func (c *Client) query(ctx context.Context, q string, rows int, sortClause strin
 			Title:       title,
 			Year:        int(doc.Year),
 			Description: strings.TrimSpace(string(doc.Description)),
+			Genres:      cleanGenres([]string(doc.Subject)),
 			Language:    strings.TrimSpace(string(doc.Language)),
 			Downloads:   int(doc.Downloads),
 		})
@@ -448,6 +485,8 @@ func (c *Client) toCard(item Item) catalog.MediaCard {
 		Year:          item.Year,
 		PosterURL:     c.baseURL + "/services/img/" + url.PathEscape(item.Identifier),
 		SourceURL:     c.baseURL + "/details/" + url.PathEscape(item.Identifier),
+		Overview:      cleanOverview(item.Description),
+		Genres:        cleanGenres(item.Genres),
 	}
 }
 
@@ -546,6 +585,48 @@ func (f *flexString) UnmarshalJSON(data []byte) error {
 	}
 	*f = flexString(string(data))
 	return nil
+}
+
+// flexSubject accepts archive.org subjects given either as a delimited string
+// or as an array of strings.
+type flexSubject []string
+
+func (s *flexSubject) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*s = nil
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return nil
+		}
+		*s = splitSubjects(value)
+	case '[':
+		var list []flexString
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(list))
+		for _, entry := range list {
+			out = append(out, splitSubjects(string(entry))...)
+		}
+		*s = out
+	}
+	return nil
+}
+
+func splitSubjects(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == ',' })
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 type flexInt int

@@ -901,6 +901,45 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
   APK, Publish Release & update manifest). Опубликован build **41** (`auto-latest` + ветка `updates`): `version=0.1.0`,
   `channel=beta`, `released_at=2026-12-29T02:28:50Z`, Ed25519 `key_id=omnicinema-1`.
 
+### 2026-12-30 — четвёртая волна: доноры из open source, метаданные/рекомендации, библиотека, плеер и IPTV
+
+- **Доноры и анализ:** создан `docs/11_OPEN_SOURCE_DONORS.md` — доноры из документации проекта + разбор 10
+  GitHub-аналогов (Stremio Web, Jellyfin Web, CloudStream, Kazumi, Nova, LibreTV, Lampa, Kodi, TVBoxOSC, Mihon) с
+  матрицей заимствованных UX-паттернов и отклонённых практик (произвольные XPath/URL, addon-runtime, Python/JAR).
+- **Hub:** `MediaCard` расширен `overview`/`genres` (TMDB с русскими жанрами, YTS, TVMaze, AniList, Kitsu,
+  AniLibria, Internet Archive); новый `GET /api/v1/catalog/similar` (`catalog.Service.Similar`: взвешенный скоринг
+  тип/категория/жанры/год, kids fail-closed, `exclude_id`, `limit` 1–30) и `POST /api/v1/torrents/stop`
+  (`streams.NormalizeTorrentHash` + `Streamer.Stop`, MatriX drop / legacy remove, 200 `{stopped,hash}`); контракт
+  `backend/api/openapi.yaml` дополнен. Тесты: `catalog/similar_test.go`, `api/similar_test.go`,
+  `api/torrents_stop_test.go`, `streams/stats_test.go`, обновлены тесты провайдеров.
+- **Клиент — оформление и каталог:** новые токены `ui/theme.dart` (обсидиан + фиолетовый/янтарный/бирюзовый,
+  типографика, темы компонентов), `ThemeController` (system/dark/light) + карточка «Оформление»; hero-баннер по
+  backdrop (standard, Kids без баннеров); адаптивная `CatalogBrowseScreen` (сетка, локальный поиск, жанры,
+  сортировка); `MediaPosterCard`/`PosterArtwork`/`MetaBadge`/`ShelfSkeleton`; поисковая история per-profile
+  («Недавние запросы», подсказки), карточка тайтла с backdrop/overview/жанрами/resume-подсказкой, избранным,
+  «Смотреть позже», фильтрами потоков (RU/торренты/онлайн) и «Похожее».
+- **Клиент — библиотека:** `LibraryScreen` («Продолжить/История/Избранное/Позже», удаление, очистка истории,
+  возобновление серии `sN eM`); Drift schema **v4**: `Bookmarks.listType` (`favorite`/`watchlist`), миграции
+  v1/v2/v3→v4; поисковая история в `AppSettings`; 3 новых хранилища (`PlaybackPreferencesStore`,
+  `IptvPrefsStore`, `ThemeController`) инжектируются из `main.dart`, по умолчанию memory-варианты (защита тестов от
+  зависания SharedPreferences).
+- **Клиент — плеер и IPTV:** таймер сна (пресеты/до конца серии), блокировка экрана, внешний mpv/VLC на Desktop
+  (`external_player*.dart`), авто-скип интро по настройке, освобождение TorrServer RAM (`/torrents/stop`) при смене
+  источника/закрытии, `activePlaybackUrl`; настройки воспроизведения (студия → `preferred_studio`, качество-
+  приоритет, авто-скип); IPTV: избранные каналы (звёздочка + фильтр) и «Недавние».
+- **Проверки (локально):** `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (37 пакетов);
+  `dart format lib test` 0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **189/189 PASS**
+  (новые `donor_features_test.dart`, `donor_ui_test.dart`); `node scripts/oc-guard.mjs all` 7/7 PASS; prettier и
+  plugin syntax PASS; `git diff --check` чист.
+- **LIVE Hub (собранный `cmd/hub`, порт 18093; TorrServer 18090 и parser-proxy 10882 запущены):** `/health` — 13/15
+  `ok` (Prowlarr/JacRed не запущены в этой проверке), manifest 1.1.0; `/catalog/home?profile_type=standard` — 8 витрин,
+  268 карточек, у 109 заполнены `overview`/`genres`; пример `tmdb:791523` «Ведьмин лес» (жанры «Мультфильм, Фэнтези,
+  Приключения, Семейный», overview 699 символов); `/catalog/similar?profile_type=standard&exclude_id=tmdb:791523&...&limit=6`
+  — 6 рекомендаций («Кот в шляпе», «Одиссея», «Рамаяна. Возрождение легенды», «Джуманджи: Великий побег» и др.);
+  `/torrents/stop` с `bad!` — HTTP 400, с dummy-hash `0123…4567` — 200 `{stopped: true, hash}` (TorrServer MatriX).
+- **Внешние ограничения:** без изменений (физическое arm64-устройство, Docker engine/WSL, WARP, ключи владельца
+  `KP_API_KEY`/`TRAKT_CLIENT_ID`/`ALLOHA_SECRET_TOKEN`/`REZKA_COOKIE`, Rezka live с локального IP).
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

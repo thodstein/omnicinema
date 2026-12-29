@@ -147,9 +147,11 @@ D:\OmniCinema
 | `GET /health`                         | Health-матрица: TorrServer, Prowlarr, JacRed, балансеры, IPTV-плейлисты | Без Vault-данных                                                                                                            |
 | `GET /catalog/home`                   | Адаптивные полки главного экрана                                        | `profile_type=standard\|kids` (обяз.), `category`                                                                           |
 | `GET /catalog/search`                 | Единый поиск и дедупликация                                             | `q` (обяз.), `category`, `profile_type`                                                                                     |
+| `GET /catalog/similar`                | Рекомендации «Похожее» по типу/жанрам/году                              | `profile_type` (обяз.), `category`, `exclude_id`, `media_type`, `genre`, `limit` 1–30 (default 12); Kids fail-closed        |
 | `POST /streams/resolve`               | Параллельный поиск потоков                                              | Тело: `media_id`, `title` (обяз.), `imdb_id`, `original_title`, `year`, `category`, `season`, `episode`, `preferred_studio` |
 | `POST /torrents/stream`               | Регистрация magnet в TorrServer с RAM-профилем                          | Тело: `magnet_uri`, `device_class` (`mobile\|desktop\|tv`), `file_index` (default 0)                                        |
 | `GET /torrents/stats`                 | Живой HUD TorrServer (`cache_stats`) для активного hash                 | `hash`; 400/404/502/503                                                                                                     |
+| `POST /torrents/stop`                 | Остановка торрента и освобождение RAM TorrServer                        | Тело: `hash`; идемпотентно; 200 `{stopped, hash}`, 400/502/503                                                              |
 | `GET /iptv/channels`                  | Дедуплицированные каналы с зеркалами, EPG и catch-up                    | `group`                                                                                                                     |
 | `GET /subtitles/search`               | Поиск субтитров (OpenSubtitles v3/Stremio-аддоны)                       | `imdb_id` или `title`, `season`, `episode`                                                                                  |
 | `POST /subtitles/translate`           | Перевод SRT/VTT/ASS en→ru                                               | Bergamot WASM или опциональный OpenAI-совместимый LLM + fallback                                                            |
@@ -163,7 +165,7 @@ D:\OmniCinema
 
 Базовая схема `MediaCard`: `id`, `tmdb_id`, `kp_id`, `imdb_id`, `media_type`
 (`movie|series|dorama|ai_series|kids|adult|tv_channel`), `category`, `title`, `original_title`, `year`, `rating_tmdb`,
-`rating_kp`, `poster_url`, `backdrop_url`, `age_rating`, `ai_engine_tags`.
+`rating_kp`, `poster_url`, `backdrop_url`, `overview`, `genres`, `age_rating`, `ai_engine_tags`.
 `StreamOption`: `source_id`, `provider_name`, `source_type` (`torrent|hls|mp4|iptv|acestream`), `title`, `quality`
 (`4K_DV|4K_HDR|4K|1080p|720p|SD|Auto`), `size_bytes`, `seeders`, `voice_studio`, `has_ru_subs`, `magnet_uri`,
 `play_url`, `health_score`.

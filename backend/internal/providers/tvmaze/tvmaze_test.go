@@ -23,7 +23,7 @@ const fixture = `[
       "type": "Scripted",
       "language": "English",
       "network": {"name": "CBS", "country": {"code": "US"}},
-      "summary": "<p>Summary</p>"
+      "summary": "<p>Summary &amp; <b>more</b></p><br/>Line   two"
     }
   },
   {
@@ -106,6 +106,12 @@ func TestSearchSuccess(t *testing.T) {
 	if first.RatingTMDB != 0 || first.RatingKP != 0 || first.AgeRating != "" {
 		t.Fatalf("unexpected ratings/age: %+v", first)
 	}
+	if first.Overview != "Summary & more Line two" {
+		t.Fatalf("overview = %q", first.Overview)
+	}
+	if len(first.Genres) != 2 || first.Genres[0] != "Action" || first.Genres[1] != "Adventure" {
+		t.Fatalf("genres = %v", first.Genres)
+	}
 
 	second := cards[1]
 	if second.ID != "tvmaze:42" || second.Title != "Hidden Gem" || second.OriginalTitle != "Hidden Gem" {
@@ -113,6 +119,9 @@ func TestSearchSuccess(t *testing.T) {
 	}
 	if second.Year != 0 || second.PosterURL != "" || second.IMDBID != nil {
 		t.Fatalf("unexpected second extras: %+v", second)
+	}
+	if second.Overview != "" || second.Genres != nil {
+		t.Fatalf("missing summary/genres must map to empty values: %+v", second)
 	}
 
 	limited, err := client.Search(context.Background(), "matrix", 1)

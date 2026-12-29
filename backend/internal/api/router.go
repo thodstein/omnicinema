@@ -67,9 +67,11 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.GET("/sources/manifest", h.sourcesManifest)
 	v1.GET("/catalog/home", h.catalogHome)
 	v1.GET("/catalog/search", h.catalogSearch)
+	v1.GET("/catalog/similar", h.catalogSimilar)
 	v1.POST("/streams/resolve", h.streamsResolve)
 	v1.POST("/torrents/stream", h.torrentStream)
 	v1.GET("/torrents/stats", h.torrentStats)
+	v1.POST("/torrents/stop", h.torrentStop)
 	v1.GET("/iptv/channels", h.iptvChannels)
 	v1.GET("/subtitles/search", h.subtitlesSearch)
 	v1.POST("/subtitles/translate", h.subtitlesTranslate)
@@ -548,6 +550,42 @@ func (h *handlers) torrentStats(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"hash": hash, "cache_stats": stats})
 }
 
+func (h *handlers) torrentStop(c *gin.Context) {
+	var req struct {
+		Hash string `json:"hash"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		if isBodyTooLarge(err) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "тело запроса слишком большое"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "некорректное тело запроса"})
+		return
+	}
+	hash, err := streams.NormalizeTorrentHash(req.Hash)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if h.deps.Streamer == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "TorrServer не настроен"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 10*time.Second)
+	defer cancel()
+	if err := h.deps.Streamer.Stop(ctx, hash); err != nil {
+		if errors.Is(err, streams.ErrInvalidTorrentHash) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		h.deps.Logger.Warn("torrent stop failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "TorrServer недоступен"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"stopped": true, "hash": hash})
+}
+
 func requireBearer(token string) gin.HandlerFunc {
 	expected := strings.TrimSpace(token)
 	return func(c *gin.Context) {
@@ -693,6 +731,56 @@ func (h *handlers) catalogSearch(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": cards, "total": len(cards)})
+}
+
+func (h *handlers) catalogSimilar(c *gin.Context) {
+	profileType, ok := parseProfile(c.Query("profile_type"), true)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type обязателен: standard или kids"})
+		return
+	}
+	category, ok := parseCategory(c.Query("category"))
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "неизвестная категория"})
+		return
+	}
+	excludeID := strings.TrimSpace(c.Query("exclude_id"))
+	if len([]rune(excludeID)) > 200 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "слишком длинный exclude_id"})
+		return
+	}
+	mediaType := strings.TrimSpace(c.Query("media_type"))
+	if len([]rune(mediaType)) > 40 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "слишком длинный media_type"})
+		return
+	}
+	genre := strings.TrimSpace(c.Query("genre"))
+	if len([]rune(genre)) > 60 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "слишком длинный genre"})
+		return
+	}
+	limit := 12
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 30 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "limit должен быть числом от 1 до 30"})
+			return
+		}
+		limit = parsed
+	}
+	if h.deps.Catalog == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "каталог не настроен"})
+		return
+	}
+	ctx, cancel := contextWithTimeout(c, 6*time.Second)
+	defer cancel()
+	items, err := h.deps.Catalog.Similar(ctx, profileType, category, excludeID, mediaType, genre, limit)
+	if err != nil {
+		h.deps.Logger.Warn("catalog similar failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "каталог временно недоступен"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
 func parseProfile(value string, required bool) (string, bool) {

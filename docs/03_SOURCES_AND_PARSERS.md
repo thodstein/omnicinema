@@ -414,3 +414,22 @@ timeout_ms, cache_ttl_minutes}`. Hub проксирует `GET {base_url}/media?
 5. Точные API-контракты TorrServer, Prowlarr, JacRed, Kodik/Rezka/Collaps/Alloha и ТЗ-независимых провайдеров (TMDB,
    KP, Trakt, Shikimori) — проверить по документации при реализации, не выдумывать.
 6. Необходимость авторизации `GET /api/v1/health` (решить на M0; по умолчанию — Bearer, как в `openapi.yaml`).
+
+## 14. Метаданные карточек, «Похожее» и освобождение RAM TorrServer (2026-12-30)
+
+- **`MediaCard.overview` / `MediaCard.genres`** (JSON `overview`, `genres`, `omitempty`): описания и жанры для
+  детальной карточки. Заполняются в TMDB/TMDB Asia/TMDB Kids (`overview` + русские названия `genre_ids`),
+  YTS (`synopsis`/`genres`), TVMaze (`summary` без HTML + `genres`), AniList (`description` без HTML + `genres`),
+  Kitsu (`attributes.synopsis`), AniLibria (`description` + жанры), Internet Archive (`description` + `subject`).
+  Неизвестные/пустые жанры отбрасываются, дубли удаляются, порядок стабилен; HTML очищается.
+- **`GET /api/v1/catalog/similar`**: `profile_type` обязателен (`standard|kids`), опционально `category`,
+  `exclude_id` (≤200), `media_type` (≤40), `genre` (≤60), `limit` 1–30 (default 12). `catalog.Service.Similar`
+  собирает уникальные карточки из `Home` (дедуп по id и xref), исключает `exclude_id` и adult, для Kids повторно
+  проверяет `AllowedForKids`; seed берётся из найденной карточки `exclude_id` либо из query; скоринг:
+  `media_type +100`, `category +30`, общий жанр `+25` за каждый, близость года `max(0, 30-|Δyear|)`, тай-брейк
+  рейтинг (rating → rating_tmdb → rating_kp) и название. Ответ `{items:[MediaCard], total:N}`.
+- **`POST /api/v1/torrents/stop`**: тело `{hash}`; `streams.NormalizeTorrentHash` (trim/lowercase, regex
+  `^[A-Za-z0-9]{8,64}$`) → `Streamer.Stop` → TorrServer MatriX `action=drop` (fallback legacy `/torrent/remove`).
+  Ответ 200 `{stopped:true, hash}`, 400/413/502/503; клиент вызывает эндпоинт при смене источника и закрытии
+  плеера, чтобы освобождать RAM-профиль (FR-TOR-03). Тесты: `catalog/similar_test.go`,
+  `api/similar_test.go`, `api/torrents_stop_test.go`, `streams/stats_test.go`.

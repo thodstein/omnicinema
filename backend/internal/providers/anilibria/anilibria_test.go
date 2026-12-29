@@ -15,6 +15,8 @@ import (
 const searchFixture = `[
   {"id":3401,"year":2011,"alias":"mahou-shoujo-madoka-magica",
    "name":{"main":"Девочка-волшебница Мадока★Магика","english":"Mahou Shoujo Madoka★Magica"},
+   "description":"<p>История о девочках-волшебницах &amp; их выборе</p><br>Вторая строка",
+   "genres":["Комедия","Фэнтези"," Комедия "],
    "age_rating":{"label":"16+","is_adult":false},
    "poster":{"src":"/storage/releases/posters/3401/x.jpg","preview":"/storage/releases/posters/3401/p.jpg","optimized":{"src":"/storage/releases/posters/3401/x.webp"}}},
   {"id":100,"year":2020,
@@ -84,6 +86,12 @@ func TestSearchMapping(t *testing.T) {
 	if first.SourceURL != server.URL+"/anime/releases/release/mahou-shoujo-madoka-magica" {
 		t.Fatalf("SourceURL = %q", first.SourceURL)
 	}
+	if first.Overview != "История о девочках-волшебницах & их выборе Вторая строка" {
+		t.Fatalf("Overview = %q", first.Overview)
+	}
+	if len(first.Genres) != 2 || first.Genres[0] != "Комедия" || first.Genres[1] != "Фэнтези" {
+		t.Fatalf("Genres = %v, want [Комедия Фэнтези]", first.Genres)
+	}
 
 	second := cards[1]
 	if second.ID != "anilibria:100" || second.Title != "Kids Anime" || second.OriginalTitle != "Kids Anime" {
@@ -91,6 +99,9 @@ func TestSearchMapping(t *testing.T) {
 	}
 	if second.AgeRating != "6+" || second.PosterURL != "https://cdn.example/p100.jpg" || second.SourceURL != "" {
 		t.Fatalf("unexpected second card fields: %+v", second)
+	}
+	if second.Overview != "" || second.Genres != nil {
+		t.Fatalf("missing description/genres must stay empty: %+v", second)
 	}
 
 	third := cards[2]
@@ -205,6 +216,40 @@ func TestSearchEmptyQueryAndBaseURL(t *testing.T) {
 	}
 	if requests != 0 {
 		t.Fatalf("unexpected network calls: %d", requests)
+	}
+}
+
+func TestDescriptionAndGenresFlexibleShapes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[
+			{"id":1,"name":{"main":"Строковые жанры"},"description":["Первая строка","Вторая строка"],"genres":"Комедия, Фэнтези; Комедия"},
+			{"id":2,"name":{"main":"Объектные жанры"},"genres":[{"name":"Драма"},{"title":"Триллер"},{"description":""},123],"description":{"unexpected":true}},
+			{"id":3,"name":{"main":"Без описания"},"genres":null,"description":null}
+		]`))
+	}))
+	defer server.Close()
+	client := New(server.URL, "", Options{}, server.Client())
+	cards, err := client.Search(context.Background(), "q", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(cards) != 3 {
+		t.Fatalf("cards = %d, want 3: %+v", len(cards), cards)
+	}
+	if cards[0].Overview != "Первая строка Вторая строка" {
+		t.Fatalf("array description = %q", cards[0].Overview)
+	}
+	if len(cards[0].Genres) != 2 || cards[0].Genres[0] != "Комедия" || cards[0].Genres[1] != "Фэнтези" {
+		t.Fatalf("string genres = %v", cards[0].Genres)
+	}
+	if cards[1].Overview != "" {
+		t.Fatalf("object description must be ignored: %q", cards[1].Overview)
+	}
+	if len(cards[1].Genres) != 2 || cards[1].Genres[0] != "Драма" || cards[1].Genres[1] != "Триллер" {
+		t.Fatalf("object genres = %v", cards[1].Genres)
+	}
+	if cards[2].Overview != "" || cards[2].Genres != nil {
+		t.Fatalf("null fields = %+v", cards[2])
 	}
 }
 

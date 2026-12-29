@@ -347,6 +347,12 @@ void main() {
       expect(find.text('Стандарт'), findsOneWidget);
       expect(find.text('Детям'), findsWidgets);
 
+      await tester.scrollUntilVisible(
+        find.text('Тестовый фильм'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Тестовый фильм'));
       await tester.pumpAndSettle();
       expect(find.text('RU-локализация (субтитры / голос)'), findsOneWidget);

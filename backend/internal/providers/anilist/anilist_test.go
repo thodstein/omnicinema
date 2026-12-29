@@ -28,7 +28,8 @@ const fixture = `{
           "coverImage": {"large": "https://cdn.example.test/anilist20.jpg"},
           "siteUrl": "https://anilist.example.test/anime/20",
           "isAdult": false,
-          "genres": ["Action"]
+          "description": "<p>Ninja &amp; <i>ramen</i></p><br>Story",
+          "genres": ["Action", " Action ", "Adventure"]
         },
         {
           "id": 21,
@@ -181,6 +182,12 @@ func TestSearchMapping(t *testing.T) {
 	if math.Abs(first.Rating-8.0) > 1e-9 || first.RatingSource != "anilist" {
 		t.Fatalf("first rating = %v (%q), want 8.0 (anilist)", first.Rating, first.RatingSource)
 	}
+	if first.Overview != "Ninja & ramen Story" {
+		t.Fatalf("first overview = %q", first.Overview)
+	}
+	if len(first.Genres) != 2 || first.Genres[0] != "Action" || first.Genres[1] != "Adventure" {
+		t.Fatalf("first genres = %v", first.Genres)
+	}
 
 	second := cards[1]
 	if second.ID != "anilist:21" || second.Title != "Romaji Only" || second.OriginalTitle != "Romaji Only" || second.Year != 1999 {
@@ -188,6 +195,9 @@ func TestSearchMapping(t *testing.T) {
 	}
 	if second.PosterURL != "" || second.SourceURL != "" {
 		t.Fatalf("unsafe/empty links must be dropped: %+v", second)
+	}
+	if second.Overview != "" || second.Genres != nil {
+		t.Fatalf("missing description/genres must stay empty: %+v", second)
 	}
 	if math.Abs(second.Rating-8.7) > 1e-9 || second.RatingSource != "anilist" {
 		t.Fatalf("second rating = %v (%q), want 8.7 (anilist)", second.Rating, second.RatingSource)

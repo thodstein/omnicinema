@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 
 import 'app_database.dart';
@@ -13,6 +15,14 @@ class LibraryRepository {
   final AppDatabase db;
 
   static const String vaultProfile = 'vault';
+  static const String listFavorite = 'favorite';
+  static const String listWatchlist = 'watchlist';
+
+  static void _assertAllowedListType(String value) {
+    if (value != listFavorite && value != listWatchlist) {
+      throw ArgumentError('Неизвестный список библиотеки: $value');
+    }
+  }
 
   static void _assertAllowedProfile(String profile) {
     if (profile.trim().isEmpty) {
@@ -142,16 +152,24 @@ class LibraryRepository {
 
   // --------------------------------------------------------------- bookmarks
 
-  Future<bool> isBookmarked(String profile, String mediaId) async {
+  Future<bool> isBookmarked(
+    String profile,
+    String mediaId, {
+    String? listType,
+  }) async {
     _assertAllowedProfile(profile);
     final key = bookmarkKey(profile, mediaId);
     final row = await (db.select(
       db.bookmarks,
     )..where((t) => t.key.equals(key))).getSingleOrNull();
-    return row != null;
+    if (row == null) return false;
+    return listType == null || row.listType == listType;
   }
 
   /// Adds or removes a bookmark; returns `true` when it is now bookmarked.
+  ///
+  /// [listType] is [listFavorite] ("Избранное") or [listWatchlist]
+  /// ("Смотреть позже"). Moving an item to the other list keeps it once.
   Future<bool> toggleBookmark({
     required String profileType,
     required String mediaId,
@@ -161,11 +179,15 @@ class LibraryRepository {
     String category = '',
     String imdbId = '',
     int year = 0,
+    String listType = listFavorite,
   }) async {
     _assertAllowedProfile(profileType);
+    _assertAllowedListType(listType);
     final key = bookmarkKey(profileType, mediaId);
-    final exists = await isBookmarked(profileType, mediaId);
-    if (exists) {
+    final existing = await (db.select(
+      db.bookmarks,
+    )..where((t) => t.key.equals(key))).getSingleOrNull();
+    if (existing != null && existing.listType == listType) {
       await (db.delete(db.bookmarks)..where((t) => t.key.equals(key))).go();
       return false;
     }
@@ -182,7 +204,10 @@ class LibraryRepository {
             category: Value(category),
             imdbId: Value(imdbId),
             year: Value(year),
-            createdAt: Value(DateTime.now().millisecondsSinceEpoch),
+            listType: Value(listType),
+            createdAt: Value(
+              existing?.createdAt ?? DateTime.now().millisecondsSinceEpoch,
+            ),
           ),
         );
     return true;
@@ -191,13 +216,75 @@ class LibraryRepository {
   Future<List<Bookmark>> listBookmarks(
     String profile, {
     int limit = 100,
+    String? listType,
   }) async {
     _assertAllowedProfile(profile);
+    if (listType != null) _assertAllowedListType(listType);
     final query = db.select(db.bookmarks)
-      ..where((t) => t.profileType.equals(profile))
+      ..where(
+        (t) =>
+            t.profileType.equals(profile) &
+            (listType == null
+                ? const Constant(true)
+                : t.listType.equals(listType)),
+      )
       ..orderBy([(t) => OrderingTerm.desc(t.createdAt)])
       ..limit(limit);
     return query.get();
+  }
+
+  Future<void> removeBookmark(String profile, String mediaId) async {
+    _assertAllowedProfile(profile);
+    final key = bookmarkKey(profile, mediaId);
+    await (db.delete(db.bookmarks)..where((t) => t.key.equals(key))).go();
+  }
+
+  // ----------------------------------------------------------- search history
+
+  static const String _searchScope = 'search';
+  static const String _searchNames = 'queries';
+
+  /// Returns recent search queries (newest first) for a profile.
+  Future<List<String>> recentSearches(String profile, {int limit = 10}) async {
+    final raw = await getSetting(profile, _searchScope, _searchNames);
+    if (raw == null || raw.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final out = <String>[];
+      for (final item in decoded) {
+        final value = item.toString().trim();
+        if (value.isEmpty) continue;
+        if (out.any((e) => e.toLowerCase() == value.toLowerCase())) continue;
+        out.add(value);
+        if (out.length >= limit) break;
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Stores a query at the top of the recent-search list (deduplicated).
+  Future<List<String>> recordSearch(
+    String profile,
+    String query, {
+    int limit = 10,
+  }) async {
+    final clean = query.trim();
+    if (clean.isEmpty) return recentSearches(profile, limit: limit);
+    final current = (await recentSearches(profile, limit: 100)).toList();
+    current.removeWhere((e) => e.toLowerCase() == clean.toLowerCase());
+    current.insert(0, clean);
+    final trimmed = current.take(limit).toList(growable: false);
+    await setSetting(profile, _searchScope, _searchNames, jsonEncode(trimmed));
+    return trimmed;
+  }
+
+  Future<void> clearSearchHistory(String profile) async {
+    _assertAllowedProfile(profile);
+    final key = settingKey(profile, _searchScope, _searchNames);
+    await (db.delete(db.appSettings)..where((t) => t.key.equals(key))).go();
   }
 
   // ---------------------------------------------------------------- settings

@@ -6,13 +6,15 @@ import 'features/catalog/catalog_controller.dart';
 import 'features/downloads/download_manager.dart';
 import 'features/localization/localization_controller.dart';
 import 'features/profiles/profile_controller.dart';
+import 'features/settings/playback_preferences.dart';
 import 'features/updates/update_controller.dart';
 import 'features/vault/vault_controller.dart';
 import 'features/vpn/vpn_controller.dart';
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
+import 'ui/theme_controller.dart';
 
-class OmniCinemaApp extends StatelessWidget {
+class OmniCinemaApp extends StatefulWidget {
   const OmniCinemaApp({
     super.key,
     required this.updateController,
@@ -25,6 +27,8 @@ class OmniCinemaApp extends StatelessWidget {
     this.profileController,
     this.vaultController,
     this.isTvOverride,
+    this.themeController,
+    this.playbackPreferencesStore,
   });
 
   final UpdateController updateController;
@@ -37,26 +41,60 @@ class OmniCinemaApp extends StatelessWidget {
   final ProfileController? profileController;
   final VaultController? vaultController;
   final bool? isTvOverride;
+  final ThemeController? themeController;
+  final PlaybackPreferencesStore? playbackPreferencesStore;
+
+  @override
+  State<OmniCinemaApp> createState() => _OmniCinemaAppState();
+}
+
+class _OmniCinemaAppState extends State<OmniCinemaApp> {
+  late ThemeController _theme;
+  late bool _ownsTheme;
+
+  @override
+  void initState() {
+    super.initState();
+    final injected = widget.themeController;
+    if (injected != null) {
+      _theme = injected;
+      _ownsTheme = false;
+    } else {
+      _theme = ThemeController();
+      _ownsTheme = true;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsTheme) _theme.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'OmniCinema',
-      debugShowCheckedModeBanner: false,
-      theme: OmniTheme.light(),
-      darkTheme: OmniTheme.dark(),
-      themeMode: ThemeMode.dark,
-      home: AppShell(
-        updateController: updateController,
-        vpnController: vpnController,
-        accountController: accountController,
-        localizationController: localizationController,
-        catalogController: catalogController,
-        libraryRepository: libraryRepository,
-        downloadManager: downloadManager,
-        profileController: profileController,
-        vaultController: vaultController,
-        isTvOverride: isTvOverride,
+    return AnimatedBuilder(
+      animation: _theme,
+      builder: (context, _) => MaterialApp(
+        title: 'OmniCinema',
+        debugShowCheckedModeBanner: false,
+        theme: OmniTheme.light(),
+        darkTheme: OmniTheme.dark(),
+        themeMode: _theme.themeMode,
+        home: AppShell(
+          updateController: widget.updateController,
+          vpnController: widget.vpnController,
+          accountController: widget.accountController,
+          localizationController: widget.localizationController,
+          catalogController: widget.catalogController,
+          libraryRepository: widget.libraryRepository,
+          downloadManager: widget.downloadManager,
+          profileController: widget.profileController,
+          vaultController: widget.vaultController,
+          isTvOverride: widget.isTvOverride,
+          themeController: _theme,
+          playbackPreferencesStore: widget.playbackPreferencesStore,
+        ),
       ),
     );
   }

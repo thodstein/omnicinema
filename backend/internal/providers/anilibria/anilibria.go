@@ -9,15 +9,49 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 )
+
+var htmlTagPattern = regexp.MustCompile(`(?s)<[^>]*>`)
+
+// cleanDescription strips HTML markup/entities from AniLibria descriptions.
+func cleanDescription(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	stripped := htmlTagPattern.ReplaceAllString(raw, " ")
+	return strings.Join(strings.Fields(html.UnescapeString(stripped)), " ")
+}
+
+func cleanGenres(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 const (
 	anilibriaBodyLimit        = 4 << 20
@@ -122,13 +156,103 @@ type apiAgeRating struct {
 }
 
 type apiRelease struct {
-	ID        int             `json:"id"`
-	Year      int             `json:"year"`
-	Alias     string          `json:"alias"`
-	Name      apiName         `json:"name"`
-	AgeRating apiAgeRating    `json:"age_rating"`
-	Poster    json.RawMessage `json:"poster"`
-	Posters   json.RawMessage `json:"posters"`
+	ID          int             `json:"id"`
+	Year        int             `json:"year"`
+	Alias       string          `json:"alias"`
+	Name        apiName         `json:"name"`
+	AgeRating   apiAgeRating    `json:"age_rating"`
+	Description flexText        `json:"description"`
+	Genres      flexGenres      `json:"genres"`
+	Poster      json.RawMessage `json:"poster"`
+	Posters     json.RawMessage `json:"posters"`
+}
+
+// flexText tolerantly decodes text fields that AniLibria returns either as a
+// JSON string or as an array of strings; unexpected shapes are ignored.
+type flexText string
+
+func (t *flexText) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*t = ""
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			*t = flexText(s)
+		}
+	case '[':
+		var list []string
+		if err := json.Unmarshal(trimmed, &list); err == nil {
+			*t = flexText(strings.Join(list, " "))
+		}
+	}
+	return nil
+}
+
+// flexGenres accepts an array of genre names, an array of objects with a name
+// or a single delimited string; malformed entries are skipped.
+type flexGenres []string
+
+func (g *flexGenres) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*g = nil
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil
+		}
+		*g = splitGenreString(s)
+	case '[':
+		var raw []json.RawMessage
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(raw))
+		for _, entry := range raw {
+			entry = bytes.TrimSpace(entry)
+			if len(entry) == 0 {
+				continue
+			}
+			switch entry[0] {
+			case '"':
+				var s string
+				if json.Unmarshal(entry, &s) == nil {
+					out = append(out, s)
+				}
+			case '{':
+				var obj map[string]any
+				if json.Unmarshal(entry, &obj) != nil {
+					continue
+				}
+				for _, key := range []string{"name", "title", "description"} {
+					if value, ok := obj[key].(string); ok && strings.TrimSpace(value) != "" {
+						out = append(out, value)
+						break
+					}
+				}
+			}
+		}
+		*g = out
+	}
+	return nil
+}
+
+func splitGenreString(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' })
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // Search implements catalog.Provider via GET /api/v1/app/search/releases.
@@ -309,6 +433,8 @@ func (c *Client) releaseToCard(release apiRelease) (catalog.MediaCard, bool) {
 		Year:          release.Year,
 		AgeRating:     ageRating,
 		PosterURL:     c.posterURL(release),
+		Overview:      cleanDescription(string(release.Description)),
+		Genres:        cleanGenres([]string(release.Genres)),
 	}
 	if alias := strings.TrimSpace(release.Alias); alias != "" {
 		card.SourceURL = c.baseURL + "/anime/releases/release/" + url.PathEscape(alias)

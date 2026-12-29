@@ -24,8 +24,14 @@ import '../features/player/player_controller.dart';
 import '../features/player/player_screen.dart';
 import '../features/profiles/pin_dialogs.dart';
 import '../features/profiles/profile_controller.dart';
+import '../features/settings/playback_preferences.dart';
+import '../features/iptv/iptv_prefs_store.dart';
 import '../features/vault/vault_controller.dart';
 import '../features/vault/vault_screen.dart';
+import 'catalog_browse_screen.dart';
+import 'library_screen.dart';
+import 'media_widgets.dart';
+import 'theme.dart';
 
 /// Adaptive home screen: catalog shelves/search/streams when a [CatalogController]
 /// is available, or an honest static status scaffold otherwise.
@@ -41,9 +47,11 @@ class HomeScreen extends StatefulWidget {
     this.vault,
     this.clipCache,
     this.playerControllerBuilder,
+    this.playbackPreferencesStore,
   });
 
   final VoidCallback onOpenSettings;
+  final PlaybackPreferencesStore? playbackPreferencesStore;
   final CatalogController? catalogController;
   final LocalizationController? localizationController;
   final LibraryRepository? library;
@@ -62,9 +70,14 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'catalog-search');
+  final PageController _heroController = PageController();
   List<WatchProgressData> _continueWatching = const [];
   List<Bookmark> _bookmarks = const [];
+  List<Bookmark> _watchlist = const [];
+  List<String> _searchHistory = const [];
+  String _searchDraft = '';
   String _libraryProfile = 'standard';
+  int _heroIndex = 0;
   bool _libraryLoading = false;
   IptvController? _iptv;
   LocalizationClipCache? _clipCache;
@@ -127,6 +140,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _hiddenVaultTimer?.cancel();
     _searchController.dispose();
     _searchFocus.dispose();
+    _heroController.dispose();
     _iptv?.dispose();
     super.dispose();
   }
@@ -215,17 +229,92 @@ class _HomeScreenState extends State<HomeScreen> {
         limit: 12,
         minPositionMs: 5000,
       );
-      final bookmarks = await library.listBookmarks(profile, limit: 24);
+      final bookmarks = await library.listBookmarks(
+        profile,
+        limit: 24,
+        listType: LibraryRepository.listFavorite,
+      );
+      final watchlist = await library.listBookmarks(
+        profile,
+        limit: 24,
+        listType: LibraryRepository.listWatchlist,
+      );
+      final searches = await library.recentSearches(profile, limit: 8);
       if (!mounted) return;
       if (profile != _libraryProfile) return;
       setState(() {
         _continueWatching = progress;
         _bookmarks = bookmarks;
+        _watchlist = watchlist;
+        _searchHistory = searches;
         _libraryLoading = false;
       });
     } catch (_) {
       if (mounted) setState(() => _libraryLoading = false);
     }
+  }
+
+  Future<void> _submitSearch(String raw, CatalogController c) async {
+    final query = raw.trim();
+    if (query.isEmpty) return;
+    _searchController.text = query;
+    _searchFocus.unfocus();
+    if (mounted) setState(() => _searchDraft = query);
+    final library = widget.library;
+    if (library != null) {
+      try {
+        final history = await library.recordSearch(
+          c.profileType,
+          query,
+          limit: 8,
+        );
+        if (!mounted) return;
+        setState(() => _searchHistory = history);
+      } catch (_) {
+        // Search history is a convenience and must not block search.
+      }
+    }
+    await c.search(query);
+  }
+
+  Future<void> _clearSearchHistory(String profile) async {
+    final library = widget.library;
+    if (library == null) return;
+    try {
+      await library.clearSearchHistory(profile);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _searchHistory = const []);
+  }
+
+  Future<void> _openLibrary() async {
+    final library = widget.library;
+    if (library == null) return;
+    final profile = widget.catalogController?.profileType ?? _libraryProfile;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LibraryScreen(
+          library: library,
+          profileType: profile,
+          onOpenCard: (card, season, episode) =>
+              _openCard(card, season: season, episode: episode),
+        ),
+      ),
+    );
+    if (mounted) await _reloadLibrary();
+  }
+
+  void _openBrowse(String title, List<MediaCard> items) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CatalogBrowseScreen(
+          title: title,
+          items: items,
+          largeCards: _kidsMode,
+          onOpenCard: (card) => unawaited(_openCard(card)),
+        ),
+      ),
+    );
   }
 
   Future<void> _refreshAll() async {
@@ -275,7 +364,11 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openCard(MediaCard card, {int season = 0, int episode = 0}) {
+  Future<void> _openCard(
+    MediaCard card, {
+    int season = 0,
+    int episode = 0,
+  }) async {
     final controller = widget.catalogController;
     if (controller == null) return;
     var initialSeason = season;
@@ -289,38 +382,45 @@ class _HomeScreenState extends State<HomeScreen> {
       season: initialSeason,
       episode: initialEpisode,
     );
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) => _CardSheet(
-        controller: controller,
-        localizationAvailable: widget.localizationController != null,
-        profileType: controller.profileType,
-        library: widget.library,
-        initialSeason: initialSeason,
-        initialEpisode: initialEpisode,
-        onClose: () {
-          controller.closeCard();
-          Navigator.of(sheetContext).pop();
-        },
-        onOpenLocalization: (selected) {
-          Navigator.of(sheetContext).pop();
-          _openLocalization(selected);
-        },
-        onPlay: (request) {
-          Navigator.of(sheetContext).pop();
-          unawaited(_openPlayer(request));
-        },
-        downloadsAvailable: widget.downloads?.supported ?? false,
-        onDownload: (option) => _downloadStream(card, option),
-        onLibraryChanged: _reloadLibrary,
-      ),
-    ).whenComplete(() {
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (sheetContext) => _CardSheet(
+          controller: controller,
+          localizationAvailable: widget.localizationController != null,
+          profileType: controller.profileType,
+          library: widget.library,
+          initialSeason: initialSeason,
+          initialEpisode: initialEpisode,
+          onClose: () {
+            controller.closeCard();
+            Navigator.of(sheetContext).pop();
+          },
+          onOpenLocalization: (selected) {
+            Navigator.of(sheetContext).pop();
+            _openLocalization(selected);
+          },
+          onPlay: (request) {
+            Navigator.of(sheetContext).pop();
+            unawaited(_openPlayer(request));
+          },
+          onOpenCard: (next) {
+            Navigator.of(sheetContext).pop();
+            unawaited(_openCard(next));
+          },
+          downloadsAvailable: widget.downloads?.supported ?? false,
+          onDownload: (option) => _downloadStream(card, option),
+          onLibraryChanged: _reloadLibrary,
+        ),
+      );
+    } finally {
       if (controller.selectedCard?.id == card.id) {
         controller.closeCard();
       }
-    });
+      if (mounted) await _reloadLibrary();
+    }
   }
 
   Future<void> _downloadStream(MediaCard card, StreamOption option) async {
@@ -401,6 +501,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return _iptv ??= IptvController(
       api: IptvApi(client: loc.api.client),
       hub: loc,
+      prefsStore: SharedIptvPrefsStore(),
     );
   }
 
@@ -485,6 +586,9 @@ class _HomeScreenState extends State<HomeScreen> {
           hub: loc,
           library: widget.library,
           clipCache: clipCache,
+          playbackPreferences:
+              widget.playbackPreferencesStore ??
+              MemoryPlaybackPreferencesStore(),
           backendFactory: () => MediaKitBackend(video: true),
           voiceBackendFactory: () => MediaKitBackend(video: false),
         );
@@ -553,17 +657,37 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: _registerHiddenTitleTap,
-                      child: Text(
-                        _kidsMode ? 'Детский режим' : 'OmniCinema',
-                        style: theme.textTheme.headlineMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primaryContainer
+                                .withValues(alpha: 0.7),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            _kidsMode ? Icons.child_care : Icons.theaters,
+                            color: theme.colorScheme.onPrimaryContainer,
+                            size: 24,
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _registerHiddenTitleTap,
+                            child: Text(
+                              _kidsMode ? 'Детский режим' : 'OmniCinema',
+                              style: theme.textTheme.headlineMedium?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 6),
                     Text(
                       _kidsMode
                           ? 'Только безопасный контент для детей.'
@@ -580,40 +704,49 @@ class _HomeScreenState extends State<HomeScreen> {
                   tooltip: 'Выйти из детского режима',
                   onPressed: () => unawaited(_exitKids()),
                   icon: const Icon(Icons.lock_outline),
-                )
-              else ...[
-                if (!_kidsMode && widget.downloads != null)
+                ),
+            ],
+          ),
+          if (!_kidsMode) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (widget.library != null)
+                  IconButton.filledTonal(
+                    key: const ValueKey('open-library-button'),
+                    tooltip: 'Моя библиотека',
+                    onPressed: () => unawaited(_openLibrary()),
+                    icon: const Icon(Icons.collections_bookmark_outlined),
+                  ),
+                if (widget.downloads != null)
                   IconButton.filledTonal(
                     tooltip: 'Офлайн-загрузки',
                     onPressed: () => unawaited(_openDownloads()),
                     icon: const Icon(Icons.download_outlined),
                   ),
-                if (!_kidsMode &&
-                    widget.catalogController != null &&
-                    widget.localizationController != null) ...[
-                  const SizedBox(width: 6),
+                if (widget.catalogController != null &&
+                    widget.localizationController != null)
                   IconButton.filledTonal(
                     tooltip: 'IPTV и EPG',
                     onPressed: () => unawaited(_openIptv()),
                     icon: const Icon(Icons.live_tv_outlined),
                   ),
-                ],
-                if (!_kidsMode && widget.localizationController != null) ...[
-                  const SizedBox(width: 6),
+                if (widget.localizationController != null)
                   IconButton.filledTonal(
                     tooltip: 'RU-локализация',
                     onPressed: () => _openLocalization(null),
                     icon: const Icon(Icons.translate),
                   ),
-                ],
               ],
-            ],
-          ),
+            ),
+          ],
           const SizedBox(height: 16),
           if (!c.connected)
             _connectCard(context)
           else ...[
-            _buildSearchBar(context, c),
+            _buildSearchArea(context, c),
             const SizedBox(height: 12),
             _buildFilters(context, c),
             if (c.error != null) ...[
@@ -622,12 +755,16 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
             if (c.loading || c.searching) ...[
               const SizedBox(height: 12),
-              const LinearProgressIndicator(),
+              const LinearProgressIndicator(minHeight: 2),
             ],
             const SizedBox(height: 16),
             if (showingSearch)
               _buildSearchResults(context, c)
             else ...[
+              if (_buildHero(context, c) case final hero?) ...[
+                hero,
+                const SizedBox(height: 20),
+              ],
               _buildLibrarySections(context, c),
               _buildShelves(context, c),
             ],
@@ -683,33 +820,111 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSearchBar(BuildContext context, CatalogController c) {
-    return TextField(
-      controller: _searchController,
-      focusNode: _searchFocus,
-      textInputAction: TextInputAction.search,
-      onSubmitted: (value) => c.search(value),
-      decoration: InputDecoration(
-        hintText: _kidsMode
-            ? 'Поиск мультфильмов и детских сериалов…'
-            : 'Поиск фильмов, сериалов, дорам, концертов…',
-        prefixIcon: const Icon(Icons.search),
-        border: const OutlineInputBorder(),
-        suffixIcon: c.searchQuery.isNotEmpty
-            ? IconButton(
-                tooltip: 'Очистить',
-                icon: const Icon(Icons.close),
-                onPressed: () {
-                  _searchController.clear();
-                  c.clearSearch();
-                },
-              )
-            : IconButton(
-                tooltip: 'Найти',
-                icon: const Icon(Icons.arrow_forward),
-                onPressed: () => c.search(_searchController.text),
+  Widget _buildSearchArea(BuildContext context, CatalogController c) {
+    final theme = Theme.of(context);
+    final showingSearch = c.searchQuery.trim().isNotEmpty;
+    final draft = _searchDraft.trim();
+    final suggestions = <String>[];
+    if (draft.isNotEmpty && !showingSearch) {
+      final lower = draft.toLowerCase();
+      for (final item in _searchHistory) {
+        if (item.toLowerCase().contains(lower) && !suggestions.contains(item)) {
+          suggestions.add(item);
+        }
+      }
+      for (final shelf in c.shelves) {
+        for (final card in shelf.items) {
+          if (suggestions.length >= 6) break;
+          if (card.title.toLowerCase().contains(lower) &&
+              !suggestions.contains(card.title)) {
+            suggestions.add(card.title);
+          }
+        }
+        if (suggestions.length >= 6) break;
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _searchController,
+          focusNode: _searchFocus,
+          textInputAction: TextInputAction.search,
+          onChanged: (value) {
+            if (value != _searchDraft) setState(() => _searchDraft = value);
+          },
+          onSubmitted: (value) => unawaited(_submitSearch(value, c)),
+          decoration: InputDecoration(
+            hintText: _kidsMode
+                ? 'Поиск мультфильмов и детских сериалов…'
+                : 'Поиск фильмов, сериалов, дорам, концертов…',
+            prefixIcon: const Icon(Icons.search),
+            border: const OutlineInputBorder(),
+            suffixIcon: showingSearch || _searchDraft.isNotEmpty
+                ? IconButton(
+                    tooltip: 'Очистить',
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      _searchController.clear();
+                      setState(() => _searchDraft = '');
+                      c.clearSearch();
+                    },
+                  )
+                : IconButton(
+                    tooltip: 'Найти',
+                    icon: const Icon(Icons.arrow_forward),
+                    onPressed: () =>
+                        unawaited(_submitSearch(_searchController.text, c)),
+                  ),
+          ),
+        ),
+        if (suggestions.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final suggestion in suggestions)
+                ActionChip(
+                  avatar: const Icon(Icons.north_west, size: 16),
+                  label: Text(suggestion),
+                  onPressed: () => unawaited(_submitSearch(suggestion, c)),
+                ),
+            ],
+          ),
+        ],
+        if (!showingSearch && draft.isEmpty && _searchHistory.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Недавние запросы',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ),
-      ),
+              TextButton(
+                onPressed: () => unawaited(_clearSearchHistory(c.profileType)),
+                child: const Text('Очистить'),
+              ),
+            ],
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final item in _searchHistory)
+                ActionChip(
+                  avatar: const Icon(Icons.history, size: 16),
+                  label: Text(item),
+                  onPressed: () => unawaited(_submitSearch(item, c)),
+                ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 
@@ -770,6 +985,222 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  List<MediaCard> _featuredCards(CatalogController c) {
+    if (_kidsMode) return const [];
+    final seen = <String>{};
+    final out = <MediaCard>[];
+    for (final shelf in c.shelves) {
+      for (final card in shelf.items) {
+        if (!card.hasBackdrop) continue;
+        if (!seen.add(card.id)) continue;
+        out.add(card);
+        if (out.length >= 5) return out;
+      }
+    }
+    return out;
+  }
+
+  Widget? _buildHero(BuildContext context, CatalogController c) {
+    final featured = _featuredCards(c);
+    if (featured.isEmpty) return null;
+    final theme = Theme.of(context);
+    final index = _heroIndex.clamp(0, featured.length - 1);
+    final card = featured[index];
+    final width = MediaQuery.of(context).size.width;
+    final height = width < 600 ? 252.0 : (width < 1000 ? 300.0 : 340.0);
+    final isBookmarked = _bookmarks.any((b) => b.mediaId == card.id);
+    final meta = <String>[
+      card.typeLabel,
+      if (card.year > 0) '${card.year}',
+      if (card.ageRating.trim().isNotEmpty) card.ageRating.trim(),
+      if (card.displayRating > 0) '★ ${card.displayRating.toStringAsFixed(1)}',
+    ].join(' • ');
+    return Column(
+      key: const ValueKey('hero-banner'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(OmniTheme.heroRadius),
+          child: SizedBox(
+            height: height,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                PageView.builder(
+                  controller: _heroController,
+                  itemCount: featured.length,
+                  onPageChanged: (value) => setState(() => _heroIndex = value),
+                  itemBuilder: (context, slideIndex) {
+                    final slide = featured[slideIndex];
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.network(
+                          slide.backdropUrl,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [
+                                  theme.colorScheme.primaryContainer,
+                                  theme.colorScheme.surfaceContainerHigh,
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.centerLeft,
+                              end: Alignment.centerRight,
+                              stops: [0.0, 0.55, 1.0],
+                              colors: [
+                                Color(0xF208090E),
+                                Color(0xB308090E),
+                                Color(0x1A08090E),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              stops: [0.5, 1.0],
+                              colors: [Color(0x00000000), Color(0xCC08090E)],
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                Positioned(
+                  left: 18,
+                  right: 18,
+                  bottom: 16,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          MetaBadge(
+                            label: card.typeLabel,
+                            color: theme.colorScheme.secondary,
+                            filled: true,
+                          ),
+                          if (card.genres.isNotEmpty)
+                            MetaBadge(label: card.genres.take(2).join(' • ')),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        card.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w800,
+                          shadows: const [
+                            Shadow(color: Colors.black54, blurRadius: 12),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          FilledButton.icon(
+                            key: ValueKey('hero-play-${card.id}'),
+                            onPressed: () => unawaited(_openCard(card)),
+                            icon: const Icon(Icons.play_arrow_rounded),
+                            label: const Text('Смотреть'),
+                          ),
+                          const SizedBox(width: 8),
+                          if (widget.library != null)
+                            IconButton.filledTonal(
+                              key: const ValueKey('hero-bookmark-button'),
+                              tooltip: isBookmarked
+                                  ? 'Удалить из избранного'
+                                  : 'В избранное',
+                              onPressed: () =>
+                                  unawaited(_toggleHeroBookmark(card)),
+                              icon: Icon(
+                                isBookmarked
+                                    ? Icons.bookmark
+                                    : Icons.bookmark_border,
+                              ),
+                            ),
+                          const Spacer(),
+                          if (featured.length > 1)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                for (var i = 0; i < featured.length; i++)
+                                  Container(
+                                    width: i == index ? 18 : 6,
+                                    height: 6,
+                                    margin: const EdgeInsets.only(left: 4),
+                                    decoration: BoxDecoration(
+                                      color: i == index
+                                          ? theme.colorScheme.secondary
+                                          : Colors.white38,
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _toggleHeroBookmark(MediaCard card) async {
+    final library = widget.library;
+    if (library == null) return;
+    try {
+      final added = await library.toggleBookmark(
+        profileType: widget.catalogController?.profileType ?? _libraryProfile,
+        mediaId: card.id,
+        title: card.title,
+        mediaType: card.mediaType,
+        posterUrl: card.posterUrl,
+        category: card.category,
+        imdbId: card.imdbId,
+        year: card.year,
+      );
+      if (!mounted) return;
+      _showSnack(added ? 'Добавлено в избранное' : 'Удалено из избранного');
+      await _reloadLibrary();
+    } catch (_) {
+      if (mounted) _showSnack('Не удалось изменить избранное');
+    }
+  }
+
   Widget _buildSearchResults(BuildContext context, CatalogController c) {
     final theme = Theme.of(context);
     if (c.searching && c.searchResults.isEmpty) {
@@ -792,59 +1223,84 @@ class _HomeScreenState extends State<HomeScreen> {
         Text(
           'Результаты поиска: ${c.searchResults.length}',
           style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w800,
           ),
         ),
-        const SizedBox(height: 8),
-        for (final card in c.searchResults)
-          Card(
-            margin: const EdgeInsets.only(bottom: 8),
-            child: ListTile(
-              leading: _poster(context, card, width: 44, height: 64),
-              title: Text(
-                card.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(_cardMeta(card)),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _openCard(card),
-            ),
-          ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final columns = width < 520
+                ? 2
+                : (width < 800 ? 3 : (width < 1200 ? 4 : 6));
+            const spacing = 12.0;
+            final cardWidth = (width - spacing * (columns - 1)) / columns;
+            final artworkHeight = cardWidth * 1.45;
+            return Wrap(
+              spacing: spacing,
+              runSpacing: 16,
+              children: [
+                for (final card in c.searchResults)
+                  MediaPosterCard(
+                    key: ValueKey('search-${card.id}'),
+                    card: card,
+                    width: cardWidth,
+                    artworkHeight: artworkHeight,
+                    meta: _cardMeta(card),
+                    onTap: () => unawaited(_openCard(card)),
+                  ),
+              ],
+            );
+          },
+        ),
       ],
+    );
+  }
+
+  static (int, int) _parseEpisodeKey(String key) {
+    final match = RegExp(r's(\d+)e(\d+)').firstMatch(key.trim());
+    if (match == null) return (0, 0);
+    return (
+      int.tryParse(match.group(1) ?? '') ?? 0,
+      int.tryParse(match.group(2) ?? '') ?? 0,
     );
   }
 
   Widget _buildLibrarySections(BuildContext context, CatalogController c) {
     if (widget.library == null) return const SizedBox.shrink();
-    final theme = Theme.of(context);
     final sections = <Widget>[];
-    if (_libraryLoading && _continueWatching.isEmpty && _bookmarks.isEmpty) {
+    if (_libraryLoading &&
+        _continueWatching.isEmpty &&
+        _bookmarks.isEmpty &&
+        _watchlist.isEmpty) {
       return const Padding(
-        padding: EdgeInsets.only(bottom: 12),
-        child: LinearProgressIndicator(),
+        padding: EdgeInsets.only(bottom: 18),
+        child: ShelfSkeleton(count: 4, cardWidth: 132, artworkHeight: 191),
       );
     }
+    const cardWidth = 138.0;
+    const artworkHeight = 200.0;
+    const railHeight = artworkHeight + 82;
     if (_continueWatching.isNotEmpty) {
       sections.add(
         Padding(
-          padding: const EdgeInsets.only(bottom: 18),
+          padding: const EdgeInsets.only(bottom: 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Продолжить просмотр',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+              SectionHeader(
+                title: 'Продолжить просмотр',
+                actionLabel: 'Вся библиотека',
+                onAction: () => unawaited(_openLibrary()),
               ),
               const SizedBox(height: 10),
               SizedBox(
-                height: 250,
+                height: railHeight,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: _continueWatching.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 12),
+                  separatorBuilder: (_, _) =>
+                      const SizedBox(width: OmniTheme.shelfGap),
                   itemBuilder: (context, index) {
                     final entry = _continueWatching[index];
                     final card = _cardFromProgress(entry);
@@ -856,44 +1312,20 @@ class _HomeScreenState extends State<HomeScreen> {
                             milliseconds: entry.durationMs - entry.positionMs,
                           )
                         : Duration.zero;
-                    return SizedBox(
-                      width: 132,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => _openCard(card),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _poster(context, card, width: 132, height: 186),
-                            const SizedBox(height: 4),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(4),
-                              child: LinearProgressIndicator(
-                                value: progress,
-                                minHeight: 4,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              card.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              progress > 0
-                                  ? 'Осталось ${formatPlaybackTime(remaining)}'
-                                  : 'Продолжить',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
+                    final (season, episode) = _parseEpisodeKey(
+                      entry.episodeKey,
+                    );
+                    return MediaPosterCard(
+                      key: ValueKey('continue-${entry.key}'),
+                      card: card,
+                      width: cardWidth,
+                      artworkHeight: artworkHeight,
+                      progress: progress,
+                      meta: progress > 0
+                          ? 'Осталось ${formatPlaybackTime(remaining)}'
+                          : 'Продолжить',
+                      onTap: () => unawaited(
+                        _openCard(card, season: season, episode: episode),
                       ),
                     );
                   },
@@ -907,46 +1339,72 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_bookmarks.isNotEmpty) {
       sections.add(
         Padding(
-          padding: const EdgeInsets.only(bottom: 18),
+          padding: const EdgeInsets.only(bottom: 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Избранное',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+              SectionHeader(
+                title: 'Избранное',
+                actionLabel: 'Открыть',
+                onAction: () => unawaited(_openLibrary()),
               ),
               const SizedBox(height: 10),
               SizedBox(
-                height: 222,
+                height: railHeight,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: _bookmarks.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 12),
+                  separatorBuilder: (_, _) =>
+                      const SizedBox(width: OmniTheme.shelfGap),
                   itemBuilder: (context, index) {
-                    final card = _cardFromBookmark(_bookmarks[index]);
-                    return SizedBox(
-                      width: 132,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => _openCard(card),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _poster(context, card, width: 132, height: 186),
-                            const SizedBox(height: 6),
-                            Text(
-                              card.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    final entry = _bookmarks[index];
+                    final card = _cardFromBookmark(entry);
+                    return MediaPosterCard(
+                      key: ValueKey('favorite-${entry.key}'),
+                      card: card,
+                      width: cardWidth,
+                      artworkHeight: artworkHeight,
+                      meta: _cardMeta(card),
+                      onTap: () => unawaited(_openCard(card)),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_watchlist.isNotEmpty) {
+      sections.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SectionHeader(
+                title: 'Смотреть позже',
+                actionLabel: 'Открыть',
+                onAction: () => unawaited(_openLibrary()),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: railHeight,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _watchlist.length,
+                  separatorBuilder: (_, _) =>
+                      const SizedBox(width: OmniTheme.shelfGap),
+                  itemBuilder: (context, index) {
+                    final entry = _watchlist[index];
+                    final card = _cardFromBookmark(entry);
+                    return MediaPosterCard(
+                      key: ValueKey('watchlist-${entry.key}'),
+                      card: card,
+                      width: cardWidth,
+                      artworkHeight: artworkHeight,
+                      meta: _cardMeta(card),
+                      onTap: () => unawaited(_openCard(card)),
                     );
                   },
                 ),
@@ -964,11 +1422,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildShelves(BuildContext context, CatalogController c) {
-    final theme = Theme.of(context);
     if (c.loading && c.shelves.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 32),
-        child: Center(child: CircularProgressIndicator()),
+      return const Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [ShelfSkeleton(), SizedBox(height: 24), ShelfSkeleton()],
       );
     }
     if (c.shelves.isEmpty) {
@@ -984,72 +1441,43 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     }
+    final cardWidth = _kidsMode ? 176.0 : 142.0;
+    final artworkHeight = cardWidth * 1.45;
+    final railHeight = artworkHeight + 82;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         for (final shelf in c.shelves)
           Padding(
-            padding: const EdgeInsets.only(bottom: 18),
+            padding: const EdgeInsets.only(bottom: 22),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        shelf.title,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '${shelf.items.length}',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+                SectionHeader(
+                  title: shelf.title,
+                  subtitle: '${shelf.items.length} тайтлов',
+                  actionLabel: shelf.items.length > 4 ? 'Все' : null,
+                  onAction: shelf.items.length > 4
+                      ? () => _openBrowse(shelf.title, shelf.items)
+                      : null,
                 ),
                 const SizedBox(height: 10),
                 SizedBox(
-                  height: _kidsMode ? 306 : 228,
+                  height: railHeight,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: shelf.items.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 12),
+                    separatorBuilder: (_, _) =>
+                        const SizedBox(width: OmniTheme.shelfGap),
                     itemBuilder: (context, index) {
                       final card = shelf.items[index];
-                      final cardWidth = _kidsMode ? 168.0 : 132.0;
-                      final posterHeight = _kidsMode ? 240.0 : 186.0;
-                      return SizedBox(
+                      return MediaPosterCard(
+                        card: card,
                         width: cardWidth,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () => _openCard(card),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              _poster(
-                                context,
-                                card,
-                                width: cardWidth,
-                                height: posterHeight,
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                card.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style:
-                                    (_kidsMode
-                                            ? theme.textTheme.bodyMedium
-                                            : theme.textTheme.bodySmall)
-                                        ?.copyWith(fontWeight: FontWeight.w600),
-                              ),
-                            ],
-                          ),
-                        ),
+                        artworkHeight: artworkHeight,
+                        meta: _cardMeta(card),
+                        titleMaxLines: 2,
+                        onTap: () => unawaited(_openCard(card)),
                       );
                     },
                   ),
@@ -1058,39 +1486,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
       ],
-    );
-  }
-
-  Widget _poster(
-    BuildContext context,
-    MediaCard card, {
-    required double width,
-    required double height,
-  }) {
-    final theme = Theme.of(context);
-    final placeholder = Container(
-      width: width,
-      height: height,
-      color: theme.colorScheme.surfaceContainerHighest,
-      alignment: Alignment.center,
-      child: Icon(
-        card.mediaType == 'concert' || card.mediaType == 'clip'
-            ? Icons.music_video_outlined
-            : Icons.movie_outlined,
-        color: theme.colorScheme.onSurfaceVariant,
-      ),
-    );
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(10),
-      child: card.hasPoster
-          ? Image.network(
-              card.posterUrl,
-              width: width,
-              height: height,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => placeholder,
-            )
-          : placeholder,
     );
   }
 
@@ -1243,6 +1638,7 @@ class _CardSheet extends StatefulWidget {
     required this.initialEpisode,
     required this.onClose,
     required this.onOpenLocalization,
+    required this.onOpenCard,
     required this.onPlay,
     this.library,
     this.onLibraryChanged,
@@ -1258,6 +1654,7 @@ class _CardSheet extends StatefulWidget {
   final LibraryRepository? library;
   final VoidCallback onClose;
   final ValueChanged<MediaCard> onOpenLocalization;
+  final ValueChanged<MediaCard> onOpenCard;
   final ValueChanged<PlaybackRequest> onPlay;
   final VoidCallback? onLibraryChanged;
   final bool downloadsAvailable;
@@ -1271,7 +1668,10 @@ class _CardSheetState extends State<_CardSheet> {
   late final TextEditingController _seasonController;
   late final TextEditingController _episodeController;
   bool _bookmarked = false;
+  bool _inWatchlist = false;
   bool _bookmarkBusy = false;
+  int _progressPositionMs = 0;
+  String _streamFilter = 'all';
 
   static const _seriesTypes = {'series', 'dorama', 'anime', 'ai_series'};
 
@@ -1284,7 +1684,7 @@ class _CardSheetState extends State<_CardSheet> {
     _episodeController = TextEditingController(
       text: widget.initialEpisode > 0 ? '${widget.initialEpisode}' : '1',
     );
-    _loadBookmark();
+    unawaited(_loadLibraryState());
   }
 
   @override
@@ -1294,22 +1694,49 @@ class _CardSheetState extends State<_CardSheet> {
     super.dispose();
   }
 
-  Future<void> _loadBookmark() async {
+  Future<void> _loadLibraryState() async {
     final library = widget.library;
     final card = widget.controller.selectedCard;
     if (library == null || card == null) return;
     try {
-      final value = await library.isBookmarked(widget.profileType, card.id);
-      if (mounted) setState(() => _bookmarked = value);
+      final isSeries = _seriesTypes.contains(card.mediaType);
+      final season = widget.initialSeason > 0 ? widget.initialSeason : 1;
+      final episode = widget.initialEpisode > 0 ? widget.initialEpisode : 1;
+      final episodeKey = isSeries ? 's${season}e$episode' : '';
+      final favorite = await library.isBookmarked(
+        widget.profileType,
+        card.id,
+        listType: LibraryRepository.listFavorite,
+      );
+      final watchlist = await library.isBookmarked(
+        widget.profileType,
+        card.id,
+        listType: LibraryRepository.listWatchlist,
+      );
+      final progress = await library.getProgress(
+        widget.profileType,
+        card.id,
+        episodeKey: episodeKey,
+      );
+      if (!mounted) return;
+      setState(() {
+        _bookmarked = favorite;
+        _inWatchlist = watchlist;
+        _progressPositionMs = progress?.positionMs ?? 0;
+      });
     } catch (_) {
       // local storage errors do not block the card
     }
   }
 
-  Future<void> _toggleBookmark(MediaCard card) async {
+  Future<void> _toggleBookmark(
+    MediaCard card, {
+    String listType = LibraryRepository.listFavorite,
+  }) async {
     final library = widget.library;
     if (library == null || _bookmarkBusy) return;
     setState(() => _bookmarkBusy = true);
+    final isFavorite = listType == LibraryRepository.listFavorite;
     try {
       final added = await library.toggleBookmark(
         profileType: widget.profileType,
@@ -1320,22 +1747,30 @@ class _CardSheetState extends State<_CardSheet> {
         category: card.category,
         imdbId: card.imdbId,
         year: card.year,
+        listType: listType,
       );
       if (!mounted) return;
-      setState(() => _bookmarked = added);
+      setState(() {
+        if (isFavorite) {
+          _bookmarked = added;
+          if (added) _inWatchlist = false;
+        } else {
+          _inWatchlist = added;
+          if (added) _bookmarked = false;
+        }
+      });
       widget.onLibraryChanged?.call();
+      final label = isFavorite ? 'избранное' : '«Смотреть позже»';
       final messenger = ScaffoldMessenger.maybeOf(context);
       messenger?.showSnackBar(
         SnackBar(
-          content: Text(
-            added ? 'Добавлено в избранное' : 'Удалено из избранного',
-          ),
+          content: Text(added ? 'Добавлено в $label' : 'Удалено из $label'),
         ),
       );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('Не удалось изменить избранное: $e')),
+          SnackBar(content: Text('Не удалось изменить список: $e')),
         );
       }
     } finally {
@@ -1355,6 +1790,22 @@ class _CardSheetState extends State<_CardSheet> {
       return;
     }
     widget.controller.resolveCard(card, season: season, episode: episode);
+    unawaited(_loadLibraryState());
+  }
+
+  List<int> _visibleStreamIndices(List<StreamOption> streams) {
+    final indices = <int>[];
+    for (var i = 0; i < streams.length; i++) {
+      final option = streams[i];
+      final matches = switch (_streamFilter) {
+        'ru' => option.hasRuSubs || option.hasRuVoice,
+        'torrent' => option.isTorrent,
+        'online' => !option.isTorrent,
+        _ => true,
+      };
+      if (matches) indices.add(i);
+    }
+    return indices;
   }
 
   int get _selectedSeason => int.tryParse(_seasonController.text.trim()) ?? 0;
@@ -1381,12 +1832,60 @@ class _CardSheetState extends State<_CardSheet> {
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.86,
+              maxHeight: MediaQuery.of(context).size.height * 0.9,
             ),
             child: ListView(
               shrinkWrap: true,
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
               children: [
+                if (card.hasBackdrop)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(18),
+                      child: SizedBox(
+                        height: 150,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Image.network(
+                              card.backdropUrl,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) =>
+                                  const SizedBox.shrink(),
+                            ),
+                            const DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  stops: [0.3, 1.0],
+                                  colors: [
+                                    Color(0x11000000),
+                                    Color(0xE608090E),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (card.genres.isNotEmpty)
+                              Positioned(
+                                left: 12,
+                                bottom: 10,
+                                right: 12,
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    for (final genre in card.genres.take(4))
+                                      MetaBadge(label: genre),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1397,7 +1896,7 @@ class _CardSheetState extends State<_CardSheet> {
                           Text(
                             card.title,
                             style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
                           const SizedBox(height: 4),
@@ -1426,14 +1925,35 @@ class _CardSheetState extends State<_CardSheet> {
                     ),
                     if (widget.library != null)
                       IconButton(
+                        key: const ValueKey('card-bookmark-button'),
                         tooltip: _bookmarked
                             ? 'Удалить из избранного'
                             : 'Добавить в избранное',
                         onPressed: _bookmarkBusy
                             ? null
-                            : () => _toggleBookmark(card),
+                            : () => unawaited(_toggleBookmark(card)),
                         icon: Icon(
                           _bookmarked ? Icons.bookmark : Icons.bookmark_border,
+                        ),
+                      ),
+                    if (widget.library != null)
+                      IconButton(
+                        key: const ValueKey('card-watchlist-button'),
+                        tooltip: _inWatchlist
+                            ? 'Убрать из «Смотреть позже»'
+                            : 'Смотреть позже',
+                        onPressed: _bookmarkBusy
+                            ? null
+                            : () => unawaited(
+                                _toggleBookmark(
+                                  card,
+                                  listType: LibraryRepository.listWatchlist,
+                                ),
+                              ),
+                        icon: Icon(
+                          _inWatchlist
+                              ? Icons.watch_later
+                              : Icons.watch_later_outlined,
                         ),
                       ),
                     IconButton(
@@ -1443,6 +1963,63 @@ class _CardSheetState extends State<_CardSheet> {
                     ),
                   ],
                 ),
+                if (_progressPositionMs > 5000)
+                  Container(
+                    margin: const EdgeInsets.only(top: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.secondaryContainer.withValues(
+                        alpha: 0.7,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.play_circle_outline,
+                          size: 18,
+                          color: theme.colorScheme.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            'Вы остановились на '
+                            '${formatPlaybackTime(Duration(milliseconds: _progressPositionMs))}',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: theme.colorScheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (card.genres.isNotEmpty && !card.hasBackdrop) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final genre in card.genres.take(5))
+                        MetaBadge(label: genre),
+                    ],
+                  ),
+                ],
+                if (card.overview.trim().isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    card.overview.trim(),
+                    maxLines: 6,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 if (isSeries) ...[
                   Row(
@@ -1548,11 +2125,31 @@ class _CardSheetState extends State<_CardSheet> {
                       ),
                     ),
                   ),
-                for (
-                  var index = 0;
-                  index < controller.streams.length && index < 30;
-                  index++
-                )
+                if (!controller.resolving && controller.streams.length > 1) ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final entry in const [
+                        ('all', 'Все'),
+                        ('ru', 'С RU'),
+                        ('torrent', 'Торренты'),
+                        ('online', 'Онлайн'),
+                      ])
+                        ChoiceChip(
+                          key: ValueKey('stream-filter-${entry.$1}'),
+                          label: Text(entry.$2),
+                          selected: _streamFilter == entry.$1,
+                          onSelected: (_) =>
+                              setState(() => _streamFilter = entry.$1),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                for (final index in _visibleStreamIndices(
+                  controller.streams,
+                ).where((index) => index < 30))
                   _buildStreamCard(
                     context,
                     theme,
@@ -1561,11 +2158,70 @@ class _CardSheetState extends State<_CardSheet> {
                     sources,
                     index,
                   ),
+                if (controller.relatedLoading)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 8, bottom: 4),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        SizedBox(width: 8),
+                        Text('Подбираем похожее…'),
+                      ],
+                    ),
+                  ),
+                if (!controller.relatedLoading &&
+                    controller.related.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const Divider(),
+                  const SizedBox(height: 12),
+                  SectionHeader(title: 'Похожее'),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 226,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: controller.related.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 12),
+                      itemBuilder: (context, index) {
+                        final relatedCard = controller.related[index];
+                        return MediaPosterCard(
+                          key: ValueKey('related-${relatedCard.id}'),
+                          card: relatedCard,
+                          width: 122,
+                          artworkHeight: 172,
+                          meta: [
+                            relatedCard.typeLabel,
+                            if (relatedCard.year > 0) '${relatedCard.year}',
+                          ].join(' • '),
+                          onTap: () => widget.onOpenCard(relatedCard),
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         );
       },
+    );
+  }
+
+  void _playSource(MediaCard card, List<PlayableSource> sources, int index) {
+    final isSeries = _seriesTypes.contains(card.mediaType);
+    widget.onPlay(
+      PlaybackRequest(
+        card: card,
+        sources: sources,
+        initialIndex: index,
+        season: isSeries ? _selectedSeason : 0,
+        episode: isSeries ? _selectedEpisode : 0,
+        profileType: widget.profileType,
+      ),
     );
   }
 
@@ -1578,7 +2234,6 @@ class _CardSheetState extends State<_CardSheet> {
     int index,
   ) {
     final playable = PlayableSource.fromStreamOption(option).canPlay;
-    final isSeries = _seriesTypes.contains(card.mediaType);
     final copyValue = (option.magnetUri?.trim().isNotEmpty ?? false)
         ? option.magnetUri!.trim()
         : option.playUrl.trim();
@@ -1655,18 +2310,7 @@ class _CardSheetState extends State<_CardSheet> {
                 const SizedBox(width: 4),
                 FilledButton.icon(
                   onPressed: playable && !widget.controller.resolving
-                      ? () {
-                          widget.onPlay(
-                            PlaybackRequest(
-                              card: card,
-                              sources: sources,
-                              initialIndex: index,
-                              season: isSeries ? _selectedSeason : 0,
-                              episode: isSeries ? _selectedEpisode : 0,
-                              profileType: widget.profileType,
-                            ),
-                          );
-                        }
+                      ? () => _playSource(card, sources, index)
                       : null,
                   icon: const Icon(Icons.play_arrow_rounded, size: 18),
                   label: Text(playable ? 'Смотреть' : 'Нет ссылки'),

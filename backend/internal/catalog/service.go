@@ -351,6 +351,174 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 	return cloneShelves(shelves), nil
 }
 
+// Similar returns media cards related to the excluded seed card (when present
+// in the profile home shelves) or to the supplied media type, category and
+// genre. Candidates are ranked by media type, category, shared genres and year
+// proximity; the display rating and title break ties.
+func (s *Service) Similar(ctx context.Context, profileType, category, excludeID, mediaType, genre string, limit int) ([]MediaCard, error) {
+	if limit <= 0 {
+		limit = 12
+	}
+	if limit > 30 {
+		limit = 30
+	}
+	excludeID = strings.TrimSpace(excludeID)
+	mediaType = strings.TrimSpace(mediaType)
+	genre = strings.TrimSpace(genre)
+
+	shelves, err := s.Home(ctx, profileType, category)
+	if err != nil {
+		return nil, err
+	}
+
+	cards := make([]MediaCard, 0)
+	seen := make(map[string]bool)
+	for _, shelf := range shelves {
+		for _, card := range shelf.Items {
+			if card.MediaType == "adult" || card.Category == "adult" {
+				continue
+			}
+			if profileType == ProfileKids && !s.AllowedForKids(card) {
+				continue
+			}
+			keys := append([]string{"id:" + card.ID}, dedupeKeys(card)...)
+			duplicate := false
+			for _, key := range keys {
+				if seen[key] {
+					duplicate = true
+					break
+				}
+			}
+			if duplicate {
+				continue
+			}
+			for _, key := range keys {
+				seen[key] = true
+			}
+			cards = append(cards, card)
+		}
+	}
+
+	type seedInfo struct {
+		mediaType string
+		category  string
+		genres    []string
+		year      int
+	}
+	seed := seedInfo{
+		mediaType: mediaType,
+		category:  strings.TrimSpace(category),
+		genres:    splitGenreList(genre),
+	}
+	if excludeID != "" {
+		for _, card := range cards {
+			if card.ID == excludeID {
+				seed = seedInfo{
+					mediaType: card.MediaType,
+					category:  card.Category,
+					genres:    card.Genres,
+					year:      card.Year,
+				}
+				break
+			}
+		}
+	}
+	seedGenres := make(map[string]bool, len(seed.genres))
+	for _, value := range seed.genres {
+		if norm := strings.ToLower(strings.TrimSpace(value)); norm != "" {
+			seedGenres[norm] = true
+		}
+	}
+
+	type candidate struct {
+		card   MediaCard
+		score  int
+		rating float64
+	}
+	candidates := make([]candidate, 0, len(cards))
+	for _, card := range cards {
+		if excludeID != "" && card.ID == excludeID {
+			continue
+		}
+		score := 0
+		if seed.mediaType != "" && strings.EqualFold(strings.TrimSpace(card.MediaType), seed.mediaType) {
+			score += 100
+		}
+		if seed.category != "" && strings.EqualFold(strings.TrimSpace(card.Category), seed.category) {
+			score += 30
+		}
+		if len(seedGenres) > 0 {
+			cardGenres := make(map[string]bool, len(card.Genres))
+			for _, value := range card.Genres {
+				norm := strings.ToLower(strings.TrimSpace(value))
+				if norm == "" || cardGenres[norm] {
+					continue
+				}
+				cardGenres[norm] = true
+				if seedGenres[norm] {
+					score += 25
+				}
+			}
+		}
+		if seed.year > 0 && card.Year > 0 {
+			diff := seed.year - card.Year
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff < 30 {
+				score += 30 - diff
+			}
+		}
+		candidates = append(candidates, candidate{
+			card:   card,
+			score:  score,
+			rating: displayRating(card),
+		})
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		if candidates[i].rating != candidates[j].rating {
+			return candidates[i].rating > candidates[j].rating
+		}
+		return candidates[i].card.Title < candidates[j].card.Title
+	})
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	result := make([]MediaCard, 0, len(candidates))
+	for _, item := range candidates {
+		result = append(result, item.card)
+	}
+	return result, nil
+}
+
+func splitGenreList(raw string) []string {
+	parts := strings.FieldsFunc(strings.TrimSpace(raw), func(r rune) bool { return r == ',' || r == ';' })
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// displayRating picks the first populated rating field for tie-breaking.
+func displayRating(card MediaCard) float64 {
+	if card.Rating > 0 {
+		return card.Rating
+	}
+	if card.RatingTMDB > 0 {
+		return card.RatingTMDB
+	}
+	if card.RatingKP > 0 {
+		return card.RatingKP
+	}
+	return 0
+}
+
 // finalize applies cross-reference enrichment, profile filtering and
 // cross-provider deduplication.
 func (s *Service) finalize(ctx context.Context, cards []MediaCard, profileType string) []MediaCard {

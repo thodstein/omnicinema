@@ -27,9 +27,9 @@ func TestInternetArchiveProviderSearchHomeAndMetadata(t *testing.T) {
 			}
 			if strings.Contains(query, "dracula") {
 				_, _ = io.WriteString(w, `{"response":{"numFound":2,"docs":[
-					{"identifier":"dracula-1931","title":"Dracula","year":1931,"description":"Classic","language":"eng","downloads":5000},
+					{"identifier":"dracula-1931","title":"Dracula","year":1931,"description":"  <p>Classic &amp; silent</p>  ","subject":["Horror"," Classic ","Horror"],"language":"eng","downloads":5000},
 					{"identifier":"../bad","title":"Bad","year":"1939","language":["eng","rus"],"downloads":1},
-					{"identifier":"dracula-array-title","title":["Dracula","Array"],"year":"1939/1940"}
+					{"identifier":"dracula-array-title","title":["Dracula","Array"],"year":"1939/1940","subject":"Drama; Sci-Fi"}
 				]}}`)
 				return
 			}
@@ -70,8 +70,17 @@ func TestInternetArchiveProviderSearchHomeAndMetadata(t *testing.T) {
 		first.SourceURL != server.URL+"/details/dracula-1931" {
 		t.Fatalf("unexpected card: %+v", first)
 	}
+	if first.Overview != "Classic & silent" {
+		t.Fatalf("overview = %q", first.Overview)
+	}
+	if len(first.Genres) != 2 || first.Genres[0] != "Horror" || first.Genres[1] != "Classic" {
+		t.Fatalf("genres = %v, want [Horror Classic]", first.Genres)
+	}
 	if cards[1].Title != "Dracula, Array" || cards[1].Year != 1939 {
 		t.Fatalf("flex values not parsed: %+v", cards[1])
+	}
+	if len(cards[1].Genres) != 2 || cards[1].Genres[0] != "Drama" || cards[1].Genres[1] != "Sci-Fi" {
+		t.Fatalf("string subject genres = %v", cards[1].Genres)
 	}
 	if _, err := client.Search(context.Background(), "   ", 5); err == nil || !strings.Contains(err.Error(), "пустой") {
 		t.Fatalf("empty query error = %v", err)

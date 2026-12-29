@@ -130,6 +130,7 @@ type movie struct {
 	Year             int       `json:"year"`
 	Rating           float64   `json:"rating"`
 	MPARating        string    `json:"mpa_rating"`
+	Synopsis         string    `json:"synopsis"`
 	Genres           []string  `json:"genres"`
 	SmallCoverImage  string    `json:"small_cover_image"`
 	MediumCoverImage string    `json:"medium_cover_image"`
@@ -289,11 +290,34 @@ func (c *Client) toCard(item movie) (catalog.MediaCard, bool) {
 		RatingSource:  "yts",
 		PosterURL:     pickPoster(item),
 		AgeRating:     ageRating,
+		Overview:      strings.TrimSpace(item.Synopsis),
+		Genres:        cleanGenres(item.Genres),
 	}
 	if imdb := strings.TrimSpace(item.IMDBCode); imdb != "" {
 		card.IMDBID = &imdb
 	}
 	return card, true
+}
+
+func cleanGenres(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func normalizeRating(raw string) string {

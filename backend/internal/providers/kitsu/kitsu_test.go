@@ -202,6 +202,9 @@ func TestSearchMappingAndRatingFilter(t *testing.T) {
 	if first.SourceURL != "" || first.RatingTMDB != 0 || first.RatingKP != 0 {
 		t.Fatalf("unexpected first source/ratings: %+v", first)
 	}
+	if first.Overview != "Twins spend the summer with their great-uncle." {
+		t.Fatalf("first overview = %q", first.Overview)
+	}
 	if math.Abs(first.Rating-8.417) > 1e-9 || first.RatingSource != "kitsu" {
 		t.Fatalf("first rating = %v (%q), want 8.417 (kitsu)", first.Rating, first.RatingSource)
 	}
@@ -276,8 +279,11 @@ func TestSearchWithoutRatingFilter(t *testing.T) {
 	if native.PosterURL != "https://cdn.example.test/original6.jpg" || native.Year != 2019 {
 		t.Fatalf("original poster fallback = %+v", native)
 	}
-	if unrated.Year != 0 || unrated.PosterURL != "" {
+	if unrated.Year != 0 || unrated.PosterURL != "" || unrated.Overview != "" {
 		t.Fatalf("null fields should map to zero values: %+v", unrated)
+	}
+	if got := cleanSynopsis("<p>Hello &amp; <b>world</b></p>"); got != "Hello & world" {
+		t.Fatalf("cleanSynopsis = %q", got)
 	}
 }
 

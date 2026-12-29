@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/hub_models.dart';
 import '../localization/localization_models.dart';
+import 'external_player.dart';
 import 'pip_platform.dart';
 import 'playback_backend.dart';
 import 'player_controller.dart';
@@ -19,12 +20,16 @@ class PlayerScreen extends StatefulWidget {
     this.onOpenDownloads,
     this.pipPlatform = const MethodChannelPipPlatform(),
     this.systemBrightness = const MethodChannelSystemBrightness(),
+    this.externalPlayer,
   });
 
   final PlayerController controller;
   final VoidCallback? onOpenDownloads;
   final PipPlatform pipPlatform;
   final SystemBrightness systemBrightness;
+
+  /// Optional override for launching the current stream in mpv/VLC on Desktop.
+  final ExternalPlayerLauncher? externalPlayer;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -43,12 +48,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _wasPlaying = false;
   bool _pipSupported = false;
   bool _systemBrightnessActive = false;
+  bool _controlsLocked = false;
+  late final ExternalPlayerLauncher _externalPlayer;
 
   PlayerController get _c => widget.controller;
 
   @override
   void initState() {
     super.initState();
+    _externalPlayer = widget.externalPlayer ?? createExternalPlayerLauncher();
     _c.addListener(_onControllerChanged);
     _wasPlaying = _c.playing;
     if (_c.playing) _scheduleHide();
@@ -176,6 +184,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _showFeedback(c.muted ? 'Без звука' : 'Звук включён');
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyH) {
+      unawaited(_openHotkeysSheet(context));
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape ||
         key == LogicalKeyboardKey.goBack ||
         key == LogicalKeyboardKey.browserBack) {
@@ -272,17 +284,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   children: [
                     _buildVideoLayer(context, size),
                     _buildDimLayer(),
-                    _buildGesturesLayer(size),
+                    if (!_controlsLocked) _buildGesturesLayer(size),
                     _buildFeedbackLayer(),
-                    if (_c.notice != null && _c.notice!.isNotEmpty)
+                    if (!_controlsLocked &&
+                        _c.notice != null &&
+                        _c.notice!.isNotEmpty)
                       _buildNoticeBanner(context),
-                    if (_c.autoNextCountdown >= 0)
+                    if (!_controlsLocked && _c.autoNextCountdown >= 0)
                       _buildAutoNextBanner(context),
-                    if (_c.activeIntro != null || _c.activeCredits != null)
+                    if (!_controlsLocked &&
+                        (_c.activeIntro != null || _c.activeCredits != null))
                       _buildSkipButtons(context),
-                    if (_controlsVisible && _c.fatalError == null)
+                    if (!_controlsLocked &&
+                        _controlsVisible &&
+                        _c.fatalError == null)
                       _buildControls(context),
                     if (_c.fatalError != null) _buildFatalError(context),
+                    if (_controlsLocked && _c.fatalError == null)
+                      _buildLockedOverlay(context),
                   ],
                 );
               },
@@ -329,6 +348,176 @@ class _PlayerScreenState extends State<PlayerScreen> {
       key: const ValueKey('player-dim-layer'),
       child: Container(color: Colors.black.withValues(alpha: opacity)),
     );
+  }
+
+  void _lockScreen() {
+    _hideTimer?.cancel();
+    setState(() => _controlsLocked = true);
+  }
+
+  void _unlockScreen() {
+    setState(() {
+      _controlsLocked = false;
+      _controlsVisible = true;
+    });
+    _showControls();
+  }
+
+  Widget _buildLockedOverlay(BuildContext context) {
+    return Positioned.fill(
+      key: const ValueKey('player-lock-overlay'),
+      child: SafeArea(
+        child: Stack(
+          children: [
+            Positioned(
+              top: 12,
+              right: 12,
+              child: IconButton.filledTonal(
+                key: const ValueKey('player-unlock-button'),
+                tooltip: 'Разблокировать экран',
+                onPressed: _unlockScreen,
+                icon: const Icon(Icons.lock_open),
+              ),
+            ),
+            const Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: EdgeInsets.only(bottom: 24),
+                child: Text(
+                  'Экран заблокирован — нажмите на замок, чтобы разблокировать',
+                  style: TextStyle(color: Colors.white70),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _launchExternalPlayer() async {
+    _hideTimer?.cancel();
+    final url = _c.activePlaybackUrl.trim();
+    if (url.isEmpty) {
+      _showSnack('Поток ещё не готов для внешнего плеера');
+      return;
+    }
+    final result = await _externalPlayer.launch(
+      url: url,
+      title: _c.card?.title ?? '',
+    );
+    if (!mounted) return;
+    _showSnack(result.message);
+    _showControls();
+  }
+
+  void _showSnack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..removeCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _openHotkeysSheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    const shortcuts = <(String, String)>[
+      ('Пробел / медиа-клавиша', 'Пауза или воспроизведение'),
+      ('← / →', 'Перемотка на 10 секунд назад / вперёд'),
+      ('↑ / ↓', 'Громкость +5 % / −5 %'),
+      ('M', 'Включить или выключить звук'),
+      ('F', 'Полноэкранный или обычный режим'),
+      ('H', 'Показать эту справку'),
+      ('Esc / Назад', 'Скрыть оверлей или вернуться'),
+      ('D-Pad OK', 'Выбрать элемент под фокусом'),
+      ('D-Pad Back', 'Закрыть шторку или вернуться'),
+    ];
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          children: [
+            Text(
+              'Горячие клавиши и пульт',
+              style: Theme.of(sheetContext).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            for (final entry in shortcuts)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.keyboard_outlined),
+                title: Text(entry.$1),
+                subtitle: Text(entry.$2),
+              ),
+          ],
+        ),
+      ),
+    );
+    _showControls();
+  }
+
+  Future<void> _openSleepSheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(
+              leading: Icon(Icons.bedtime_outlined),
+              title: Text('Таймер сна'),
+              subtitle: Text(
+                'Воспроизведение приостановится автоматически после выбранного времени.',
+              ),
+            ),
+            for (final preset in PlayerController.sleepTimerPresets)
+              ListTile(
+                leading: const Icon(Icons.timer_outlined),
+                title: Text('Через ${preset.inMinutes} мин'),
+                trailing: _c.sleepTimerActive
+                    ? const Icon(Icons.chevron_right)
+                    : null,
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  _c.setSleepTimer(preset);
+                  _showSnack('Таймер сна: через ${preset.inMinutes} мин');
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.last_page),
+              title: const Text('До конца серии'),
+              enabled: _c.duration > _c.position,
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _c.setSleepTimerUntilEnd();
+                final left = _c.sleepTimerRemaining;
+                if (left != null && left > Duration.zero) {
+                  _showSnack(
+                    'Таймер сна: до конца серии (${formatPlaybackTime(left)})',
+                  );
+                }
+              },
+            ),
+            if (_c.sleepTimerActive)
+              ListTile(
+                leading: const Icon(Icons.timer_off_outlined),
+                title: const Text('Отключить таймер'),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  _c.setSleepTimer(null);
+                  _showSnack('Таймер сна отключён');
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+    _showControls();
   }
 
   Future<void> _enterPip() async {
@@ -815,6 +1004,32 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 : Icons.fullscreen,
                             label: _immersive ? 'Обычный' : 'Во весь экран',
                             onPressed: () => unawaited(_toggleImmersive()),
+                          ),
+                          _controlButton(
+                            icon: Icons.bedtime_outlined,
+                            label: c.sleepTimerActive
+                                ? 'Сон ${formatPlaybackTime(c.sleepTimerRemaining!)}'
+                                : 'Таймер сна',
+                            onPressed: () =>
+                                unawaited(_openSleepSheet(context)),
+                          ),
+                          _controlButton(
+                            icon: Icons.lock_outline,
+                            label: 'Блокировка',
+                            onPressed: _lockScreen,
+                          ),
+                          if (_externalPlayer.supported)
+                            _controlButton(
+                              icon: Icons.open_in_new,
+                              label: 'Внешний плеер',
+                              onPressed: () =>
+                                  unawaited(_launchExternalPlayer()),
+                            ),
+                          _controlButton(
+                            icon: Icons.keyboard_outlined,
+                            label: 'Клавиши',
+                            onPressed: () =>
+                                unawaited(_openHotkeysSheet(context)),
                           ),
                         ],
                       ),

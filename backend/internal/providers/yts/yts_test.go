@@ -23,7 +23,8 @@ const ytsMoviesFixture = `{
         "year": 2024,
         "rating": 6.3,
         "mpa_rating": " pg ",
-        "genres": ["Action"],
+        "synopsis": "  A documentary about the Matrix.  ",
+        "genres": ["Action", " Action ", "", "Sci-Fi"],
         "small_cover_image": "https://img.example/small-59406.jpg",
         "medium_cover_image": "https://img.example/medium-59406.jpg",
         "large_cover_image": "https://img.example/large-59406.jpg",
@@ -197,6 +198,12 @@ func TestYTSSearchMappingAndEncoding(t *testing.T) {
 	}
 	if first.RatingTMDB != 0 || first.RatingKP != 0 {
 		t.Fatalf("YTS rating must not be mapped to TMDB/KP: %+v", first)
+	}
+	if first.Overview != "A documentary about the Matrix." {
+		t.Fatalf("first Overview = %q", first.Overview)
+	}
+	if len(first.Genres) != 2 || first.Genres[0] != "Action" || first.Genres[1] != "Sci-Fi" {
+		t.Fatalf("first Genres = %v, want [Action Sci-Fi]", first.Genres)
 	}
 
 	second := cards[1]

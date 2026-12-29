@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../api/hub_models.dart';
 import '../../api/omni_hub_client.dart';
 import '../../core/app_config.dart';
 import '../localization/localization_controller.dart';
+import '../settings/playback_preferences.dart';
 
 /// State controller for catalog browsing, search and stream resolution.
 class CatalogController extends ChangeNotifier {
@@ -11,7 +14,10 @@ class CatalogController extends ChangeNotifier {
     required this.api,
     required LocalizationController hub,
     String initialProfileType = 'standard',
+    PlaybackPreferencesStore? playbackPreferences,
   }) : _hub = hub,
+       _playbackPreferences =
+           playbackPreferences ?? MemoryPlaybackPreferencesStore(),
        profileType = initialProfileType == 'kids' ? 'kids' : 'standard' {
     _lastBase = hub.settings.baseUrl;
     _lastToken = hub.settings.token;
@@ -20,6 +26,7 @@ class CatalogController extends ChangeNotifier {
 
   final OmniHubClient api;
   final LocalizationController _hub;
+  final PlaybackPreferencesStore _playbackPreferences;
 
   String _lastBase = '';
   String _lastToken = '';
@@ -41,6 +48,11 @@ class CatalogController extends ChangeNotifier {
   bool resolving = false;
   String? streamError;
 
+  /// Recommendations from `/catalog/similar` for the opened card.
+  List<MediaCard> related = const [];
+  bool relatedLoading = false;
+  String? relatedError;
+
   bool streaming = false;
   String? activeStreamUrl;
   String? activeStreamProvider;
@@ -50,6 +62,7 @@ class CatalogController extends ChangeNotifier {
   int _homeSeq = 0;
   int _searchSeq = 0;
   int _resolveSeq = 0;
+  int _similarSeq = 0;
 
   bool get connected => _hub.settings.hasConnection;
 
@@ -202,6 +215,9 @@ class CatalogController extends ChangeNotifier {
     selectedEpisode = episode;
     streams = const [];
     streamError = null;
+    related = const [];
+    relatedError = null;
+    relatedLoading = connected;
     resolving = true;
     activeStreamUrl = null;
     activeStreamProvider = null;
@@ -211,16 +227,26 @@ class CatalogController extends ChangeNotifier {
     notifyListeners();
     if (!connected) {
       resolving = false;
+      relatedLoading = false;
       streamError = 'Сначала настройте подключение к Hub';
       notifyListeners();
       return;
     }
+    unawaited(_loadRelated(card));
+    PlaybackPreferences prefs = const PlaybackPreferences();
+    try {
+      prefs = await _playbackPreferences.load();
+    } catch (_) {
+      // Preferences are optional; resolution still works with defaults.
+    }
+    if (seq != _resolveSeq) return;
     final request = ResolveRequest(
       mediaId: card.id,
       title: card.title,
       originalTitle: card.originalTitle,
       imdbId: card.imdbId,
       category: card.category,
+      preferredStudio: prefs.preferredStudio,
       profileType: profileType,
       year: card.year,
       season: season,
@@ -230,7 +256,7 @@ class CatalogController extends ChangeNotifier {
     try {
       final result = await api.resolveStreams(_hub.settings, request);
       if (seq != _resolveSeq) return;
-      streams = result;
+      streams = prioritizeStreamsByQuality(result, prefs.preferredQuality);
     } on HubApiException catch (e) {
       if (seq == _resolveSeq) streamError = e.message;
     } catch (e) {
@@ -243,14 +269,74 @@ class CatalogController extends ChangeNotifier {
     }
   }
 
+  Future<void> _loadRelated(MediaCard card) async {
+    final seq = ++_similarSeq;
+    relatedLoading = true;
+    relatedError = null;
+    try {
+      final items = await api.similar(
+        _hub.settings,
+        profileType: profileType,
+        category: card.category.isEmpty ? null : card.category,
+        excludeId: card.id,
+        mediaType: card.mediaType,
+        genre: card.genres.isNotEmpty ? card.genres.first : '',
+        limit: 12,
+      );
+      if (seq != _similarSeq) return;
+      related = items;
+    } on HubApiException catch (e) {
+      if (seq == _similarSeq) relatedError = e.message;
+    } catch (e) {
+      if (seq == _similarSeq) relatedError = 'Не удалось загрузить похожее: $e';
+    } finally {
+      if (seq == _similarSeq) {
+        relatedLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Moves streams matching [preferredQuality] to the front, preserving the
+  /// backend score order inside both groups.
+  static List<StreamOption> prioritizeStreamsByQuality(
+    List<StreamOption> items,
+    String preferredQuality,
+  ) {
+    final need = preferredQuality.trim().toLowerCase();
+    if (need.isEmpty) return List<StreamOption>.unmodifiable(items);
+    bool matches(String quality) {
+      final q = quality.trim().toLowerCase();
+      if (q == need) return true;
+      if (need == '4k') return q.startsWith('4k');
+      return false;
+    }
+
+    final matched = <StreamOption>[];
+    final rest = <StreamOption>[];
+    for (final item in items) {
+      if (matches(item.quality)) {
+        matched.add(item);
+      } else {
+        rest.add(item);
+      }
+    }
+    if (matched.isEmpty) return List<StreamOption>.unmodifiable(items);
+    return List<StreamOption>.unmodifiable([...matched, ...rest]);
+  }
+
   void closeCard() {
     _resolveSeq++;
+    _similarSeq++;
     selectedCard = null;
     selectedSeason = 0;
     selectedEpisode = 0;
     streams = const [];
     resolving = false;
     streamError = null;
+    related = const [];
+    relatedLoading = false;
+    relatedError = null;
     activeStreamUrl = null;
     activeStreamProvider = null;
     activeStreamOptionTitle = null;

@@ -9,13 +9,47 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 )
+
+var htmlTagPattern = regexp.MustCompile(`(?s)<[^>]*>`)
+
+// cleanDescription strips HTML markup/entities from AniList descriptions.
+func cleanDescription(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	stripped := htmlTagPattern.ReplaceAllString(raw, " ")
+	return strings.Join(strings.Fields(html.UnescapeString(stripped)), " ")
+}
+
+func cleanGenres(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 const (
 	providerID        = "anilist"
@@ -29,7 +63,7 @@ const (
 	// maxBodyBytes bounds the GraphQL response body (4 MiB).
 	maxBodyBytes = 4 << 20
 
-	mediaSelection = `id idMal title { romaji english native } seasonYear averageScore episodes format status coverImage { large } siteUrl isAdult genres`
+	mediaSelection = `id idMal title { romaji english native } seasonYear averageScore episodes format status coverImage { large } siteUrl isAdult description genres`
 	searchQuery    = `query ($search: String, $perPage: Int) { Page(page: 1, perPage: $perPage) { media(search: $search, type: ANIME, isAdult: false) { ` + mediaSelection + ` } } }`
 	homeQuery      = `query ($perPage: Int) { Page(page: 1, perPage: $perPage) { media(type: ANIME, isAdult: false, sort: [POPULARITY_DESC]) { ` + mediaSelection + ` } } }`
 )
@@ -125,8 +159,10 @@ type media struct {
 	CoverImage   struct {
 		Large string `json:"large"`
 	} `json:"coverImage"`
-	SiteURL string `json:"siteUrl"`
-	IsAdult bool   `json:"isAdult"`
+	SiteURL     string   `json:"siteUrl"`
+	IsAdult     bool     `json:"isAdult"`
+	Description string   `json:"description"`
+	Genres      []string `json:"genres"`
 }
 
 // Search implements catalog.Provider via a GraphQL media search restricted to
@@ -268,6 +304,8 @@ func (c *Client) toCard(item media) (catalog.MediaCard, bool) {
 		RatingSource:  "anilist",
 		PosterURL:     httpURL(item.CoverImage.Large),
 		SourceURL:     httpURL(item.SiteURL),
+		Overview:      cleanDescription(item.Description),
+		Genres:        cleanGenres(item.Genres),
 		// AgeRating stays empty: AniList has no age-rating field and this
 		// provider is not used for the kids profile.
 	}

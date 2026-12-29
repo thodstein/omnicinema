@@ -34,6 +34,8 @@ class MediaCard {
     this.ageRating = '',
     this.sourceUrl = '',
     this.aiEngineTags = const [],
+    this.overview = '',
+    this.genres = const [],
   });
 
   final String id;
@@ -54,6 +56,8 @@ class MediaCard {
   final String ageRating;
   final String sourceUrl;
   final List<String> aiEngineTags;
+  final String overview;
+  final List<String> genres;
 
   bool get hasPoster =>
       posterUrl.startsWith('http://') || posterUrl.startsWith('https://');
@@ -89,8 +93,12 @@ class MediaCard {
     }
   }
 
+  bool get hasBackdrop =>
+      backdropUrl.startsWith('http://') || backdropUrl.startsWith('https://');
+
   factory MediaCard.fromJson(Map<String, dynamic> json) {
     final tags = (json['ai_engine_tags'] as List?) ?? const [];
+    final rawGenres = (json['genres'] as List?) ?? const [];
     return MediaCard(
       id: _asString(json['id']),
       mediaType: _asString(json['media_type']),
@@ -110,6 +118,11 @@ class MediaCard {
       ageRating: _asString(json['age_rating']),
       sourceUrl: _asString(json['source_url']),
       aiEngineTags: tags.map((e) => e.toString()).toList(growable: false),
+      overview: _asString(json['overview']).trim(),
+      genres: rawGenres
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false),
     );
   }
 }

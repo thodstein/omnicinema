@@ -234,7 +234,7 @@ void main() {
     );
   });
 
-  test('schema v1 upgrades to v3 and keeps existing rows', () async {
+  test('schema v1 upgrades to v4 and keeps existing rows', () async {
     final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/legacy.sqlite');
@@ -311,6 +311,8 @@ void main() {
       );
       INSERT INTO watch_progress (key, profile_type, media_id, title, position_ms, updated_at)
       VALUES ('standard|yts:1', 'standard', 'yts:1', 'Старый фильм', 90000, 1234);
+      INSERT INTO bookmarks (key, profile_type, media_id, title, year, created_at)
+      VALUES ('standard|yts:old', 'standard', 'yts:old', 'Старая закладка', 1999, 111);
       INSERT INTO localization_cache (cache_key, mode, subtitle_url, created_at, updated_at, last_used_at)
       VALUES ('legacy-key', 'both', '/legacy/subs.vtt', 1, 2, 3);
       PRAGMA user_version = 1;
@@ -341,10 +343,16 @@ void main() {
       await repo.getLocalizationClip('legacy-key', 'voice.cue.00001.wav'),
       isNotNull,
     );
+    final legacyBookmark = await repo.listBookmarks(
+      'standard',
+      listType: LibraryRepository.listFavorite,
+    );
+    expect(legacyBookmark.single.title, 'Старая закладка');
+    expect(legacyBookmark.single.listType, 'favorite');
     final version = await upgraded
         .customSelect('PRAGMA user_version')
         .getSingle();
-    expect(version.data.values.first, 3);
+    expect(version.data.values.first, 4);
   });
 
   test(
@@ -462,7 +470,83 @@ void main() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.data.values.first, 3);
+      expect(version.data.values.first, 4);
     },
   );
+
+  test('watchlist, favorites and search history are profile-scoped', () async {
+    expect(
+      await repo.toggleBookmark(
+        profileType: 'standard',
+        mediaId: 'yts:1',
+        title: 'Матрица',
+        listType: LibraryRepository.listFavorite,
+      ),
+      isTrue,
+    );
+    expect(
+      await repo.isBookmarked(
+        'standard',
+        'yts:1',
+        listType: LibraryRepository.listFavorite,
+      ),
+      isTrue,
+    );
+    expect(
+      await repo.isBookmarked(
+        'standard',
+        'yts:1',
+        listType: LibraryRepository.listWatchlist,
+      ),
+      isFalse,
+    );
+    // Moving to "watch later" keeps a single row with the new list type.
+    expect(
+      await repo.toggleBookmark(
+        profileType: 'standard',
+        mediaId: 'yts:1',
+        title: 'Матрица',
+        listType: LibraryRepository.listWatchlist,
+      ),
+      isTrue,
+    );
+    expect(
+      await repo.listBookmarks(
+        'standard',
+        listType: LibraryRepository.listFavorite,
+      ),
+      isEmpty,
+    );
+    expect(
+      (await repo.listBookmarks(
+        'standard',
+        listType: LibraryRepository.listWatchlist,
+      )).single.mediaId,
+      'yts:1',
+    );
+    expect(await repo.isBookmarked('kids', 'yts:1'), isFalse);
+    expect(
+      await repo.toggleBookmark(
+        profileType: 'standard',
+        mediaId: 'yts:1',
+        title: 'Матрица',
+        listType: LibraryRepository.listWatchlist,
+      ),
+      isFalse,
+    );
+    await repo.removeBookmark('standard', 'yts:1');
+    expect(await repo.listBookmarks('standard'), isEmpty);
+
+    await repo.recordSearch('standard', 'Матрица');
+    await repo.recordSearch('standard', 'Дюна');
+    await repo.recordSearch('standard', 'матрица');
+    expect(await repo.recentSearches('standard'), ['матрица', 'Дюна']);
+    expect(await repo.recentSearches('kids'), isEmpty);
+    await repo.clearSearchHistory('standard');
+    expect(await repo.recentSearches('standard'), isEmpty);
+    expect(
+      () => repo.listBookmarks('vault', listType: 'favorite'),
+      throwsArgumentError,
+    );
+  });
 }

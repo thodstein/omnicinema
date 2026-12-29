@@ -1,8 +1,43 @@
 # Статус работ и внешние ограничения OmniCinema
 
-> Обновлено 2026-12-29. План M0–M7 (включая M7.6), биометрия и P8b (RU-локализация) реализованы и покрыты тестами.
+> Обновлено 2026-12-30. План M0–M7 (включая M7.6), биометрия и P8b (RU-локализация) реализованы и покрыты тестами.
 > Ниже — что закрыто и какие остались только внешние ограничения (BLOCKED), не зависящие от кода. Журнал проверок —
 > в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
+
+## Закрыто (2026-12-30)
+
+### Донорская волна: метаданные, «Похожее», библиотека, плеер и IPTV
+
+- [x] **Анализ доноров и GitHub-аналогов:** `docs/11_OPEN_SOURCE_DONORS.md` — доноры из документации проекта (NahemVPN,
+      Bergamot/gobergamot, Piper, media_kit, Drift, PocketBase, OpenSubtitles v3, TheIntroDB, iptv-org и др.) и разбор
+      10 open-source видео/медиаприложений (Stremio Web, Jellyfin Web, CloudStream, Kazumi, Nova, LibreTV, Lampa, Kodi,
+      TVBoxOSC, Mihon) с матрицей заимствованных паттернов и отклонённых практик.
+- [x] **Hub: метаданные и рекомендации:** `MediaCard.overview`/`genres` заполняются для TMDB, YTS, TVMaze, AniList,
+      Kitsu, AniLibria, Internet Archive; `GET /api/v1/catalog/similar` (ranking по типу/категории/жанрам/году, kids
+      fail-closed, `exclude_id`, `limit` 1–30); контракт `openapi.yaml` обновлён. Тесты `catalog/similar_test.go`,
+      `api/similar_test.go`.
+- [x] **Hub: освобождение RAM TorrServer:** `POST /api/v1/torrents/stop` + `streams.NormalizeTorrentHash`/`Streamer.Stop`
+      (MatriX `action=drop` / legacy `/torrent/remove`, 200 `{stopped, hash}`, 400/502/503); клиент вызывает эндпоинт при
+      смене источника и закрытии плеера. Тесты `api/torrents_stop_test.go`, `streams/stats_test.go`.
+- [x] **Клиент: оформление и навигация:** токены `OmniTheme` (обсидиан/фиолетовый/янтарь/бирюза, радиусы, типографика,
+      темы компонентов), `ThemeController` (system/dark/light) + карточка «Оформление» в настройках; hero-баннер по
+      backdrop (Kids — без баннеров); `CatalogBrowseScreen` (сетка, поиск, жанры, сортировка); улучшенные полки/карточки
+      (`MediaPosterCard`, бейджи рейтинга/возраста, skeleton-загрузка).
+- [x] **Клиент: библиотека и поиск:** `LibraryScreen` («Продолжить/История/Избранное/Позже», удаление, очистка истории,
+      resume серии); Drift schema **v4** (`Bookmarks.listType`, миграции v1/v2/v3→v4); поисковая история per-profile
+      (`AppSettings`), чипы «Недавние запросы» и локальные подсказки; карточка тайтла: backdrop, `overview`, жанры,
+      resume-подсказка, избранное + «Смотреть позже», фильтры потоков (RU/торренты/онлайн), «Похожее».
+- [x] **Клиент: плеер:** таймер сна (пресеты + до конца серии), блокировка экрана, внешний плеер mpv/VLC на Desktop
+      (`external_player*.dart`), авто-скип интро по настройке, освобождение TorrServer RAM, `activePlaybackUrl`;
+      настройки воспроизведения (любимая студия → `preferred_studio`, приоритет качества, авто-скип).
+- [x] **Клиент: IPTV:** избранные каналы (звёздочка, фильтр «Избранные (N)»), «Недавние» (до 10), локальное хранение
+      `IptvPrefsStore`.
+- [x] **Проверки:** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (37 пакетов); Flutter
+      `dart format` 0, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **189/189 PASS** (новые
+      `donor_features_test.dart`, `donor_ui_test.dart`); `node scripts/oc-guard.mjs all` 7/7; prettier/plugin syntax PASS.
+- [ ] **Кандидаты следующих волн (не входят в обязательные требования):** «Вы всё ещё смотрите?», пользовательские
+      skip-метки, статусы/категории библиотеки, заставка/настраиваемые ряды TV, EPG-напоминания, экспорт/импорт
+      библиотеки, модалка горячих клавиш, AFR/passthrough-настройки Android TV.
 
 ## Закрыто (2026-12-29)
 

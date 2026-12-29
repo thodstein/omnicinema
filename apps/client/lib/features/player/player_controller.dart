@@ -9,6 +9,7 @@ import '../localization/localization_api.dart';
 import '../localization/localization_clip_cache.dart';
 import '../localization/localization_controller.dart';
 import '../localization/localization_models.dart';
+import '../settings/playback_preferences.dart';
 import 'playback_backend.dart';
 import 'subtitle_format.dart';
 import 'voice_clip_loader.dart';
@@ -154,10 +155,13 @@ class PlayerController extends ChangeNotifier {
     PlaybackBackendFactory? voiceBackendFactory,
     this.voiceResolver,
     LocalizationClipCache? clipCache,
+    PlaybackPreferencesStore? playbackPreferences,
     this.cueTickInterval = const Duration(milliseconds: 100),
     this.deviceClass,
     this.statsPollInterval = const Duration(seconds: 3),
-  }) : _clipCache = clipCache ?? MemoryLocalizationClipCache(),
+  }) : _playbackPreferences =
+           playbackPreferences ?? MemoryPlaybackPreferencesStore(),
+       _clipCache = clipCache ?? MemoryLocalizationClipCache(),
        _backendFactory =
            backendFactory ??
            (() => throw StateError('Не задан движок воспроизведения')),
@@ -170,6 +174,7 @@ class PlayerController extends ChangeNotifier {
   final LocalizationApi localizationApi;
   final LocalizationController hub;
   final LibraryRepository? library;
+  final PlaybackPreferencesStore _playbackPreferences;
   final LocalizationClipCache _clipCache;
   final Duration cueTickInterval;
   final PlaybackBackendFactory _backendFactory;
@@ -223,8 +228,35 @@ class PlayerController extends ChangeNotifier {
 
   TorrentCacheStats? cacheStats;
   String? activeTorrentHash;
+  String _activePlaybackUrl = '';
   Timer? _statsTimer;
   bool _statsPollInFlight = false;
+
+  /// URL currently handed to the player engine (direct, TorrServer or local
+  /// file) — used by the external desktop player launcher.
+  String get activePlaybackUrl => _activePlaybackUrl;
+
+  /// Loaded playback preferences (preferred studio/quality/auto-skip intro).
+  PlaybackPreferences playbackPreferences = const PlaybackPreferences();
+
+  /// Sleep timer: remaining time while active, `null` when disabled.
+  Duration? sleepTimerRemaining;
+  Timer? _sleepTimerExpiry;
+  Timer? _sleepTimerTicker;
+
+  static const List<Duration> sleepTimerPresets = <Duration>[
+    Duration(minutes: 15),
+    Duration(minutes: 30),
+    Duration(minutes: 45),
+    Duration(minutes: 60),
+    Duration(minutes: 90),
+  ];
+
+  bool get sleepTimerActive =>
+      _sleepTimerExpiry != null ||
+      (sleepTimerRemaining != null && sleepTimerRemaining! > Duration.zero);
+
+  String? _autoSkippedIntroKey;
 
   // Skip markers (TheIntroDB via Hub + MKV chapters from the engine).
   SkipMarkers markers = const SkipMarkers();
@@ -305,8 +337,23 @@ class PlayerController extends ChangeNotifier {
   /// Currently active video surface (view layer wraps it in AspectRatio etc.).
   PlaybackBackend? get backend => _primary;
 
+  void _releaseTorrent(String? hash) {
+    final clean = hash?.trim() ?? '';
+    if (clean.isEmpty || !hub.settings.hasConnection) return;
+    unawaited(api.stopTorrent(hub.settings, hash: clean).catchError((_) {}));
+  }
+
+  void _releaseActiveTorrent() {
+    final hash = activeTorrentHash;
+    activeTorrentHash = null;
+    _releaseTorrent(hash);
+  }
+
   Future<void> open(PlaybackRequest next) async {
     final gen = ++_openGeneration;
+    _releaseActiveTorrent();
+    _activePlaybackUrl = '';
+    _autoSkippedIntroKey = null;
     await _stopVoice();
     _autoNextTimer?.cancel();
     _autoNextTimer = null;
@@ -424,6 +471,12 @@ class PlayerController extends ChangeNotifier {
       }
     }
     if (gen != _openGeneration) return;
+    try {
+      playbackPreferences = await _playbackPreferences.load();
+    } catch (_) {
+      playbackPreferences = const PlaybackPreferences();
+    }
+    if (gen != _openGeneration) return;
 
     if (next.localFilePath.trim().isNotEmpty) {
       await _startLocalFile(gen, next.localFilePath, startPosition);
@@ -447,6 +500,7 @@ class PlayerController extends ChangeNotifier {
     Duration startPosition,
   ) async {
     final backend = _ensurePrimary();
+    _activePlaybackUrl = path;
     try {
       await backend.open(
         path,
@@ -480,6 +534,11 @@ class PlayerController extends ChangeNotifier {
     preparing = true;
     fatalError = null;
     _lastBackendError = '';
+    _autoSkippedIntroKey = null;
+    final previousTorrent = activeTorrentHash;
+    activeTorrentHash = null;
+    _activePlaybackUrl = '';
+    _releaseTorrent(previousTorrent);
     notifyListeners();
 
     final source = activeSource!;
@@ -535,6 +594,7 @@ class PlayerController extends ChangeNotifier {
 
     cacheStats = stats;
     activeTorrentHash = torrentHash;
+    _activePlaybackUrl = url;
     _startTorrentStats(torrentHash);
     final backend = _ensurePrimary();
     try {
@@ -623,6 +683,8 @@ class PlayerController extends ChangeNotifier {
     preparing = false;
     playing = false;
     buffering = false;
+    _activePlaybackUrl = '';
+    _releaseActiveTorrent();
     final detail = reason.trim();
     fatalError =
         'Не удалось воспроизвести ни один источник'
@@ -681,6 +743,7 @@ class PlayerController extends ChangeNotifier {
     if (_chaptersChanged(snap.chapters)) {
       _backendChapters = snap.chapters;
       _rebuildMarkers();
+      _maybeAutoSkipIntro();
     }
 
     if (snap.error.isNotEmpty && snap.error != _lastBackendError) {
@@ -696,6 +759,7 @@ class PlayerController extends ChangeNotifier {
       _syncVoicePlayback();
       _syncVoicePosition();
     }
+    _maybeAutoSkipIntro();
     _maybeStartAutoNext();
     notifyListeners();
   }
@@ -1736,6 +1800,7 @@ class PlayerController extends ChangeNotifier {
       if (gen != _openGeneration || _disposed) return;
       _providerMarkers = result;
       _rebuildMarkers();
+      _maybeAutoSkipIntro();
       notifyListeners();
     } catch (_) {
       // Marker provider is optional; playback continues without skip buttons.
@@ -1806,6 +1871,65 @@ class PlayerController extends ChangeNotifier {
       if (segment.contains(position)) return segment;
     }
     return null;
+  }
+
+  void _maybeAutoSkipIntro() {
+    if (_disposed || !playbackPreferences.autoSkipIntro) return;
+    final segment = activeIntro;
+    if (segment == null) return;
+    final key =
+        '${segment.start.inMilliseconds}:${segment.end?.inMilliseconds ?? 0}';
+    if (_autoSkippedIntroKey == key) return;
+    _autoSkippedIntroKey = key;
+    unawaited(skipIntro());
+  }
+
+  /// Sets (or clears with `null`) the sleep timer. On expiry playback pauses
+  /// and a notice is shown; the timer is independent of the screen lifecycle.
+  void setSleepTimer(Duration? duration) {
+    _sleepTimerExpiry?.cancel();
+    _sleepTimerTicker?.cancel();
+    _sleepTimerExpiry = null;
+    _sleepTimerTicker = null;
+    if (duration == null || duration <= Duration.zero) {
+      sleepTimerRemaining = null;
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    sleepTimerRemaining = duration;
+    _sleepTimerExpiry = Timer(duration, () {
+      if (_disposed) return;
+      _sleepTimerExpiry = null;
+      _sleepTimerTicker?.cancel();
+      _sleepTimerTicker = null;
+      sleepTimerRemaining = Duration.zero;
+      notice = 'Таймер сна: воспроизведение приостановлено';
+      notifyListeners();
+      unawaited(pause());
+    });
+    _sleepTimerTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed) return;
+      final current = sleepTimerRemaining;
+      if (current == null) return;
+      if (current > const Duration(seconds: 1)) {
+        sleepTimerRemaining = current - const Duration(seconds: 1);
+      } else {
+        sleepTimerRemaining = Duration.zero;
+      }
+      notifyListeners();
+    });
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Sleep timer "до конца серии": uses the remaining duration when known.
+  void setSleepTimerUntilEnd() {
+    final left = duration - position;
+    if (left <= Duration.zero) {
+      notice = 'До конца серии уже не осталось времени';
+      notifyListeners();
+      return;
+    }
+    setSleepTimer(left);
   }
 
   Future<void> skipIntro() async {
@@ -1941,6 +2065,12 @@ class PlayerController extends ChangeNotifier {
     _sourceSeq++;
     _autoNextTimer?.cancel();
     _progressTimer?.cancel();
+    _sleepTimerExpiry?.cancel();
+    _sleepTimerTicker?.cancel();
+    _sleepTimerExpiry = null;
+    _sleepTimerTicker = null;
+    sleepTimerRemaining = null;
+    _releaseActiveTorrent();
     _cueVoiceGen++;
     _cueTimer?.cancel();
     _cueTimer = null;

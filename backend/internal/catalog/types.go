@@ -21,6 +21,8 @@ type MediaCard struct {
 	RatingSource  string   `json:"rating_source,omitempty"`
 	PosterURL     string   `json:"poster_url,omitempty"`
 	BackdropURL   string   `json:"backdrop_url,omitempty"`
+	Overview      string   `json:"overview,omitempty"`
+	Genres        []string `json:"genres,omitempty"`
 	AgeRating     string   `json:"age_rating,omitempty"`
 	SourceURL     string   `json:"source_url,omitempty"`
 	AIEngineTags  []string `json:"ai_engine_tags,omitempty"`

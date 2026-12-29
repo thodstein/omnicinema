@@ -9,14 +9,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 )
+
+var htmlTagPattern = regexp.MustCompile(`(?s)<[^>]*>`)
+
+// cleanSynopsis strips HTML markup/entities from the Kitsu synopsis.
+func cleanSynopsis(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	stripped := htmlTagPattern.ReplaceAllString(raw, " ")
+	return strings.Join(strings.Fields(html.UnescapeString(stripped)), " ")
+}
 
 const (
 	providerID        = "kitsu"
@@ -280,6 +293,7 @@ func (c *Client) toCard(item anime) (catalog.MediaCard, bool) {
 			item.Attributes.PosterImage.Medium,
 			item.Attributes.PosterImage.Original,
 		),
+		Overview:  cleanSynopsis(item.Attributes.Synopsis),
 		AgeRating: ageRating,
 	}, true
 }

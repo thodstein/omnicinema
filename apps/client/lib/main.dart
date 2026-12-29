@@ -21,6 +21,7 @@ import 'features/localization/hub_settings_store.dart';
 import 'features/localization/localization_api.dart';
 import 'features/localization/localization_controller.dart';
 import 'features/profiles/profile_controller.dart';
+import 'features/settings/playback_preferences.dart';
 import 'features/updates/update_controller.dart';
 import 'features/updates/update_service.dart';
 import 'features/vault/vault_api.dart';
@@ -28,6 +29,7 @@ import 'features/vault/vault_controller.dart';
 import 'features/vpn/vpn_controller.dart';
 import 'features/vpn/vpn_hub_probe.dart';
 import 'features/vpn/vpn_platform_factory.dart';
+import 'ui/theme_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -87,10 +89,16 @@ Future<void> main() async {
     biometrics: LocalAuthBiometricVerifier(),
   );
   await profileController.init();
+  final playbackPreferencesStore = SharedPlaybackPreferencesStore(
+    preferences: preferences,
+  );
+  final themeController = ThemeController(preferences: preferences);
+  await themeController.init();
   final catalogController = CatalogController(
     api: OmniHubClient(client: http.Client()),
     hub: localizationController,
     initialProfileType: profileController.activeProfile,
+    playbackPreferences: playbackPreferencesStore,
   );
   unawaited(catalogController.init());
   final vaultController = VaultController(
@@ -111,6 +119,8 @@ Future<void> main() async {
       downloadManager: downloadManager,
       profileController: profileController,
       vaultController: vaultController,
+      themeController: themeController,
+      playbackPreferencesStore: playbackPreferencesStore,
     ),
   );
 }

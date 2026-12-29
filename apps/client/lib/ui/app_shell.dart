@@ -9,12 +9,14 @@ import '../features/catalog/catalog_controller.dart';
 import '../features/downloads/download_manager.dart';
 import '../features/localization/localization_controller.dart';
 import '../features/profiles/profile_controller.dart';
+import '../features/settings/playback_preferences.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/updates/update_controller.dart';
 import '../features/vault/vault_controller.dart';
 import '../features/vpn/vpn_controller.dart';
 import 'home_screen.dart';
 import 'layout_detector.dart';
+import 'theme_controller.dart';
 
 /// Adaptive application shell: BottomNavigationBar (Mobile), NavigationRail
 /// (Desktop) and a large-focus Leanback layout for Android TV.
@@ -31,6 +33,8 @@ class AppShell extends StatefulWidget {
     this.profileController,
     this.vaultController,
     this.isTvOverride,
+    this.themeController,
+    this.playbackPreferencesStore,
   });
 
   final UpdateController updateController;
@@ -43,6 +47,8 @@ class AppShell extends StatefulWidget {
   final ProfileController? profileController;
   final VaultController? vaultController;
   final bool? isTvOverride;
+  final ThemeController? themeController;
+  final PlaybackPreferencesStore? playbackPreferencesStore;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -125,6 +131,7 @@ class _AppShellState extends State<AppShell> {
               downloads: widget.downloadManager,
               profiles: widget.profileController,
               vault: widget.vaultController,
+              playbackPreferencesStore: widget.playbackPreferencesStore,
             ),
             SettingsScreen(
               updateController: widget.updateController,
@@ -132,6 +139,8 @@ class _AppShellState extends State<AppShell> {
               accountController: widget.accountController,
               localizationController: widget.localizationController,
               profileController: widget.profileController,
+              themeController: widget.themeController,
+              playbackPreferencesStore: widget.playbackPreferencesStore,
               kidsMode: kidsMode,
             ),
           ],
