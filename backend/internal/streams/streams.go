@@ -30,19 +30,24 @@ import (
 
 // StreamOption mirrors the StreamOption schema in openapi.yaml.
 type StreamOption struct {
-	SourceID     string  `json:"source_id"`
-	ProviderName string  `json:"provider_name"`
-	SourceType   string  `json:"source_type"`
-	Title        string  `json:"title"`
-	Quality      string  `json:"quality"`
-	SizeBytes    int64   `json:"size_bytes"`
-	Seeders      *int    `json:"seeders,omitempty"`
-	VoiceStudio  *string `json:"voice_studio,omitempty"`
-	HasRUSubs    bool    `json:"has_ru_subs"`
-	MagnetURI    *string `json:"magnet_uri,omitempty"`
-	PlayURL      string  `json:"play_url"`
-	HealthScore  float64 `json:"health_score"`
-	LowSeeders   bool    `json:"-"`
+	SourceID     string            `json:"source_id"`
+	ProviderName string            `json:"provider_name"`
+	SourceType   string            `json:"source_type"`
+	Title        string            `json:"title"`
+	Quality      string            `json:"quality"`
+	SizeBytes    int64             `json:"size_bytes"`
+	Seeders      *int              `json:"seeders,omitempty"`
+	VoiceStudio  *string           `json:"voice_studio,omitempty"`
+	HasRUSubs    bool              `json:"has_ru_subs"`
+	MagnetURI    *string           `json:"magnet_uri,omitempty"`
+	PlayURL      string            `json:"play_url"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	// FallbackURLs lists equivalent mirror URLs for the same stream (e.g.
+	// Alloha CDN "url1 or url2"); the client retries them in order before
+	// switching to another source.
+	FallbackURLs []string `json:"fallback_urls,omitempty"`
+	HealthScore  float64  `json:"health_score"`
+	LowSeeders   bool     `json:"-"`
 }
 
 // ResolveRequest is the body of POST /api/v1/streams/resolve.
@@ -248,16 +253,22 @@ func (r *Resolver) cached(key string) ([]StreamOption, bool) {
 	return nil, false
 }
 
-func (r *Resolver) store(key string, options []StreamOption) {
+// partialResolveTTL caps how long a resolve result is cached when a balancer
+// hit the shared resolve deadline: the user can retry shortly afterwards and
+// recover the timed-out source instead of being stuck with the partial list
+// for the full cache TTL.
+const partialResolveTTL = 30 * time.Second
+
+func (r *Resolver) store(key string, options []StreamOption, ttl time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.ttl > 0 {
+	if ttl > 0 {
 		stored := make([]StreamOption, len(options))
 		copy(stored, options)
-		r.cache[key] = resolveCacheEntry{options: stored, expires: r.now().Add(r.ttl)}
+		r.cache[key] = resolveCacheEntry{options: stored, expires: r.now().Add(ttl)}
 		if r.persistent != nil {
 			if data, err := json.Marshal(options); err == nil {
-				_ = r.persistent.Set(context.Background(), "resolve:"+key, data, r.ttl)
+				_ = r.persistent.Set(context.Background(), "resolve:"+key, data, ttl)
 			}
 		}
 	}
@@ -300,6 +311,7 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 	hits := make([]hit, len(r.searchers))
 	balancers := r.copyBalancers()
 	bhits := make([]balHit, len(balancers))
+	var balancerTimedOut atomic.Bool
 	for i, searcher := range r.searchers {
 		i, searcher := i, searcher
 		if r.tracker != nil && !r.tracker.IsAvailable(searcher.ID()) {
@@ -345,6 +357,9 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 			}
 			latency := int(time.Since(started).Milliseconds())
 			if err != nil {
+				if ctx.Err() == nil && errors.Is(groupCtx.Err(), context.DeadlineExceeded) {
+					balancerTimedOut.Store(true)
+				}
 				if r.tracker != nil {
 					r.tracker.RecordFailure(trackerID, err)
 				}
@@ -409,6 +424,7 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 			options = append(options, option)
 		}
 	}
+	seenPlayURL := map[string]bool{}
 	for _, bh := range bhits {
 		if !bh.ok {
 			continue
@@ -442,6 +458,11 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 				if opt.PlayURL == "" || !(strings.HasPrefix(opt.PlayURL, "http://") || strings.HasPrefix(opt.PlayURL, "https://")) {
 					continue
 				}
+				urlKey := strings.ToLower(opt.PlayURL)
+				if seenPlayURL[urlKey] {
+					continue
+				}
+				seenPlayURL[urlKey] = true
 				opt.SourceType = strings.TrimSpace(opt.SourceType)
 				if opt.SourceType == "" {
 					opt.SourceType = "hls"
@@ -479,7 +500,11 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 	if len(options) > 60 {
 		options = options[:60]
 	}
-	r.store(key, options)
+	ttl := r.ttl
+	if balancerTimedOut.Load() && ttl > partialResolveTTL {
+		ttl = partialResolveTTL
+	}
+	r.store(key, options, ttl)
 	result := make([]StreamOption, len(options))
 	copy(result, options)
 	return result, nil

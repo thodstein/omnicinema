@@ -647,127 +647,141 @@ class _HomeScreenState extends State<HomeScreen> {
     final showingSearch = c.searchQuery.trim().isNotEmpty;
     return RefreshIndicator(
       onRefresh: _refreshAll,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+      child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate([
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.primaryContainer
+                                      .withValues(alpha: 0.7),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  _kidsMode ? Icons.child_care : Icons.theaters,
+                                  color: theme.colorScheme.onPrimaryContainer,
+                                  size: 24,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: _registerHiddenTitleTap,
+                                  child: Text(
+                                    _kidsMode ? 'Детский режим' : 'OmniCinema',
+                                    style: theme.textTheme.headlineMedium
+                                        ?.copyWith(fontWeight: FontWeight.w800),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _kidsMode ? 'Только безопасный контент для детей.' : 'Каталог, поиск, источники и плеер — всё в одном приложении.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_kidsMode && widget.profiles != null)
+                      IconButton.filledTonal(
+                        tooltip: 'Выйти из детского режима',
+                        onPressed: () => unawaited(_exitKids()),
+                        icon: const Icon(Icons.lock_outline),
+                      ),
+                  ],
+                ),
+                if (!_kidsMode) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (widget.library != null)
+                        IconButton.filledTonal(
+                          key: const ValueKey('open-library-button'),
+                          tooltip: 'Моя библиотека',
+                          onPressed: () => unawaited(_openLibrary()),
+                          icon: const Icon(Icons.collections_bookmark_outlined),
+                        ),
+                      if (widget.downloads != null)
+                        IconButton.filledTonal(
+                          tooltip: 'Офлайн-загрузки',
+                          onPressed: () => unawaited(_openDownloads()),
+                          icon: const Icon(Icons.download_outlined),
+                        ),
+                      if (widget.catalogController != null &&
+                          widget.localizationController != null)
+                        IconButton.filledTonal(
+                          tooltip: 'IPTV и EPG',
+                          onPressed: () => unawaited(_openIptv()),
+                          icon: const Icon(Icons.live_tv_outlined),
+                        ),
+                      if (widget.localizationController != null)
+                        IconButton.filledTonal(
+                          tooltip: 'RU-локализация',
+                          onPressed: () => _openLocalization(null),
+                          icon: const Icon(Icons.translate),
+                        ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 16),
+                if (!c.connected)
+                  _connectCard(context)
+                else ...[
+                  _buildSearchArea(context, c),
+                  const SizedBox(height: 12),
+                  _buildFilters(context, c),
+                  if (c.error != null) ...[
+                    const SizedBox(height: 12),
+                    _banner(context, c.error!, isError: true),
+                  ],
+                  if (c.loading || c.searching) ...[
+                    const SizedBox(height: 12),
+                    const LinearProgressIndicator(minHeight: 2),
+                  ],
+                  const SizedBox(height: 16),
+                ],
+              ]),
+            ),
+          ),
+          if (c.connected && showingSearch)
+            _buildSearchResultsSliver(context, c)
+          else if (c.connected)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+              sliver: SliverToBoxAdapter(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primaryContainer
-                                .withValues(alpha: 0.7),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Icon(
-                            _kidsMode ? Icons.child_care : Icons.theaters,
-                            color: theme.colorScheme.onPrimaryContainer,
-                            size: 24,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: _registerHiddenTitleTap,
-                            child: Text(
-                              _kidsMode ? 'Детский режим' : 'OmniCinema',
-                              style: theme.textTheme.headlineMedium?.copyWith(
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _kidsMode ? 'Только безопасный контент для детей.' : 'Каталог, поиск, источники и плеер — всё в одном приложении.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
+                    if (_buildHero(context, c) case final hero?) ...[
+                      hero,
+                      const SizedBox(height: 20),
+                    ],
+                    _buildLibrarySections(context, c),
+                    _buildShelves(context, c),
                   ],
                 ),
               ),
-              if (_kidsMode && widget.profiles != null)
-                IconButton.filledTonal(
-                  tooltip: 'Выйти из детского режима',
-                  onPressed: () => unawaited(_exitKids()),
-                  icon: const Icon(Icons.lock_outline),
-                ),
-            ],
-          ),
-          if (!_kidsMode) ...[
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (widget.library != null)
-                  IconButton.filledTonal(
-                    key: const ValueKey('open-library-button'),
-                    tooltip: 'Моя библиотека',
-                    onPressed: () => unawaited(_openLibrary()),
-                    icon: const Icon(Icons.collections_bookmark_outlined),
-                  ),
-                if (widget.downloads != null)
-                  IconButton.filledTonal(
-                    tooltip: 'Офлайн-загрузки',
-                    onPressed: () => unawaited(_openDownloads()),
-                    icon: const Icon(Icons.download_outlined),
-                  ),
-                if (widget.catalogController != null &&
-                    widget.localizationController != null)
-                  IconButton.filledTonal(
-                    tooltip: 'IPTV и EPG',
-                    onPressed: () => unawaited(_openIptv()),
-                    icon: const Icon(Icons.live_tv_outlined),
-                  ),
-                if (widget.localizationController != null)
-                  IconButton.filledTonal(
-                    tooltip: 'RU-локализация',
-                    onPressed: () => _openLocalization(null),
-                    icon: const Icon(Icons.translate),
-                  ),
-              ],
             ),
-          ],
-          const SizedBox(height: 16),
-          if (!c.connected)
-            _connectCard(context)
-          else ...[
-            _buildSearchArea(context, c),
-            const SizedBox(height: 12),
-            _buildFilters(context, c),
-            if (c.error != null) ...[
-              const SizedBox(height: 12),
-              _banner(context, c.error!, isError: true),
-            ],
-            if (c.loading || c.searching) ...[
-              const SizedBox(height: 12),
-              const LinearProgressIndicator(minHeight: 2),
-            ],
-            const SizedBox(height: 16),
-            if (showingSearch)
-              _buildSearchResults(context, c)
-            else ...[
-              if (_buildHero(context, c) case final hero?) ...[
-                hero,
-                const SizedBox(height: 20),
-              ],
-              _buildLibrarySections(context, c),
-              _buildShelves(context, c),
-            ],
-          ],
         ],
       ),
     );
@@ -1219,59 +1233,77 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Widget _buildSearchResults(BuildContext context, CatalogController c) {
+  Widget _buildSearchResultsSliver(BuildContext context, CatalogController c) {
     final theme = Theme.of(context);
     if (c.searching && c.searchResults.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 24),
-        child: Center(child: CircularProgressIndicator()),
+      return const SliverPadding(
+        padding: EdgeInsets.fromLTRB(20, 0, 20, 32),
+        sliver: SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        ),
       );
     }
     if (c.searchResults.isEmpty) {
-      return _emptyState(
-        context,
-        icon: Icons.search_off,
-        title: 'Ничего не найдено',
-        subtitle: 'Попробуйте другое название, профиль или категорию.',
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Результаты поиска: ${c.searchResults.length}',
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w800,
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+        sliver: SliverToBoxAdapter(
+          child: _emptyState(
+            context,
+            icon: Icons.search_off,
+            title: 'Ничего не найдено',
+            subtitle: 'Попробуйте другое название, профиль или категорию.',
           ),
         ),
-        const SizedBox(height: 12),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final columns = width < 520
-                ? 2
-                : (width < 800 ? 3 : (width < 1200 ? 4 : 6));
-            const spacing = 12.0;
-            final cardWidth = (width - spacing * (columns - 1)) / columns;
-            final artworkHeight = cardWidth * 1.45;
-            return Wrap(
-              spacing: spacing,
-              runSpacing: 16,
-              children: [
-                for (final card in c.searchResults)
-                  MediaPosterCard(
-                    key: ValueKey('search-${card.id}'),
+      );
+    }
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+      sliver: SliverMainAxisGroup(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Text(
+              'Результаты поиска: ${c.searchResults.length}',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 12)),
+          SliverLayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.crossAxisExtent;
+              final columns = width < 520
+                  ? 2
+                  : (width < 800 ? 3 : (width < 1200 ? 4 : 6));
+              const spacing = 12.0;
+              final cardWidth = (width - spacing * (columns - 1)) / columns;
+              final artworkHeight = cardWidth * 1.45;
+              return SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  crossAxisSpacing: spacing,
+                  mainAxisSpacing: 16,
+                  mainAxisExtent: artworkHeight + 70,
+                ),
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final card = c.searchResults[index];
+                  return MediaPosterCard(
+                    key: ValueKey('search-${card.id}-$index'),
                     card: card,
                     width: cardWidth,
                     artworkHeight: artworkHeight,
                     meta: _cardMeta(card),
                     onTap: () => unawaited(_openCard(card)),
-                  ),
-              ],
-            );
-          },
-        ),
-      ],
+                  );
+                }, childCount: c.searchResults.length),
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 

@@ -140,6 +140,21 @@ func titlesMatch(candidate string, wanted ...string) bool {
 	return false
 }
 
+// categoryAllows reports whether a resolve request category is one of the
+// adapter's supported video categories (empty/all matches everything).
+func categoryAllows(req streams.ResolveRequest, allowed ...string) bool {
+	category := strings.ToLower(strings.TrimSpace(req.Category))
+	if category == "" || category == "all" {
+		return true
+	}
+	for _, candidate := range allowed {
+		if category == candidate {
+			return true
+		}
+	}
+	return false
+}
+
 func uniqueNonEmpty(values ...string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(values))

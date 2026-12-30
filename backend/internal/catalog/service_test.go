@@ -71,6 +71,98 @@ func TestSearchMergesAndDeduplicates(t *testing.T) {
 	}
 }
 
+func TestSearchDeduplicatesSameCardIDAcrossProviders(t *testing.T) {
+	clips := &fakeProvider{id: "dailymotion_clips", categories: []string{"clips"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+		return []MediaCard{{ID: "dailymotion:x1", MediaType: "clip", Category: "clips", Title: "Клип", Year: 2024}}, nil
+	}}
+	concerts := &fakeProvider{id: "dailymotion_concerts", categories: []string{"concerts"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+		return []MediaCard{{ID: "dailymotion:x1", MediaType: "concert", Category: "concerts", Title: "Концерт", Year: 2024}}, nil
+	}}
+	service := NewService(Options{Providers: []Provider{clips, concerts}})
+	got, err := service.Search(context.Background(), "matrix", ProfileStandard, "")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "dailymotion:x1" {
+		t.Fatalf("duplicate card ID must be deduplicated, got %+v", got)
+	}
+}
+
+func TestSearchRanksMoviesAboveClipsAndKeepsHomeOrder(t *testing.T) {
+	concert := MediaCard{ID: "dailymotion:clip1", MediaType: "concert", Category: "concerts", Title: "Matrix", Year: 2010}
+	obscure := MediaCard{
+		ID: "ia:matrix1971", MediaType: "movie", Category: "movies",
+		Title: "Matrix", OriginalTitle: "Matrix", Year: 1971, Rating: 7.3,
+		PosterURL: "https://img/old.jpg",
+	}
+	movie := MediaCard{
+		ID: "tmdb:603", TMDBID: intPtr(603), MediaType: "movie", Category: "movies",
+		Title: "Матрица", OriginalTitle: "The Matrix", Year: 1999, RatingTMDB: 8.2,
+		PosterURL: "https://img/p.jpg", Overview: "Нео узнаёт правду о реальности.",
+	}
+	providers := []Provider{
+		&fakeProvider{id: "dailymotion_concerts", categories: []string{"concerts"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+			return []MediaCard{concert}, nil
+		}},
+		&fakeProvider{id: "tmdb", categories: []string{"movies"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+			return []MediaCard{obscure, movie}, nil
+		}, homeFn: func(ctx context.Context, category string) ([]Shelf, error) {
+			// Provider order inside a shelf is popularity order and must be preserved.
+			return []Shelf{{ID: "trending", Title: "Тренды", Items: []MediaCard{
+				{ID: "tmdb:2", MediaType: "movie", Category: "movies", Title: "Я"},
+				{ID: "tmdb:1", MediaType: "movie", Category: "movies", Title: "А"},
+			}}}, nil
+		}},
+	}
+	service := NewService(Options{Providers: providers})
+
+	got, err := service.Search(context.Background(), "matrix", ProfileStandard, "")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(got) != 3 || got[0].ID != "tmdb:603" {
+		t.Fatalf("The Matrix movie must rank above clip and obscure exact-title card for 'matrix': %+v", got)
+	}
+	if got[2].ID != "dailymotion:clip1" {
+		t.Fatalf("concert clip must rank below movies: %+v", got)
+	}
+
+	ru, err := service.Search(context.Background(), "матрица", ProfileStandard, "movies")
+	if err != nil || len(ru) != 2 || ru[0].ID != "tmdb:603" {
+		t.Fatalf("russian title search: %+v, %v", ru, err)
+	}
+
+	shelves, err := service.Home(context.Background(), ProfileStandard, "movies")
+	if err != nil || len(shelves) != 1 || shelves[0].Items[0].Title != "Я" {
+		t.Fatalf("home shelf order must stay provider-defined: %+v, %v", shelves, err)
+	}
+}
+
+func TestSearchDeduplicatesLocalizedAndOriginalTitleCards(t *testing.T) {
+	tmdbProvider := &fakeProvider{id: "tmdb", categories: []string{"movies"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+		return []MediaCard{{
+			ID: "tmdb:603", TMDBID: intPtr(603), MediaType: "movie", Category: "movies",
+			Title: "Матрица", OriginalTitle: "The Matrix", Year: 1999, RatingTMDB: 8.2,
+			PosterURL: "https://img/p.jpg", Overview: "Нео узнаёт правду о реальности.",
+		}}, nil
+	}}
+	ytsProvider := &fakeProvider{id: "yts", categories: []string{"movies"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+		return []MediaCard{{
+			ID: "yts:1", IMDBID: strPtr("tt0133093"), MediaType: "movie", Category: "movies",
+			Title: "The Matrix", OriginalTitle: "The Matrix", Year: 1999, Rating: 8.7,
+			PosterURL: "https://img/y.jpg", Overview: "A computer hacker.",
+		}}, nil
+	}}
+	service := NewService(Options{Providers: []Provider{tmdbProvider, ytsProvider}})
+	got, err := service.Search(context.Background(), "matrix", ProfileStandard, "movies")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "tmdb:603" || got[0].Title != "Матрица" {
+		t.Fatalf("localized TMDB card must win dedupe against YTS duplicate: %+v", got)
+	}
+}
+
 func strPtr(v string) *string { return &v }
 
 func TestSearchKidsFilterStrictAllowlist(t *testing.T) {

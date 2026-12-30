@@ -225,6 +225,8 @@ class StreamOption {
     this.voiceStudio,
     this.hasRuSubs = false,
     this.magnetUri,
+    this.headers = const {},
+    this.fallbackUrls = const [],
     this.healthScore = 0,
   });
 
@@ -239,6 +241,12 @@ class StreamOption {
   final String? voiceStudio;
   final bool hasRuSubs;
   final String? magnetUri;
+
+  /// Дополнительные HTTP-заголовки, требуемые источником (Origin/Referer/UA).
+  final Map<String, String> headers;
+
+  /// Зеркала того же потока (клиент перебирает их при ошибке открытия).
+  final List<String> fallbackUrls;
   final double healthScore;
 
   bool get isTorrent => sourceType == 'torrent';
@@ -264,9 +272,32 @@ class StreamOption {
       magnetUri: json['magnet_uri'] == null
           ? null
           : _asString(json['magnet_uri']),
+      headers: _asStringMap(json['headers']),
+      fallbackUrls: _asStringList(json['fallback_urls']),
       healthScore: _asDouble(json['health_score']),
     );
   }
+}
+
+List<String> _asStringList(dynamic value) {
+  if (value is! List) return const [];
+  final out = <String>[];
+  for (final item in value) {
+    final text = item?.toString().trim() ?? '';
+    if (text.isNotEmpty && !out.contains(text)) out.add(text);
+  }
+  return out;
+}
+
+Map<String, String> _asStringMap(dynamic value) {
+  if (value is! Map) return const {};
+  final result = <String, String>{};
+  value.forEach((key, item) {
+    final name = key.toString().trim();
+    final text = item?.toString().trim() ?? '';
+    if (name.isNotEmpty && text.isNotEmpty) result[name] = text;
+  });
+  return result;
 }
 
 class SkipSegment {

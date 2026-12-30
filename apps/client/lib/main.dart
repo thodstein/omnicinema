@@ -10,6 +10,7 @@ import 'api/omni_hub_client.dart';
 import 'app.dart';
 import 'core/app_version.dart';
 import 'core/biometric_verifier.dart';
+import 'core/doh_http.dart';
 import 'core/embedded_hub.dart';
 import 'core/secret_store.dart';
 import 'data/app_database_opener.dart';
@@ -33,6 +34,7 @@ import 'features/vpn/vpn_platform_factory.dart';
 import 'ui/theme_controller.dart';
 
 Future<void> main() async {
+  installDohHttpOverrides();
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
 

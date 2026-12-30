@@ -30,6 +30,8 @@ class PlayableSource {
     this.voiceStudio,
     this.hasRuSubs = false,
     this.magnetUri,
+    this.headers = const {},
+    this.fallbackUrls = const [],
     this.healthScore = 0,
   });
 
@@ -44,6 +46,10 @@ class PlayableSource {
   final String? voiceStudio;
   final bool hasRuSubs;
   final String? magnetUri;
+  final Map<String, String> headers;
+
+  /// Зеркала того же потока (например, CDN-зеркала Alloha «url1 or url2»).
+  final List<String> fallbackUrls;
   final double healthScore;
 
   bool get isTorrent => sourceType == 'torrent';
@@ -84,6 +90,8 @@ class PlayableSource {
       voiceStudio: option.voiceStudio,
       hasRuSubs: option.hasRuSubs,
       magnetUri: option.magnetUri,
+      headers: option.headers,
+      fallbackUrls: option.fallbackUrls,
       healthScore: option.healthScore,
     );
   }
@@ -294,6 +302,9 @@ class PlayerController extends ChangeNotifier {
   int _sourceSeq = 0;
   int _openGeneration = 0;
   final Set<int> _attemptedSources = {};
+
+  /// Index of the next mirror URL to try per source (0 = primary play_url).
+  final Map<int, int> _sourceAttempts = {};
   bool _failoverInProgress = false;
   String _lastBackendError = '';
   String _lastVoiceError = '';
@@ -387,6 +398,7 @@ class PlayerController extends ChangeNotifier {
     _providerMarkers = const SkipMarkers();
     _backendChapters = const [];
     _attemptedSources.clear();
+    _sourceAttempts.clear();
     _failoverInProgress = false;
     _lastBackendError = '';
     _lastVoiceError = '';
@@ -581,9 +593,18 @@ class PlayerController extends ChangeNotifier {
         return;
       }
     } else {
-      url = source.playUrl;
+      final urls = _candidateStreamUrls(source);
+      final attempt = _sourceAttempts[index] ?? 0;
+      url = attempt > 0 && attempt < urls.length ? urls[attempt] : urls[0];
       if (url.startsWith('http://') || url.startsWith('https://')) {
         headers['User-Agent'] = 'OmniCinema';
+        // Some HLS CDNs (Alloha/Collaps) require Origin/Referer or a specific
+        // User-Agent from the embed page; the Hub supplies them per source.
+        for (final entry in source.headers.entries) {
+          if (entry.value.trim().isNotEmpty) {
+            headers[entry.key] = entry.value;
+          }
+        }
       }
     }
     if (url.trim().isEmpty) {
@@ -654,22 +675,52 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  /// Ordered playable URLs for a direct source: primary play_url followed by
+  /// its mirror fallback_urls.
+  List<String> _candidateStreamUrls(PlayableSource source) {
+    if (source.isTorrent) return <String>[source.playUrl];
+    final urls = <String>[];
+    for (final candidate in [source.playUrl, ...source.fallbackUrls]) {
+      final trimmed = candidate.trim();
+      final lower = trimmed.toLowerCase();
+      if (trimmed.isEmpty ||
+          urls.contains(trimmed) ||
+          (!lower.startsWith('http://') && !lower.startsWith('https://'))) {
+        continue;
+      }
+      urls.add(trimmed);
+    }
+    return urls.isEmpty ? <String>[source.playUrl] : urls;
+  }
+
   Future<void> _failSource(int index, String reason) async {
     if (_disposed) return;
     if (_failoverInProgress) return;
     _failoverInProgress = true;
     _attemptedSources.add(index);
     _stopTorrentStats();
+    final current = activeSource;
+    if (current != null && !current.isTorrent) {
+      final urls = _candidateStreamUrls(current);
+      final nextAttempt = (_sourceAttempts[index] ?? 0) + 1;
+      if (nextAttempt < urls.length) {
+        _sourceAttempts[index] = nextAttempt;
+        notice =
+            'Источник «${current.providerName}»: зеркало '
+            '${nextAttempt + 1}/${urls.length} недоступно ($reason). '
+            'Пробую следующее зеркало.';
+        _failoverInProgress = false;
+        notifyListeners();
+        await _startSource(index, startPosition: position);
+        return;
+      }
+    }
     final req = request;
     if (req != null) {
-      for (var i = 1; i <= req.sources.length; i++) {
-        final candidate = (index + i) % req.sources.length;
-        if (_attemptedSources.contains(candidate)) continue;
-        if (!req.sources[candidate].canPlay) {
-          _attemptedSources.add(candidate);
-          continue;
-        }
+      final candidate = _pickFailoverCandidate(req, index);
+      if (candidate != null) {
         final currentPosition = position;
+        _sourceAttempts.remove(candidate);
         notice =
             'Источник «${req.sources[index].providerName}» недоступен ($reason). '
             'Переключаюсь на «${req.sources[candidate].providerName}».';
@@ -694,10 +745,48 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Chooses the next source for failover: first a playable direct source of a
+  /// provider not yet attempted (so a dead CDN skips its remaining voices),
+  /// then a fresh provider's torrent, then remaining direct/torrent sources.
+  int? _pickFailoverCandidate(PlaybackRequest req, int failedIndex) {
+    bool providerAttempted(String provider) {
+      for (final idx in _attemptedSources) {
+        if (idx >= 0 &&
+            idx < req.sources.length &&
+            req.sources[idx].providerName == provider) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    int? find(bool Function(PlayableSource source) accept) {
+      for (var i = 1; i <= req.sources.length; i++) {
+        final candidate = (failedIndex + i) % req.sources.length;
+        if (_attemptedSources.contains(candidate)) continue;
+        final source = req.sources[candidate];
+        if (!source.canPlay) {
+          _attemptedSources.add(candidate);
+          continue;
+        }
+        if (accept(source)) return candidate;
+      }
+      return null;
+    }
+
+    bool fresh(PlayableSource source) =>
+        !providerAttempted(source.providerName);
+    return find((source) => fresh(source) && !source.isTorrent) ??
+        find(fresh) ??
+        find((source) => !source.isTorrent) ??
+        find((_) => true);
+  }
+
   Future<void> retry() async {
     final req = request;
     if (req == null) return;
     _attemptedSources.clear();
+    _sourceAttempts.remove(activeIndex);
     fatalError = null;
     notice = null;
     if (req.localFilePath.trim().isNotEmpty) {
@@ -718,6 +807,7 @@ class PlayerController extends ChangeNotifier {
     if (index == activeIndex && fatalError == null) return;
     final currentPosition = position;
     _attemptedSources.clear();
+    _sourceAttempts.remove(index);
     fatalError = null;
     notice = null;
     await _saveProgress(force: true);

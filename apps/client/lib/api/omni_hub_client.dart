@@ -189,6 +189,32 @@ class OmniHubClient {
         .toList(growable: false);
   }
 
+  /// Reports whether the Hub health matrix marks TorrServer as "ok".
+  /// Missing/unreadable health data is treated as available so callers never
+  /// reorder streams when the endpoint cannot be queried.
+  Future<bool> isTorrentServerAvailable(HubSettings settings) async {
+    try {
+      final response = await client
+          .get(_uri(settings, '/api/v1/health'), headers: _headers(settings))
+          .timeout(const Duration(seconds: 4));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return true;
+      }
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is! Map<String, dynamic>) return true;
+      final providers = decoded['providers'];
+      if (providers is! List) return true;
+      for (final item in providers) {
+        if (item is Map && item['name'] == 'torrserver') {
+          return item['status'] == 'ok';
+        }
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
   Future<void> stopTorrent(HubSettings settings, {required String hash}) async {
     final clean = hash.trim();
     if (clean.isEmpty) return;

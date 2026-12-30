@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -188,6 +189,129 @@ void main() {
         CatalogController.prioritizeStreamsByQuality(catalog.streams, '4K'),
         hasLength(2),
       );
+      expect(
+        CatalogController.defaultPreferredQuality(TargetPlatform.android),
+        '1080p',
+      );
+      expect(
+        CatalogController.defaultPreferredQuality(TargetPlatform.iOS),
+        '1080p',
+      );
+      expect(
+        CatalogController.defaultPreferredQuality(TargetPlatform.windows),
+        '',
+      );
+      expect(
+        CatalogController.defaultPreferredQuality(
+          TargetPlatform.android,
+          isWeb: true,
+        ),
+        '',
+      );
+      catalog.dispose();
+      hub.dispose();
+    },
+  );
+
+  test(
+    'CatalogController buries torrents when TorrServer is unavailable',
+    () async {
+      var torrServerOk = false;
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/v1/localization/config') {
+          return _localizationConfig();
+        }
+        if (path == '/api/v1/health') {
+          return http.Response(
+            jsonEncode({
+              'providers': [
+                {
+                  'name': 'torrserver',
+                  'status': torrServerOk ? 'ok' : 'degraded',
+                },
+              ],
+            }),
+            200,
+            headers: _jsonHeaders(),
+          );
+        }
+        if (path == '/api/v1/streams/resolve') {
+          return http.Response(
+            jsonEncode([
+              {
+                'source_id': 'yts:torrent',
+                'provider_name': 'yts',
+                'source_type': 'torrent',
+                'title': 'The Matrix [1080p]',
+                'quality': '1080p',
+                'magnet_uri': 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'play_url': 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'seeders': 100,
+              },
+              {
+                'source_id': 'alloha:online',
+                'provider_name': 'alloha_adapter',
+                'source_type': 'hls',
+                'title': 'Матрица',
+                'quality': '1080p',
+                'play_url': 'https://cdn.example/master.m3u8',
+                'voice_studio': 'Дубляж',
+              },
+            ]),
+            200,
+            headers: _jsonHeaders(),
+          );
+        }
+        if (path == '/api/v1/catalog/similar') {
+          return http.Response(
+            '{"items":[],"total":0}',
+            200,
+            headers: _jsonHeaders(),
+          );
+        }
+        return http.Response(
+          jsonEncode({'error': 'not found'}),
+          404,
+          headers: _jsonHeaders(),
+        );
+      });
+      final hub = await _hub(client);
+      final catalog = CatalogController(
+        api: OmniHubClient(client: client),
+        hub: hub,
+        playbackPreferences: MemoryPlaybackPreferencesStore(),
+      );
+
+      await catalog.resolveCard(
+        const MediaCard(
+          id: 'tmdb:603',
+          mediaType: 'movie',
+          category: 'movies',
+          title: 'Матрица',
+          originalTitle: 'The Matrix',
+        ),
+      );
+      expect(catalog.streams.first.isTorrent, isFalse);
+      expect(catalog.streams.first.providerName, 'alloha_adapter');
+      expect(catalog.streams.last.isTorrent, isTrue);
+      expect(
+        CatalogController.prioritizeOnlineStreams(catalog.streams),
+        hasLength(2),
+      );
+
+      torrServerOk = true;
+      await catalog.resolveCard(
+        const MediaCard(
+          id: 'tmdb:603',
+          mediaType: 'movie',
+          category: 'movies',
+          title: 'Матрица',
+          originalTitle: 'The Matrix',
+        ),
+      );
+      expect(catalog.streams.first.isTorrent, isTrue);
+
       catalog.dispose();
       hub.dispose();
     },

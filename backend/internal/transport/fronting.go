@@ -45,8 +45,7 @@ func newSNIFrontedClient(
 		}
 	}
 	if dialAddr == nil {
-		dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-		dialAddr = dialer.DialContext
+		dialAddr = NewDoHDialer(15 * time.Second).DialContext
 	}
 	dialTLS := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := dialAddr(ctx, network, addr)

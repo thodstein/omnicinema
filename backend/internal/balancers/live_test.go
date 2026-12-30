@@ -126,10 +126,7 @@ func TestLiveAlloha(t *testing.T) {
 	if token == "" || baseURL == "" {
 		t.Skip("ALLOHA_TOKEN/OMNICINEMA_LIVE_ALLOHA_BASE не заданы")
 	}
-	if os.Getenv("ALLOHA_SECRET_TOKEN") == "" {
-		t.Skip("ALLOHA_SECRET_TOKEN не задан — live direct-поток Alloha недоступен")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	adapter := NewAlloha(baseURL, os.Getenv("OMNICINEMA_LIVE_ALLOHA_LINK"), token, os.Getenv("ALLOHA_SECRET_TOKEN"), os.Getenv("ALLOHA_PUBLIC_IP"), "alloha_adapter", liveClient(15*time.Second))
 	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: "Дюна", Year: 2021})

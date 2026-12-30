@@ -105,6 +105,10 @@ D:\OmniCinema
   Internet Archive, AniList, Kitsu, Shikimori, MyDramaList, TVMaze, Dailymotion, AI-фиды, IPTV, субтитры).
 - **Web/PWA:** браузер не может запустить Go-процесс — для Web используется внешний Hub (как раньше); Android и
   Windows-релизы полностью автономны.
+- **Устойчивый DNS (DoH):** встроенный Hub резолвит публичные домены через DNS-over-HTTPS (JSON, IP-литералы
+  `1.1.1.1`/`8.8.8.8`) с системным fast-path и кэшем; Flutter-клиент ставит глобальный `HttpOverrides.global` с тем же
+  DoH-резолвером для API, постеров и загрузок (см. §3 и `docs/03_SOURCES_AND_PARSERS.md` §4). Это обходит отравленный
+  DNS провайдера (`api.themoviedb.org`/`image.tmdb.org → 127.0.0.1` в РФ) без ручной настройки.
 
 ## 2. Слой 1 — Каталог и метаданные
 
@@ -113,11 +117,21 @@ D:\OmniCinema
   (дорамы), `tmdb_kids` (детский white-list), курируемая ИИ-витрина. Порядок и включённость провайдеров задаются в
   `metadata_providers` манифеста.
 - **Автоматические витрины:** динамические списки генерируются по расписанию (Cron): «Тренды недели», «Новые релизы в
-  4K HDR», «Онгоинги с новыми сериями» и др.
+  4K HDR», «Онгоинги с новыми сериями» и др. TMDB-витрины запрашиваются параллельно в пределах общего дедлайна;
+  `with_origin_country` передаётся через `|` (с запятой TMDB возвращает 0 результатов); добавлены полки «Популярные
+  фильмы», «Популярные сериалы», «Лучшие фильмы», «Лучшие сериалы». Порядок карточек внутри полки сохраняется
+  провайдерским (популярность/рейтинг), а не пересортировывается по алфавиту.
+- **Поиск и дедупликация:** результаты всех провайдеров ранжируются по релевантности запросу (точное/слово-в-слово
+  совпадение `title`/`original_title`, нормализация «ё» и английских артиклей `the/a/an`, приоритет фильмов/сериалов
+  над клипами/концертами, бонусы за TMDB-метаданные, постер, описание и рейтинг). Дубликаты схлопываются по
+  `id`/`tmdb_id`/`kp_id`/`imdb_id`, а также по нормализованному `title`/`original_title` + год + тип (например,
+  локализованная TMDB-карточка «Матрица» и YTS «The Matrix» 1999 года → одна карточка). Это же устраняет дубли
+  одинаковых `dailymotion:*` карточек из клипов и концертов (падение `Duplicate keys` в UI).
 - **Кэширование:** ответы витрин кэшируются in-memory/Redis с TTL **1 час** для каталога и **5 минут** для
   динамических серий. Долговременный кэш/индексы/результаты healthcheck — в SQLite (`CACHE_DB_PATH=/app/data/cache.db`,
-  драйвер ModernC, без CGO); в автономном Android-режиме персистентный SQLite-кэш отключается
-  (`OMNICINEMA_DISABLE_SQLITE=1`) и используются in-memory TTL-кэши (см. §1.3).
+  драйвер ModernC, без CGO, `synchronous=NORMAL`); в автономном Android-режиме персистентный SQLite-кэш отключается
+  (`OMNICINEMA_DISABLE_SQLITE=1`) и используются in-memory TTL-кэши (см. §1.3). Холодный `Home` коалесцируется
+  `singleflight` (warm-up и первый запрос клиента не дублируют опрос провайдеров и запись xref в SQLite).
 - **Контракт:** `/api/v1/catalog/home`, `/api/v1/catalog/search` (см. `backend/api/openapi.yaml`, схемы `MediaCard`).
 
 ## 3. Слой 2 — Мульти-источники (Go Hub)
@@ -133,9 +147,17 @@ D:\OmniCinema
   `GET /api/v1/health` и `GET /api/v1/sources/manifest`.
 - **Сетевой контур (Split-Tunnel):** HTTP-клиент с двумя транспортами: парсеры/метаданные/API заблокированных
   источников — через `PARSER_PROXY_URL` (SOCKS5/WireGuard); прямые стримы — напрямую клиенту, без транзита через Hub
-  или прокси. Флаги манифеста: `use_proxy_for_parsers_only: true`, `direct_stream_bypass_proxy: true`.
+  или прокси. Флаги манифеста: `use_proxy_for_parsers_only: true`, `direct_stream_bypass_proxy: true`. Прямой
+  транспорт резолвит публичные хосты через DoH (системный DNS — быстрый путь, при отравленном/приватном ответе —
+  DoH JSON, кэш по TTL 30–600 с, singleflight на хост).
+- **Параметры плеера и зеркала:** `StreamOption.headers` несёт HTTP-заголовки, обязательные CDN (например, Alloha
+  CDN требует `Origin`/`Referer`/браузерный `User-Agent` на master/variant/segment); `StreamOption.fallback_urls`
+  содержит равнозначные зеркала потока (формат Alloha `url1 or url2`) — клиент перебирает их до перехода на другой
+  источник.
 - **Резервный поток:** при деградации торрента или `seeders < 5` — fallback на HTTP/HLS-балансеры (Kodik, Rezka,
-  Collaps, Alloha).
+  Collaps, Alloha). Если балансер не успел в общий дедлайн 4.5 с, частичный результат кэшируется коротко (30 с), а
+  не на полные 5 минут, чтобы повторный запрос мог добрать источник; успешные ответы Alloha дополнительно кэшируются
+  адаптером (5 минут, ключ title/original/imdb/preferred/year/season/episode).
 
 ## 4. Слой 3 — Торрент-стриминг (TorrServer Engine)
 
@@ -198,9 +220,9 @@ D:\OmniCinema
 Базовая схема `MediaCard`: `id`, `tmdb_id`, `kp_id`, `imdb_id`, `media_type`
 (`movie|series|dorama|ai_series|kids|adult|tv_channel`), `category`, `title`, `original_title`, `year`, `rating_tmdb`,
 `rating_kp`, `poster_url`, `backdrop_url`, `overview`, `genres`, `age_rating`, `ai_engine_tags`.
-`StreamOption`: `source_id`, `provider_name`, `source_type` (`torrent|hls|mp4|iptv|acestream`), `title`, `quality`
+`StreamOption`: `source_id`, `provider_name`, `source_type` (`torrent|hls|mp4|dash|iptv|acestream`), `title`, `quality`
 (`4K_DV|4K_HDR|4K|1080p|720p|SD|Auto`), `size_bytes`, `seeders`, `voice_studio`, `has_ru_subs`, `magnet_uri`,
-`play_url`, `health_score`.
+`play_url`, `headers` (доп. HTTP-заголовки для CDN), `fallback_urls` (зеркала того же потока), `health_score`.
 
 > Любое расширение API (сезоны/эпизоды, профили, синхронизация, IPTV EPG, Vault unlock и т.д.) сначала фиксируется в
 > `openapi.yaml`, затем реализуется и покрывается тестами. Существующие пути и имена полей не переименовывать без
@@ -222,6 +244,14 @@ D:\OmniCinema
 
 Стек-решения, не зафиксированные ТЗ (state management, DI, структура модулей `apps/client/lib/`), принимаются на M4 и
 фиксируются в этом документе и в `docs/AGENTS-MEMORY.md`.
+
+Дополнительно для клиента (2026-12-30): `main.dart` устанавливает `HttpOverrides.global` с DoH-резолвером
+(`core/doh_http_io.dart`) — API Hub, постеры/изображения и загрузки обходят отравленный системный DNS; плеер
+`PlayerController` передаёт `StreamOption.headers` в `media_kit` (`Media.httpHeaders`), перебирает `fallback_urls`
+(зеркала) с сохранением позиции и при исчерпании зеркал переключается сначала на источник другого провайдера, а затем
+на оставшиеся; при недоступном TorrServer (`GET /api/v1/health` → `torrserver` не `ok`) онлайн-источники поднимаются
+выше торрентов; для Mobile/TV по умолчанию приоритет качества `1080p` (4K остаётся в списке ниже), на Desktop —
+исходный порядок.
 
 ## 8. Безопасность и приватность
 

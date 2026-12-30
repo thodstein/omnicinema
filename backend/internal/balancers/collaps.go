@@ -50,6 +50,11 @@ func NewCollaps(baseURL, embedHost, origin, token, id string, httpClient *http.C
 // ID implements streams.Balancer.
 func (c *Collaps) ID() string { return c.id }
 
+// AppliesTo restricts Collaps to movie/series/kids requests.
+func (c *Collaps) AppliesTo(req streams.ResolveRequest) bool {
+	return categoryAllows(req, "movies", "series", "kids")
+}
+
 // Search implements streams.Balancer.
 func (c *Collaps) Search(ctx context.Context, query string) ([]streams.StreamOption, error) {
 	return c.SearchRequest(ctx, streams.ResolveRequest{Title: query})
@@ -116,7 +121,10 @@ func (c *Collaps) SearchRequest(ctx context.Context, req streams.ResolveRequest)
 	if len(root.Results) == 0 {
 		return nil, fmt.Errorf("collaps: ничего не найдено")
 	}
-	item := pickCollapsItem(root.Results, req)
+	item, ok := pickCollapsItem(root.Results, req)
+	if !ok {
+		return nil, fmt.Errorf("collaps: совпадений по названию не найдено")
+	}
 	embedURLs := c.embedCandidates(item)
 	if len(embedURLs) == 0 {
 		return nil, fmt.Errorf("collaps: не удалось определить ссылку embed")
@@ -140,33 +148,31 @@ func (c *Collaps) SearchRequest(ctx context.Context, req streams.ResolveRequest)
 	return c.parseEmbed(html, item, req)
 }
 
-func pickCollapsItem(items []collapsSearchItem, req streams.ResolveRequest) collapsSearchItem {
+func pickCollapsItem(items []collapsSearchItem, req streams.ResolveRequest) (collapsSearchItem, bool) {
 	imdb := strings.TrimSpace(req.IMDBID)
-	for _, item := range items {
-		if imdb != "" && strings.EqualFold(strings.TrimSpace(item.IMDBID), imdb) {
-			return item
-		}
-	}
-	if req.Year > 0 {
+	if imdb != "" {
 		for _, item := range items {
-			if item.Year == req.Year && (titlesMatch(item.Name, req.Title, req.OriginalTitle) || titlesMatch(item.OriginName, req.Title, req.OriginalTitle)) {
-				return item
+			if strings.EqualFold(strings.TrimSpace(item.IMDBID), imdb) {
+				return item, true
 			}
 		}
 	}
+	yearMatch := func(item collapsSearchItem) bool {
+		if req.Year <= 0 {
+			return true
+		}
+		if item.Year == req.Year {
+			return true
+		}
+		return item.Year != 0 && absInt(item.Year-req.Year) <= 1
+	}
 	for _, item := range items {
-		if titlesMatch(item.Name, req.Title, req.OriginalTitle) || titlesMatch(item.OriginName, req.Title, req.OriginalTitle) {
-			return item
+		nameMatches := titlesMatch(item.Name, req.Title, req.OriginalTitle) || titlesMatch(item.OriginName, req.Title, req.OriginalTitle)
+		if nameMatches && yearMatch(item) {
+			return item, true
 		}
 	}
-	if req.Year > 0 {
-		for _, item := range items {
-			if item.Year == req.Year {
-				return item
-			}
-		}
-	}
-	return items[0]
+	return collapsSearchItem{}, false
 }
 
 func (c *Collaps) embedCandidates(item collapsSearchItem) []string {
@@ -192,15 +198,17 @@ func (c *Collaps) embedCandidates(item collapsSearchItem) []string {
 		}
 		out = append(out, raw)
 	}
+	// The manifest host is the live embed endpoint; bhcesh.me rotates
+	// iframe_url hosts and now often returns a dead host (api.datavex.ws),
+	// so try the configured host first to avoid wasting the resolve deadline.
+	if item.ID > 0 && c.embedHost != "" {
+		add(fmt.Sprintf("%s/embed/movie/%d", c.embedHost, item.ID))
+	}
 	add(item.IframeURL)
-	// Fallback: current embed host with the same path or /embed/movie/{id}.
 	if parsed, err := url.Parse(strings.TrimSpace(item.IframeURL)); err == nil && parsed.Host != "" {
 		if path := parsed.Path; path != "" && c.embedHost != "" {
 			add(c.embedHost + path)
 		}
-	}
-	if item.ID > 0 && c.embedHost != "" {
-		add(fmt.Sprintf("%s/embed/movie/%d", c.embedHost, item.ID))
 	}
 	return out
 }
@@ -254,6 +262,7 @@ func (c *Collaps) parseEmbed(html string, item collapsSearchItem, req streams.Re
 	}
 	hasSubs := strings.Contains(content, "cc:") || strings.Contains(content, "cc :")
 	if opt, ok := option(c.id, fmt.Sprintf("%s:collaps:%d:movie", c.id, item.ID), baseTitle+" — "+voice, qualityFromURL(streamURL), streamURL, voice, hasSubs); ok {
+		opt.Headers = c.streamHeaders()
 		return []streams.StreamOption{opt}, nil
 	}
 	return nil, fmt.Errorf("collaps: некорректный URL потока")
@@ -314,23 +323,40 @@ func (c *Collaps) serialOptions(seasons []collapsSeason, item collapsSearchItem,
 	if !ok {
 		return nil, fmt.Errorf("collaps: некорректный URL потока серии")
 	}
+	opt.Headers = c.streamHeaders()
 	return []streams.StreamOption{opt}, nil
 }
+
+const collapsBrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
+
+const collapsOriginHeader = `"Chromium";v="142", "Google Chrome";v="142", "Not_A Brand";v="99"`
 
 func (c *Collaps) get(ctx context.Context, rawURL, accept string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36")
+	// Embed servers require the full browser header set; bare Origin/Referer
+	// requests are answered with HTTP 422.
+	req.Header.Set("User-Agent", collapsBrowserUA)
 	req.Header.Set("Accept", accept)
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Pragma", "no-cache")
+	req.Header.Set("DNT", "1")
+	req.Header.Set("sec-ch-ua", collapsOriginHeader)
+	req.Header.Set("sec-ch-ua-mobile", "?0")
+	req.Header.Set("sec-ch-ua-platform", `"Windows"`)
+	req.Header.Set("Priority", "u=0, i")
+	req.Header.Set("sec-fetch-dest", "empty")
+	req.Header.Set("sec-fetch-mode", "cors")
+	req.Header.Set("sec-fetch-site", "same-origin")
 	if c.origin != "" {
 		req.Header.Set("Origin", c.origin)
 		req.Header.Set("Referer", c.origin+"/")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("collaps: запрос %s: %w", rawURL, err)
+		return "", fmt.Errorf("collaps: запрос за потоком не выполнен: %w", err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -338,9 +364,31 @@ func (c *Collaps) get(ctx context.Context, rawURL, accept string) (string, error
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("collaps: %s HTTP %d", rawURL, resp.StatusCode)
+		return "", fmt.Errorf("collaps: embed HTTP %d", resp.StatusCode)
 	}
 	return string(body), nil
+}
+
+func (c *Collaps) streamHeaders() map[string]string {
+	headers := map[string]string{
+		"User-Agent":         collapsBrowserUA,
+		"Accept":             "*/*",
+		"Cache-Control":      "no-cache",
+		"Pragma":             "no-cache",
+		"DNT":                "1",
+		"sec-ch-ua":          collapsOriginHeader,
+		"sec-ch-ua-mobile":   "?0",
+		"sec-ch-ua-platform": `"Windows"`,
+		"sec-fetch-dest":     "empty",
+		"sec-fetch-mode":     "cors",
+		"sec-fetch-site":     "cross-site",
+		"Priority":           "u=0, i",
+	}
+	if c.origin != "" {
+		headers["Origin"] = c.origin
+		headers["Referer"] = c.origin + "/"
+	}
+	return headers
 }
 
 func normalizeCollapsURL(raw string) string {

@@ -254,9 +254,21 @@ class CatalogController extends ChangeNotifier {
       sourceUrl: card.sourceUrl,
     );
     try {
-      final result = await api.resolveStreams(_hub.settings, request);
+      final results = await Future.wait<Object>([
+        api.resolveStreams(_hub.settings, request),
+        api.isTorrentServerAvailable(_hub.settings),
+      ]);
       if (seq != _resolveSeq) return;
-      streams = prioritizeStreamsByQuality(result, prefs.preferredQuality);
+      final resolved = results[0] as List<StreamOption>;
+      final torrentServerReady = results[1] as bool;
+      final preferred = prefs.preferredQuality.trim().isNotEmpty
+          ? prefs.preferredQuality
+          : defaultPreferredQuality(defaultTargetPlatform, isWeb: kIsWeb);
+      var ordered = prioritizeStreamsByQuality(resolved, preferred);
+      if (!torrentServerReady) {
+        ordered = prioritizeOnlineStreams(ordered);
+      }
+      streams = ordered;
     } on HubApiException catch (e) {
       if (seq == _resolveSeq) streamError = e.message;
     } catch (e) {
@@ -295,6 +307,42 @@ class CatalogController extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  /// Default quality for "auto" mode: on mobile/TV start with 1080p so 4K
+  /// software decoding does not stall low-end devices; 4K stays selectable
+  /// further down in the source list.
+  static String defaultPreferredQuality(
+    TargetPlatform platform, {
+    bool isWeb = false,
+  }) {
+    if (isWeb) return '';
+    switch (platform) {
+      case TargetPlatform.android:
+      case TargetPlatform.iOS:
+        return '1080p';
+      default:
+        return '';
+    }
+  }
+
+  /// Moves direct HTTP/HLS/MP4 streams ahead of torrents. Used when TorrServer
+  /// is unavailable (standalone embedded Hub), so the first playable option
+  /// does not fail with a TorrServer error.
+  static List<StreamOption> prioritizeOnlineStreams(List<StreamOption> items) {
+    final online = <StreamOption>[];
+    final torrents = <StreamOption>[];
+    for (final item in items) {
+      if (item.isTorrent) {
+        torrents.add(item);
+      } else {
+        online.add(item);
+      }
+    }
+    if (online.isEmpty || torrents.isEmpty) {
+      return List<StreamOption>.unmodifiable(items);
+    }
+    return List<StreamOption>.unmodifiable([...online, ...torrents]);
   }
 
   /// Moves streams matching [preferredQuality] to the front, preserving the

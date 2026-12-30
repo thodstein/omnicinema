@@ -83,6 +83,14 @@ components:
         has_ru_subs: { type: boolean }
         magnet_uri: { type: string, nullable: true }
         play_url: { type: string }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+          description: Дополнительные HTTP-заголовки, необходимые плееру для прямого потока.
+        fallback_urls:
+          type: array
+          items: { type: string, format: uri }
+          description: Зеркала того же потока; клиент пробует их по порядку до переключения на другой источник.
         health_score: { type: number }
 
     VaultItem:

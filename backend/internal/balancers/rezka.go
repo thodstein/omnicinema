@@ -74,6 +74,11 @@ func NewRezka(baseURL string, mirrors []string, cookie, id string, httpClient *h
 // ID implements streams.Balancer.
 func (r *Rezka) ID() string { return r.id }
 
+// AppliesTo restricts Rezka to movie/series/dorama/kids requests.
+func (r *Rezka) AppliesTo(req streams.ResolveRequest) bool {
+	return categoryAllows(req, "movies", "series", "doramas", "kids")
+}
+
 // Search implements streams.Balancer.
 func (r *Rezka) Search(ctx context.Context, query string) ([]streams.StreamOption, error) {
 	return r.SearchRequest(ctx, streams.ResolveRequest{Title: query})

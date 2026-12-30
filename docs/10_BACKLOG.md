@@ -6,6 +6,51 @@
 
 ## Закрыто (2026-12-30)
 
+### Волна надёжности источников: DoH, TMDB, Alloha, поиск и failover
+
+- [x] **DoH в Hub и клиенте:** `transport.DoHDialer` (JSON DoH к `1.1.1.1`/`8.8.8.8` по IP-литералам, системный
+      fast-path, проверка публичности A-записей, кэш TTL 30–600 с, singleflight) подключён в `SplitTunnel.New` и
+      SNI-фронтинг; Flutter ставит `HttpOverrides.global` (`core/doh_http_io.dart`, stub для web) в `main.dart`.
+      Тесты `transport/doh_test.go`, `apps/client/test/doh_http_test.dart`. TMDB-витрины и постеры работают при
+      отравленном DNS (`api.themoviedb.org`/`image.tmdb.org → 127.0.0.1`).
+- [x] **TMDB:** `with_origin_country` через `|` (с запятой 0 результатов), параллельные витрины, новые полки
+      Popular/Top rated (12 витрин standard на эмуляторе), `Catalog.Service.Home` singleflight, SQLite
+      `synchronous=NORMAL`.
+- [x] **Alloha:** embed-flow `iframe → viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
+      `sec-ch-ua`/`sec-fetch-*`; rich-ответ со всеми озвучками (14 голосов × 4K/1080p = 34 опции для «Матрицы»),
+      приоритет дубляжа, 2 качества на дорожку, лимит 40; `StreamOption.headers` (`Origin`/`Referer`/UA/Accept/
+      Accept-Language) — CDN `userplay.live` без `Origin` отдаёт 403; зеркала из `url1 or url2` → `fallback_urls`;
+      кэш ответов адаптера 5 минут. Тесты: `alloha_test.go`, `alloha_borth_test.go`.
+- [x] **Kodik/Collaps/Rezka:** Kodik — строгая фильтрация по совпадению названия/оригинального названия; Collaps —
+      приоритет manifest `embed_host`, полные браузерные заголовки, `StreamOption.headers`, работает из РФ через
+      прокси/VPN (HTTP 422 без него); адаптеры ограничены видео-категориями (`AppliesTo`); Rezka на устройстве
+      отдавала 5 потоков.
+- [x] **Поиск и каталог:** ранжирование релевантности (`rankSearchResults` — title/original match с нормализацией
+      `ё→е` и артиклей, вес типа контента, бонусы TMDB/IMDB/постер/описание/рейтинг), дедупликация по ID и по
+      `title`/`original_title` + год + тип (убирает дубли TMDB↔YTS и `dailymotion:*` между клипами/концертами),
+      сохранение провайдерского порядка в полках Home.
+- [x] **Клиент:** `StreamOption.headers`/`fallback_urls` → `PlayableSource`; `PlayerController` передаёт заголовки в
+      `media_kit`, перебирает зеркала `fallback_urls` при ошибке открытия, затем переключается на источник другого
+      (свежего) провайдера и лишь затем на оставшиеся опции; `GET /api/v1/health` определяет недоступность TorrServer
+      и поднимает онлайн-источники выше торрентов; на Mobile/TV по умолчанию 1080p (4K — ниже в списке); результаты
+      поиска — ленивый `SliverGrid` с уникальными ключами (исправлен `Duplicate keys` / пустой экран результатов).
+- [x] **Проверки:** Go `gofmt -l` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (37 пакетов); Flutter
+      `dart format` 0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` PASS (полный набор);
+      `node scripts/oc-guard.mjs all` 7/7; plugin-syntax PASS; manifest-ассет синхронен.
+- [x] **Live QA (эмулятор `lansync36`, x86_64, debug APK со встроенным Hub):** после `pm clear` — TMDB-витрины
+      (12 полок), поиск «Matrix» → первым локализованный «Матрица» (1999, TMDB, 8.3, русские жанры/описание);
+      карточка: онлайн-потоки выше торрентов, 1080p первым; Alloha 1080p/4K открывался в `media_kit` (до 13 с
+      воспроизведения с прогрессом таймкода — заголовки `Origin` доходят до HLS-субресурсов); при неудаче Alloha
+      (CDN начал отдавать 403 после серии тестовых запросов с одного IP) плеер перебрал оба зеркала и автоматически
+      переключился на Internet Archive — поток воспроизводился (00:12 / 02:30, кадры отрисованы). Холодный resolve
+      Alloha под нагрузкой старта упирается в дедлайн 4.5 с → частичный результат живёт 30 с, повторный запрос
+      добирает Alloha (live: попытка 1 — 4.51 с/10 опций, попытка 2 через 30 с — 3.33 с/44 опции).
+- [ ] **Наблюдение по окружению:** при интенсивных тестовых запросах с одного IP Alloha CDN (`userplay.live` и
+      зеркало `play-revers.live`) начал отвечать 403 на все потоки (до этого воспроизведение работало); это внешний
+      rate-limit/антиабуз, в коде добавлены `fallback_urls` и каскадный failover на другой провайдер. YouTube-фиды
+      (`yt_*`, AI RSS) во встроенном Hub без VPN отдают HTTP 503 (см. BLOCKED); Dailymotion CDN недоступен из РФ без
+      VPN (метаданные/поиск работают).
+
 ### Донорская волна: метаданные, «Похожее», библиотека, плеер и IPTV
 
 - [x] **Анализ доноров и GitHub-аналогов:** `docs/11_OPEN_SOURCE_DONORS.md` — доноры из документации проекта (NahemVPN,
@@ -200,7 +245,11 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
       сети (повторно проверено 2026-12-29: TCP/HTTPS timeout ~12 с); протокол проверен unit-тестами (X25519
       RFC 7748, ретраи, разбор ответа, reserved). Аналогично YouTube Atom фиды (Curious Refuge, AISTLabs) недоступны
       напрямую без `PARSER_PROXY_URL`/VPN (timeout ~12 с); их содержимое подтверждено архивным снапшотом/конвертером,
-      парсер — тестами, а курируемый `ai_independent.json` — LIVE после push.
+      парсер — тестами, а курируемый `ai_independent.json` — LIVE после push. Во встроенном Hub на Android без VPN
+      YouTube-фиды (`yt_*`, AI RSS) отвечают HTTP 503 (2026-12-30), доступны при включённом встроенном VPN.
+- [ ] **Dailymotion CDN из РФ:** метаданные/поиск Dailymotion работают (клипы/концерты в каталоге), но
+      воспроизведение `cdndirector.dailymotion.com` без VPN падает (`Failed to open`); доступно при включённом
+      встроенном VPN/прокси. Collaps embed с RU-IP отдаёт HTTP 422 (нужен прокси/VPN, в APK — встроенный VPN).
 - [ ] **Ключи владельца в `.env`:** `TMDB_API_KEY` закрыт публичным ключом Lampa (LIVE) и `PARSER_PROXY_URL` настроен
       на локальный parser-proxy (см. выше). Остаются только ключи/аккаунты владельца: `KP_API_KEY`, `TRAKT_CLIENT_ID`,
       `ALLOHA_SECRET_TOKEN` (без него Alloha direct недоступен; поиск/API работают LIVE), `REZKA_COOKIE` (для RU-редиректа

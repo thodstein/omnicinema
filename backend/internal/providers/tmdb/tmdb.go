@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"golang.org/x/sync/errgroup"
@@ -306,37 +307,14 @@ func (c *Client) Home(ctx context.Context, category string) ([]catalog.Shelf, er
 	if c.id == tmdbKidsID {
 		return c.homeKids(ctx, category)
 	}
-	var shelves []catalog.Shelf
-	add := func(id, title, endpoint, defaultType string) error {
-		items, err := c.fetch(ctx, endpoint, url.Values{}, defaultType)
-		if err != nil {
-			return err
-		}
-		cards := make([]catalog.MediaCard, 0, len(items))
-		for _, item := range items {
-			if item.Adult {
-				continue
-			}
-			cards = append(cards, toCard(item))
-		}
-		if len(cards) > 0 {
-			shelves = append(shelves, catalog.Shelf{ID: id, Title: title, Items: cards})
-		}
-		return nil
-	}
-
-	var errs []string
-	try := func(id, title, endpoint, defaultType string) {
-		if err := add(id, title, endpoint, defaultType); err != nil {
-			errs = append(errs, err.Error())
-		}
-	}
 	if c.id == "tmdb_asia" {
 		if category != "" && category != "doramas" {
 			return nil, nil
 		}
 		params := url.Values{}
-		params.Set("with_origin_country", strings.Join(c.countries, ","))
+		// TMDB discover expects pipe-separated OR values; a comma-encoded list
+		// silently returns zero results.
+		params.Set("with_origin_country", strings.Join(c.countries, "|"))
 		params.Set("sort_by", "popularity.desc")
 		items, err := c.fetch(ctx, "/discover/tv", params, "tv")
 		if err != nil {
@@ -354,17 +332,81 @@ func (c *Client) Home(ctx context.Context, category string) ([]catalog.Shelf, er
 		}
 		return []catalog.Shelf{{ID: "doramas", Title: "Дорамы", Items: cards}}, nil
 	}
+
+	type shelfSpec struct {
+		id          string
+		title       string
+		endpoint    string
+		defaultType string
+	}
+	var specs []shelfSpec
 	switch category {
 	case "movies":
-		try("trending", "Тренды недели", "/trending/movie/week", "movie")
-		try("new_releases", "Новые релизы в 4K HDR", "/movie/now_playing", "movie")
+		specs = []shelfSpec{
+			{"trending", "Тренды недели", "/trending/movie/week", "movie"},
+			{"new_releases", "Новые релизы в 4K HDR", "/movie/now_playing", "movie"},
+			{"popular_movies", "Популярные фильмы", "/movie/popular", "movie"},
+			{"top_rated_movies", "Лучшие фильмы", "/movie/top_rated", "movie"},
+		}
 	case "series":
-		try("trending", "Тренды недели", "/trending/tv/week", "tv")
-		try("ongoing", "Онгоинги с новыми сериями", "/tv/on_the_air", "tv")
+		specs = []shelfSpec{
+			{"trending", "Тренды недели", "/trending/tv/week", "tv"},
+			{"ongoing", "Онгоинги с новыми сериями", "/tv/on_the_air", "tv"},
+			{"popular_series", "Популярные сериалы", "/tv/popular", "tv"},
+			{"top_rated_series", "Лучшие сериалы", "/tv/top_rated", "tv"},
+		}
 	default:
-		try("trending", "Тренды недели", "/trending/all/week", "")
-		try("new_releases", "Новые релизы в 4K HDR", "/movie/now_playing", "movie")
-		try("ongoing", "Онгоинги с новыми сериями", "/tv/on_the_air", "tv")
+		specs = []shelfSpec{
+			{"trending", "Тренды недели", "/trending/all/week", ""},
+			{"new_releases", "Новые релизы в 4K HDR", "/movie/now_playing", "movie"},
+			{"ongoing", "Онгоинги с новыми сериями", "/tv/on_the_air", "tv"},
+			{"popular_movies", "Популярные фильмы", "/movie/popular", "movie"},
+			{"popular_series", "Популярные сериалы", "/tv/popular", "tv"},
+			{"top_rated_movies", "Лучшие фильмы", "/movie/top_rated", "movie"},
+		}
+	}
+
+	// Fetch shelves concurrently: the shared catalog deadline is 4.5s and
+	// sequential requests (especially with cold DoH DNS) can exceed it.
+	results := make([]catalog.Shelf, len(specs))
+	failures := make([]string, len(specs))
+	var group errgroup.Group
+	var mu sync.Mutex
+	for i, spec := range specs {
+		i, spec := i, spec
+		group.Go(func() error {
+			items, err := c.fetch(ctx, spec.endpoint, url.Values{}, spec.defaultType)
+			if err != nil {
+				mu.Lock()
+				failures[i] = err.Error()
+				mu.Unlock()
+				return nil
+			}
+			cards := make([]catalog.MediaCard, 0, len(items))
+			for _, item := range items {
+				if item.Adult {
+					continue
+				}
+				cards = append(cards, toCard(item))
+			}
+			if len(cards) > 0 {
+				results[i] = catalog.Shelf{ID: spec.id, Title: spec.title, Items: cards}
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+
+	var shelves []catalog.Shelf
+	var errs []string
+	for i := range specs {
+		if failures[i] != "" {
+			errs = append(errs, failures[i])
+			continue
+		}
+		if len(results[i].Items) > 0 {
+			shelves = append(shelves, results[i])
+		}
 	}
 	if len(shelves) == 0 && len(errs) > 0 {
 		return nil, fmt.Errorf("TMDB: %s", strings.Join(errs, "; "))

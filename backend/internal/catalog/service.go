@@ -10,9 +10,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/thodstein/omnicinema/backend/internal/cache"
 	"github.com/thodstein/omnicinema/backend/internal/health"
@@ -42,6 +44,7 @@ type Service struct {
 	persistent *cache.Store
 	version    atomic.Uint64
 	namespace  string
+	homeSF     singleflight.Group
 }
 
 func buildAllowlist(ratings []string) map[string]bool {
@@ -249,6 +252,7 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 		return nil, errors.New("ни один провайдер метаданных не ответил")
 	}
 	merged = s.finalize(ctx, filterByCategory(merged, category), profileType)
+	merged = rankSearchResults(merged, query)
 	s.cache.Set(cacheKey, merged, DynamicTTL)
 	if s.persistent != nil {
 		if data, err := json.Marshal(merged); err == nil {
@@ -291,6 +295,36 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 		}
 	}
 
+	// Coalesce concurrent identical requests (startup warm-up racing the first
+	// client call): providers are queried once and SQLite xref writes are not
+	// duplicated, halving cold-start latency.
+	value, err, _ := s.homeSF.Do(cacheKey, func() (any, error) {
+		if cached, ok := s.cache.Get(cacheKey); ok {
+			return cloneShelves(cached.([]Shelf)), nil
+		}
+		if s.persistent != nil {
+			if data, found, err := s.persistent.Get(ctx, "catalog:"+cacheKey); err == nil && found {
+				var shelves []Shelf
+				if json.Unmarshal(data, &shelves) == nil {
+					s.cache.Set(cacheKey, shelves, CatalogTTL)
+					return cloneShelves(shelves), nil
+				}
+			}
+		}
+		return s.loadHome(ctx, profileType, category, providers, cacheKey)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneShelves(value.([]Shelf)), nil
+}
+
+func (s *Service) loadHome(
+	ctx context.Context,
+	profileType, category string,
+	providers []Provider,
+	cacheKey string,
+) ([]Shelf, error) {
 	groupCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	var group errgroup.Group
@@ -570,10 +604,137 @@ func (s *Service) finalize(ctx context.Context, cards []MediaCard, profileType s
 		}
 		filtered = append(filtered, card)
 	}
-	sort.SliceStable(filtered, func(i, j int) bool {
-		return filtered[i].Title < filtered[j].Title
-	})
 	return filtered
+}
+
+// rankSearchResults orders merged search results by relevance to the query:
+// title/original-title match first, then rich movie/series metadata over
+// clips/concerts, then rating and quality signals. Ties fall back to title.
+func rankSearchResults(cards []MediaCard, query string) []MediaCard {
+	if len(cards) < 2 {
+		return cards
+	}
+	type ranked struct {
+		card  MediaCard
+		score int
+	}
+	items := make([]ranked, len(cards))
+	for i, card := range cards {
+		items[i] = ranked{card: card, score: searchRelevance(card, query)}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].score != items[j].score {
+			return items[i].score > items[j].score
+		}
+		ri, rj := displayRating(items[i].card), displayRating(items[j].card)
+		if ri != rj {
+			return ri > rj
+		}
+		return items[i].card.Title < items[j].card.Title
+	})
+	out := make([]MediaCard, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.card)
+	}
+	return out
+}
+
+func searchRelevance(card MediaCard, query string) int {
+	match := matchScore(query, card.Title)
+	if alt := matchScore(query, card.OriginalTitle); alt > match {
+		match = alt
+	}
+	score := match + mediaTypeWeight(card.MediaType)
+	if card.PosterURL != "" {
+		score += 8
+	}
+	if card.Overview != "" {
+		score += 4
+	}
+	if card.TMDBID != nil {
+		// TMDB cards carry localized Russian metadata and artwork.
+		score += 14
+	} else if card.IMDBID != nil {
+		score += 5
+	}
+	if rating := displayRating(card); rating > 0 {
+		score += int(rating * 2)
+	}
+	return score
+}
+
+func mediaTypeWeight(mediaType string) int {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "movie":
+		return 50
+	case "series":
+		return 48
+	case "dorama":
+		return 44
+	case "anime":
+		return 42
+	case "kids":
+		return 42
+	case "ai_series":
+		return 38
+	default:
+		return 0
+	}
+}
+
+func matchScore(query, title string) int {
+	q := normalizeSearchText(query)
+	if q == "" {
+		return 0
+	}
+	best := matchNormalized(q, normalizeSearchText(title))
+	if stripped := stripLeadingArticle(q); stripped != q {
+		if alt := matchNormalized(stripped, normalizeSearchText(title)); alt > best {
+			best = alt
+		}
+	}
+	return best
+}
+
+func matchNormalized(q, t string) int {
+	if t == "" {
+		return 0
+	}
+	t = stripLeadingArticle(t)
+	if q == t {
+		return 100
+	}
+	if strings.HasPrefix(t, q) {
+		return 65
+	}
+	for _, word := range strings.FieldsFunc(t, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if word == q {
+			return 60
+		}
+	}
+	if strings.Contains(t, q) {
+		return 35
+	}
+	return 0
+}
+
+// stripLeadingArticle normalizes English titles/articles so "The Matrix"
+// matches the query "matrix" just like an exact title match.
+func stripLeadingArticle(value string) string {
+	for _, prefix := range []string{"the ", "a ", "an "} {
+		if strings.HasPrefix(value, prefix) {
+			return strings.TrimSpace(value[len(prefix):])
+		}
+	}
+	return value
+}
+
+func normalizeSearchText(value string) string {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	normalized = strings.ReplaceAll(normalized, "ё", "е")
+	return strings.Join(strings.Fields(normalized), " ")
 }
 
 func cardXRef(card MediaCard) cache.XRef {
@@ -612,6 +773,9 @@ func applyXRef(card *MediaCard, ref cache.XRef) bool {
 
 func dedupeKeys(card MediaCard) []string {
 	var keys []string
+	if id := strings.TrimSpace(card.ID); id != "" {
+		keys = append(keys, "id:"+id)
+	}
 	if card.TMDBID != nil {
 		keys = append(keys, fmt.Sprintf("tmdb:%d", *card.TMDBID))
 	}
@@ -621,10 +785,16 @@ func dedupeKeys(card MediaCard) []string {
 	if card.IMDBID != nil && *card.IMDBID != "" {
 		keys = append(keys, "imdb:"+strings.ToLower(*card.IMDBID))
 	}
-	// Cross-provider duplicates often have no shared ids yet, so title+year+type
-	// is always used as an additional heuristic key.
-	if title := strings.ToLower(strings.TrimSpace(card.Title)); title != "" {
-		keys = append(keys, fmt.Sprintf("title:%s:%d:%s", title, card.Year, card.MediaType))
+	// Cross-provider duplicates often have no shared ids yet, so title (or
+	// original title, article-stripped) + year + type is always used as an
+	// additional heuristic key — e.g. TMDB "Матрица"/"The Matrix" and YTS
+	// "The Matrix" (1999) collapse into one card.
+	for _, raw := range []string{card.Title, card.OriginalTitle} {
+		norm := stripLeadingArticle(normalizeSearchText(raw))
+		if norm == "" {
+			continue
+		}
+		keys = append(keys, fmt.Sprintf("title:%s:%d:%s", norm, card.Year, card.MediaType))
 	}
 	if len(keys) == 0 {
 		keys = append(keys, "id:"+card.ID)

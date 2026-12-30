@@ -46,7 +46,10 @@ func New(proxyURL string, timeout time.Duration) (*SplitTunnel, error) {
 	}
 	directTransport := http.DefaultTransport.(*http.Transport).Clone()
 	directTransport.Proxy = nil
-	directTransport.DialContext = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	// Direct metadata requests resolve public hostnames through DoH so
+	// poisoned/blocked system DNS (e.g. api.themoviedb.org -> 127.0.0.1)
+	// cannot empty the catalog. Local services still use the system resolver.
+	directTransport.DialContext = NewDoHDialer(15 * time.Second).DialContext
 	direct := &http.Client{Transport: directTransport, Timeout: timeout}
 
 	proxyURL = strings.TrimSpace(proxyURL)

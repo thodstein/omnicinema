@@ -119,6 +119,59 @@ func TestResolverAcceptsTorrentBalancerMagnetOptions(t *testing.T) {
 	}
 }
 
+type deadlineBalancer struct {
+	id      string
+	release bool
+	calls   int
+}
+
+func (b *deadlineBalancer) ID() string { return b.id }
+func (b *deadlineBalancer) Search(ctx context.Context, query string) ([]StreamOption, error) {
+	b.calls++
+	if b.release {
+		return []StreamOption{{
+			SourceID: "slow:1", SourceType: "hls", Title: "Slow option",
+			Quality: "1080p", PlayURL: "https://cdn.example/slow.m3u8", HealthScore: 99,
+		}}, nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestResolverCachesPartialResultBrieflyAfterBalancerTimeout(t *testing.T) {
+	slow := &deadlineBalancer{id: "slow"}
+	fast := &fakeBalancer{id: "fast", options: []StreamOption{{
+		SourceID: "fast:1", SourceType: "hls", Title: "Fast option",
+		Quality: "1080p", PlayURL: "https://cdn.example/fast.m3u8", HealthScore: 50,
+	}}}
+	resolver := NewResolver(nil, nil, 40*time.Millisecond).WithBalancers(slow, fast)
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	resolver.now = func() time.Time { return now }
+
+	first, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Фильм"})
+	if err != nil || len(first) != 1 || first[0].SourceID != "fast:1" {
+		t.Fatalf("partial resolve = %+v, err=%v", first, err)
+	}
+	if slow.calls != 1 {
+		t.Fatalf("slow balancer calls = %d, want 1", slow.calls)
+	}
+
+	// Past the 30s partial TTL (but well within the 5m full TTL) a retry must
+	// query the timed-out balancer again and merge its options.
+	now = now.Add(time.Minute)
+	slow.release = true
+	second, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Фильм"})
+	if err != nil {
+		t.Fatalf("retry resolve: %v", err)
+	}
+	if slow.calls != 2 {
+		t.Fatalf("timed-out partial cache must expire after 30s: slow calls = %d", slow.calls)
+	}
+	if len(second) != 2 {
+		t.Fatalf("retry must include recovered balancer option: %+v", second)
+	}
+}
+
 func intPtr(v int) *int { return &v }
 
 func TestResolverFallbackMatrixHealthyTorrentThenHLSThenLowSeed(t *testing.T) {

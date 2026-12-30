@@ -38,6 +38,14 @@ func TestSearchAndHomeAgainstFixture(t *testing.T) {
 			_, _ = w.Write([]byte(`{"results":[{"id":3,"name":"Онгоинг","first_air_date":"2026-03-03"}]}`))
 		case "/trending/movie/week":
 			_, _ = w.Write([]byte(`{"results":[{"id":1,"media_type":"movie","title":"Тренд","release_date":"2025-01-01"}]}`))
+		case "/movie/popular":
+			_, _ = w.Write([]byte(`{"results":[{"id":4,"title":"Популярный","release_date":"2024-04-04"}]}`))
+		case "/tv/popular":
+			_, _ = w.Write([]byte(`{"results":[{"id":5,"name":"Популярный сериал","first_air_date":"2024-05-05"}]}`))
+		case "/movie/top_rated":
+			_, _ = w.Write([]byte(`{"results":[{"id":6,"title":"Лучший","release_date":"2023-06-06"}]}`))
+		case "/tv/top_rated":
+			_, _ = w.Write([]byte(`{"results":[{"id":7,"name":"Лучший сериал","first_air_date":"2023-07-07"}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -81,11 +89,12 @@ func TestSearchAndHomeAgainstFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Home: %v", err)
 	}
-	if len(shelves) != 3 {
-		t.Fatalf("expected 3 shelves, got %d", len(shelves))
+	if len(shelves) != 6 {
+		t.Fatalf("expected 6 shelves, got %d", len(shelves))
 	}
-	titles := []string{shelves[0].Title, shelves[1].Title, shelves[2].Title}
-	if titles[0] != "Тренды недели" || titles[1] != "Новые релизы в 4K HDR" || titles[2] != "Онгоинги с новыми сериями" {
+	titles := []string{shelves[0].Title, shelves[1].Title, shelves[2].Title, shelves[3].Title, shelves[4].Title, shelves[5].Title}
+	if titles[0] != "Тренды недели" || titles[1] != "Новые релизы в 4K HDR" || titles[2] != "Онгоинги с новыми сериями" ||
+		titles[3] != "Популярные фильмы" || titles[4] != "Популярные сериалы" || titles[5] != "Лучшие фильмы" {
 		t.Fatalf("shelf titles = %v", titles)
 	}
 	if shelves[1].Items[0].Category != "movies" || shelves[2].Items[0].MediaType != "series" {
@@ -93,7 +102,7 @@ func TestSearchAndHomeAgainstFixture(t *testing.T) {
 	}
 
 	moviesOnly, err := client.Home(context.Background(), "movies")
-	if err != nil || len(moviesOnly) != 2 {
+	if err != nil || len(moviesOnly) != 4 {
 		t.Fatalf("movies-only shelves: %+v, %v", moviesOnly, err)
 	}
 }
@@ -171,7 +180,7 @@ func TestAsiaClientServesDoramas(t *testing.T) {
 				{"id":3,"name":"Японская дорама","original_name":"JP Drama","first_air_date":"2022-05-05","origin_country":["JP"]}
 			]}`))
 		case "/discover/tv":
-			if got := r.URL.Query().Get("with_origin_country"); got != "KR,JP,CN,TW,TH" {
+			if got := r.URL.Query().Get("with_origin_country"); got != "KR|JP|CN|TW|TH" {
 				t.Errorf("with_origin_country = %q", got)
 			}
 			if r.URL.Query().Get("sort_by") != "popularity.desc" {

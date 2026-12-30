@@ -612,6 +612,76 @@ Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\i1}Привет\\Nмир
     await h.dispose();
   });
 
+  test(
+    'mirror fallback_urls are retried before switching to next source',
+    () async {
+      final mock = _HubMock();
+      final h = _Harness(mock);
+      await h.setUp();
+      const mirrorSource = PlayableSource(
+        sourceId: 'alloha:mirror',
+        providerName: 'alloha_adapter',
+        sourceType: 'hls',
+        title: 'Матрица',
+        quality: '1080p',
+        playUrl: 'https://mirror1.example/master.m3u8',
+        fallbackUrls: [
+          'https://mirror2.example/master.m3u8',
+          'not-a-url',
+          'https://mirror3.example/master.m3u8',
+        ],
+      );
+      const sameProviderSource = PlayableSource(
+        sourceId: 'alloha:mirror-2',
+        providerName: 'alloha_adapter',
+        sourceType: 'hls',
+        title: 'Матрица (другая озвучка)',
+        quality: '1080p',
+        playUrl: 'https://alloha2.example/master.m3u8',
+      );
+      const nextSource = PlayableSource(
+        sourceId: 'rezka:next',
+        providerName: 'rezka_adapter',
+        sourceType: 'hls',
+        title: 'Резерв',
+        quality: '1080p',
+        playUrl: 'https://next.example/master.m3u8',
+      );
+      h.primary.failUrls.addAll({
+        'https://mirror1.example/master.m3u8',
+        'https://mirror2.example/master.m3u8',
+      });
+      await h.player.open(
+        _directRequest(
+          sources: const [mirrorSource, sameProviderSource, nextSource],
+        ),
+      );
+      expect(h.player.activeIndex, 0);
+      expect(h.player.fatalError, isNull);
+      expect(h.primary.openedUrls.last, 'https://mirror3.example/master.m3u8');
+      expect(h.player.notice, contains('зеркало'));
+      expect(h.primary.openedHeaders.last?['User-Agent'], 'OmniCinema');
+
+      // When every mirror fails, failover prefers a fresh provider (rezka)
+      // before grinding through the remaining alloha voices.
+      h.primary.failUrls.add('https://mirror3.example/master.m3u8');
+      await h.player.open(
+        _directRequest(
+          sources: const [mirrorSource, sameProviderSource, nextSource],
+        ),
+      );
+      expect(h.player.activeIndex, 2);
+      expect(h.player.activeSource!.providerName, 'rezka_adapter');
+      expect(h.primary.openedUrls.last, 'https://next.example/master.m3u8');
+      expect(h.player.notice, contains('rezka_adapter'));
+      expect(
+        h.primary.openedUrls.contains('https://alloha2.example/master.m3u8'),
+        isFalse,
+      );
+      await h.dispose();
+    },
+  );
+
   test('RU localization attaches WebVTT subtitles, voice-over with ducking, and caches artifacts', () async {
     final mock = _HubMock(
       jobResult: {

@@ -1026,6 +1026,73 @@ OMNI_COLLAPS_TOKEN/OMNI_ALLOHA_TOKEN/OMNI_VAULT_TOKEN` (GitHub Secrets; знач
 - **UI:** hero-баннер теперь использует и постер (с blur-фоном), если у карточек нет `backdrop_url` (на эмуляторе без
   TMDB hero также отображается).
 
+### 2026-12-30 — пятая волна: DoH, живые TMDB/Alloha/Rezka-источники, ранжирование поиска, заголовки/зеркала и failover
+
+- **Проблемы:** после установки APK с встроенным Hub каталог оставался «скудным» (TMDB-витрины и постеры не
+  работали из-за отравленного DNS `api.themoviedb.org`/`image.tmdb.org → 127.0.0.1`); Alloha не воспроизводила
+  тайтлы (старый `/direct` без секрета и без `Origin`-заголовков); Kodik отдавал чужие тайтлы; результаты поиска не
+  показывали карточки из-за `Duplicate keys` (дубли `dailymotion:*` из клипов/концертов) и сортировались по
+  алфавиту, а не по релевантности; в автономном режиме первыми шли торренты, требующие TorrServer, и 4K-потоки.
+- **Go Hub:**
+  - `internal/transport/doh.go` (+ `doh_test.go`): `DoHDialer` — системный DNS как fast-path, проверка публичности
+    A-записей, DoH JSON `1.1.1.1`/`8.8.8.8` по IP-литералам, кэш по TTL 30–600 с, singleflight; подключён в
+    `SplitTunnel.New` и `NewSNIFrontedClient`.
+  - `internal/providers/tmdb/tmdb.go`: `with_origin_country` через `|`, параллельные витрины, новые полки
+    Popular/Top rated; тесты обновлены.
+  - `internal/balancers/alloha.go` + новый `alloha_borth.go` (+ `alloha_borth_test.go`): embed-flow `iframe →
+viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными заголовками, выбор перевода (дубляж/МГО),
+    rich-ответ со всеми озвучками, 2 качества на дорожку (лимит 40), `StreamOption.Headers`
+    (`Origin`/`Referer`/UA/Accept/Accept-Language), `StreamOption.FallbackURLs` из зеркал `url1 or url2`, кэш
+    ответов 5 минут; LIVE-проверка «Матрицы» — 34 опции (14 озвучек × 4K/1080p).
+  - `internal/balancers/kodik.go`: строгая фильтрация по совпадению названия/оригинального названия.
+  - `internal/balancers/collaps.go`: браузерные заголовки, приоритет manifest embed-хоста, stream headers, отбор
+    кандидатов; `helpers.go`/`rezka.go`/`live_test.go`: `AppliesTo` для видео-категорий, санитизация.
+  - `internal/streams/streams.go`: `StreamOption.Headers`, `FallbackURLs`, дедупликация `play_url`, короткий TTL
+    (30 с) частичного кэша при таймауте балансера (тест `TestResolverCachesPartialResultBrieflyAfterBalancerTimeout`).
+  - `internal/catalog/service.go`: `singleflight` для `Home`, ранжирование поиска `rankSearchResults` (совпадение
+    title/original с нормализацией `ё→е` и артиклей, вес типа контента, бонусы TMDB/IMDB/постер/описание/рейтинг),
+    дедупликация по ID и по `title/original_title + год + тип` (TMDB «Матрица» ↔ YTS «The Matrix» 1999, дубли
+    `dailymotion:*`), сохранение провайдерского порядка полок; тесты `service_test.go`; `internal/cache/sqlite.go` —
+    `synchronous=NORMAL`.
+  - `backend/api/openapi.yaml`: `StreamOption.headers` и `StreamOption.fallback_urls`.
+- **Flutter-клиент:**
+  - `core/doh_http.dart`, `doh_http_io.dart`, `doh_http_stub.dart` (+ `test/doh_http_test.dart`):
+    `HttpOverrides.global` с DoH-резолвером; вызов из `main.dart`.
+  - `api/hub_models.dart`: `StreamOption.headers` и `fallbackUrls` (+ `test/stream_headers_test.dart`).
+  - `features/catalog/catalog_controller.dart`: ранний приоритет 1080p на Mobile/TV (`defaultPreferredQuality`),
+    `prioritizeOnlineStreams` при недоступном TorrServer, проверка `GET /api/v1/health`
+    (`OmniHubClient.isTorrentServerAvailable`).
+  - `features/player/player_controller.dart`: передача `headers` в `media_kit`, перебор `fallbackUrls` (зеркал) с
+    сохранением позиции (`_sourceAttempts`), затем failover на «свежий» провайдер и только потом на оставшиеся
+    опции (`_pickFailoverCandidate`), сброс попыток в `retry`/`switchSource`; тесты
+    `mirror fallback_urls are retried before switching to next source`.
+  - `ui/home_screen.dart`: результаты поиска — `SliverGrid` с ключами `search-<id>-<index>`, устранён
+    `Duplicate keys`/пустой экран; каталог и поиск в `CustomScrollView`.
+  - `test/donor_features_test.dart`: тесты дедупликации TorrServer-гейтинга и дефолтного качества;
+    `test/player_controller_test.dart` — зеркала и failover.
+- **Проверки (локально):** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (37 пакетов);
+  Flutter `dart format --set-exit-if-changed lib test` 0 изменений, `flutter analyze --no-pub` 0 issues,
+  `flutter test --no-pub` **199/199 PASS**; `node scripts/oc-guard.mjs all` **7/7 OK**; plugin-syntax 3/3 OK; manifest
+  asset `fc /b` синхронен.
+- **LIVE QA (эмулятор `lansync36`, x86_64, debug APK с пересобранным x86_64 Hub):**
+  - после `pm clear` встроенный Hub поднялся на `127.0.0.1`, TMDB-витрины через DoH: **12 полок** (вкл. Тренды,
+    Новые релизы, Онгоинги, Дорамы, Детям, Фильмы YTS, Аниме, ИИ-сериалы, Клипы, Концерты); в логе — YouTube-фиды
+    503 (без VPN), Jikan timeout, при этом каталог полный.
+  - поиск «Matrix»: первым идёт локализованный «Матрица» (1999, TMDB ID, 8.3, «Боевик/Фантастика», русское
+    описание), дубли `dailymotion:*` устранены (95 результатов, сетка карточек отрисована, ошибок нет).
+  - карточка «Матрица»: онлайн-источники впереди торрентов (TorrServer нет), `1080p` первым; resolve «Матрицы» в
+    Hub — 44 опции (yts 3, rezka 5, internetarchive 2, alloha 34) с `fallback_urls` у Alloha; холодный старт:
+    попытка 1 — 4.51 с / 10 опций (Alloha не успела в 4.5 с), повтор через 30 с (частичный TTL) — 3.33 с / 44
+    опции, Alloha ok (latency 3622 мс).
+  - воспроизведение: Alloha 1080p/4K открывалась в `media_kit`, таймкод шёл (00:12–00:13/6:18; заголовки `Origin`
+    доходят до HLS-субресурсов); после серии тестовых запросов CDN `userplay.live` и зеркало `play-revers.live`
+    стали отвечать 403 с этого IP — плеер перебрал зеркала (`зеркало 2/2 недоступно`), затем по приоритету
+    провайдеров переключился на Internet Archive и воспроизвёл поток (00:12/02:30, кадры отрисованы).
+- **Ограничения/наблюдения:** Alloha CDN ограничил тестовый IP после десятков запросов (внешний rate-limit; в
+  коде — `fallback_urls` + failover на другого провайдера); Collaps из РФ отдаёт 422 (нужен прокси/VPN);
+  YouTube-фиды и Dailymotion CDN без VPN недоступны; TorrServer/Prowlarr/JacRed/PocketBase в автономную поставку не
+  входят.
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

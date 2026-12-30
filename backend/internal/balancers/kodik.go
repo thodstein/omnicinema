@@ -51,6 +51,11 @@ func NewKodik(baseURL, playerHost, token, id string, httpClient *http.Client) *K
 // ID implements streams.Balancer.
 func (k *Kodik) ID() string { return k.id }
 
+// AppliesTo restricts Kodik to movie/series/anime/kids requests.
+func (k *Kodik) AppliesTo(req streams.ResolveRequest) bool {
+	return categoryAllows(req, "movies", "series", "doramas", "kids")
+}
+
 type kodikTranslation struct {
 	ID    int    `json:"id"`
 	Title string `json:"title"`
@@ -258,14 +263,21 @@ func (k *Kodik) searchAPI(ctx context.Context, req streams.ResolveRequest) ([]ko
 			break
 		}
 	}
-	// Prefer titles matching the requested title/original title.
-	sort.SliceStable(out, func(i, j int) bool {
-		mi := titlesMatch(out[i].Title, req.Title, req.OriginalTitle) || titlesMatch(out[i].TitleOrig, req.Title, req.OriginalTitle)
-		mj := titlesMatch(out[j].Title, req.Title, req.OriginalTitle) || titlesMatch(out[j].TitleOrig, req.Title, req.OriginalTitle)
-		if mi != mj {
-			return mi
+	// Keep only titles that really match the requested title/original title:
+	// Kodik's search is token-based and returns unrelated anime/films for
+	// multi-word queries, which must never be played as the requested media.
+	var matched []kodikResult
+	for _, item := range out {
+		if titlesMatch(item.Title, req.Title, req.OriginalTitle) || titlesMatch(item.TitleOrig, req.Title, req.OriginalTitle) {
+			matched = append(matched, item)
 		}
-		if req.Year > 0 && out[i].Year != out[j].Year {
+	}
+	out = matched
+	if len(out) == 0 {
+		return nil, fmt.Errorf("kodik: совпадений по названию не найдено")
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if req.Year > 0 && (out[i].Year == req.Year) != (out[j].Year == req.Year) {
 			return out[i].Year == req.Year
 		}
 		return false
