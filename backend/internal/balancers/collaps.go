@@ -21,12 +21,13 @@ import (
 // and env (COLLAPS_TOKEN); response formats verified against live embeds and
 // the current lampac-nextgen/alpac_source implementations.
 type Collaps struct {
-	id        string
-	baseURL   string
-	embedHost string
-	origin    string
-	token     string
-	http      *http.Client
+	id         string
+	baseURL    string
+	embedHost  string
+	origin     string
+	token      string
+	http       *http.Client
+	categories []string
 }
 
 // NewCollaps creates a Collaps balancer adapter.
@@ -50,8 +51,16 @@ func NewCollaps(baseURL, embedHost, origin, token, id string, httpClient *http.C
 // ID implements streams.Balancer.
 func (c *Collaps) ID() string { return c.id }
 
-// AppliesTo restricts Collaps to movie/series/kids requests.
+// SetCategories applies the declarative categories from the manifest.
+func (c *Collaps) SetCategories(categories []string) {
+	c.categories = normalizeCategories(categories)
+}
+
+// AppliesTo restricts Collaps to its manifest video categories.
 func (c *Collaps) AppliesTo(req streams.ResolveRequest) bool {
+	if len(c.categories) > 0 {
+		return categoryAllows(req, c.categories...)
+	}
 	return categoryAllows(req, "movies", "series", "kids")
 }
 
@@ -119,11 +128,11 @@ func (c *Collaps) SearchRequest(ctx context.Context, req streams.ResolveRequest)
 		return nil, fmt.Errorf("collaps: разбор списка: %w", err)
 	}
 	if len(root.Results) == 0 {
-		return nil, fmt.Errorf("collaps: ничего не найдено")
+		return nil, fmt.Errorf("collaps: %w", streams.ErrNoMatch)
 	}
 	item, ok := pickCollapsItem(root.Results, req)
 	if !ok {
-		return nil, fmt.Errorf("collaps: совпадений по названию не найдено")
+		return nil, fmt.Errorf("collaps: %w по названию", streams.ErrNoMatch)
 	}
 	embedURLs := c.embedCandidates(item)
 	if len(embedURLs) == 0 {
@@ -188,6 +197,11 @@ func (c *Collaps) embedCandidates(item collapsSearchItem) []string {
 		if !isPlayableURL(raw) {
 			return
 		}
+		validated, err := validateEmbedURL(raw, c.baseURL)
+		if err != nil {
+			return
+		}
+		raw = validated
 		if c.token != "" && !strings.Contains(raw, "token=") {
 			raw = withQueryParam(raw, "token", c.token)
 		}

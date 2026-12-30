@@ -32,10 +32,13 @@ type Alloha struct {
 	publicIP    string
 	http        *http.Client
 	now         func() time.Time
+	categories  []string
 
 	cacheMu sync.Mutex
 	cache   map[string]allohaCacheEntry
 }
+
+const allohaMaxCacheEntries = 128
 
 const allohaResultTTL = 5 * time.Minute
 
@@ -69,8 +72,16 @@ func NewAlloha(baseURL, linkHost, token, secretToken, publicIP, id string, httpC
 // ID implements streams.Balancer.
 func (a *Alloha) ID() string { return a.id }
 
-// AppliesTo restricts Alloha to movie/series/anime/kids requests.
+// SetCategories applies the declarative categories from the manifest.
+func (a *Alloha) SetCategories(categories []string) {
+	a.categories = normalizeCategories(categories)
+}
+
+// AppliesTo restricts Alloha to its manifest video categories.
 func (a *Alloha) AppliesTo(req streams.ResolveRequest) bool {
+	if len(a.categories) > 0 {
+		return categoryAllows(req, a.categories...)
+	}
 	return categoryAllows(req, "movies", "series", "doramas", "kids")
 }
 
@@ -156,21 +167,26 @@ func (a *Alloha) SearchRequest(ctx context.Context, req streams.ResolveRequest) 
 		return nil, err
 	}
 	if item == nil {
-		return nil, fmt.Errorf("alloha: ничего не найдено")
+		return nil, fmt.Errorf("alloha: %w", streams.ErrNoMatch)
 	}
 	if strings.TrimSpace(item.Token) == "" {
 		return nil, fmt.Errorf("alloha: у элемента нет token")
 	}
-	var options []streams.StreamOption
+	var (
+		options  []streams.StreamOption
+		complete bool
+	)
 	if a.isSerial(item) {
-		options, err = a.serialOptions(ctx, item, req)
+		options, complete, err = a.serialOptions(ctx, item, req)
 	} else {
-		options, err = a.movieOptions(ctx, item, req)
+		options, complete, err = a.movieOptions(ctx, item, req)
 	}
 	if err != nil {
 		return nil, err
 	}
-	a.storeOptions(cacheKey, options)
+	if complete && ctx.Err() == nil {
+		a.storeOptions(cacheKey, options)
+	}
 	return options, nil
 }
 
@@ -199,31 +215,63 @@ func (a *Alloha) cachedOptions(key string) ([]streams.StreamOption, bool) {
 		delete(a.cache, key)
 		return nil, false
 	}
-	out := make([]streams.StreamOption, len(entry.options))
-	copy(out, entry.options)
-	return out, true
+	return cloneAllohaOptions(entry.options), true
+}
+
+func cloneAllohaOptions(options []streams.StreamOption) []streams.StreamOption {
+	out := make([]streams.StreamOption, len(options))
+	for i, opt := range options {
+		cp := opt
+		if opt.VoiceStudio != nil {
+			voice := *opt.VoiceStudio
+			cp.VoiceStudio = &voice
+		}
+		if opt.Seeders != nil {
+			seeders := *opt.Seeders
+			cp.Seeders = &seeders
+		}
+		if opt.MagnetURI != nil {
+			magnet := *opt.MagnetURI
+			cp.MagnetURI = &magnet
+		}
+		if opt.Headers != nil {
+			headers := make(map[string]string, len(opt.Headers))
+			for key, value := range opt.Headers {
+				headers[key] = value
+			}
+			cp.Headers = headers
+		}
+		if opt.FallbackURLs != nil {
+			cp.FallbackURLs = append([]string(nil), opt.FallbackURLs...)
+		}
+		out[i] = cp
+	}
+	return out
 }
 
 func (a *Alloha) storeOptions(key string, options []streams.StreamOption) {
 	if len(options) == 0 {
 		return
 	}
-	stored := make([]streams.StreamOption, len(options))
-	copy(stored, options)
+	stored := cloneAllohaOptions(options)
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
 	if a.cache == nil {
 		a.cache = make(map[string]allohaCacheEntry)
 	}
-	if len(a.cache) > 128 {
-		now := a.now()
-		for k, v := range a.cache {
-			if !now.Before(v.expires) {
-				delete(a.cache, k)
-			}
+	now := a.now()
+	for existingKey, existing := range a.cache {
+		if !now.Before(existing.expires) {
+			delete(a.cache, existingKey)
 		}
 	}
-	a.cache[key] = allohaCacheEntry{options: stored, expires: a.now().Add(allohaResultTTL)}
+	for len(a.cache) >= allohaMaxCacheEntries {
+		for existingKey := range a.cache {
+			delete(a.cache, existingKey)
+			break
+		}
+	}
+	a.cache[key] = allohaCacheEntry{options: stored, expires: now.Add(allohaResultTTL)}
 }
 
 func (a *Alloha) isSerial(item *allohaItem) bool {
@@ -243,36 +291,47 @@ func (a *Alloha) findItem(ctx context.Context, req streams.ResolveRequest) (*all
 			if json.Unmarshal([]byte(body), &root) == nil {
 				var item allohaItem
 				if json.Unmarshal(root.Data, &item) == nil && item.Token != "" && item.Name != "" {
-					return &item, nil
+					if picked := pickAllohaItem([]allohaItem{item}, req); picked != nil {
+						return picked, nil
+					}
 				}
 				var list []allohaItem
 				if json.Unmarshal(root.Data, &list) == nil {
-					for i := range list {
-						if list[i].Token != "" && list[i].Name != "" {
-							return &list[i], nil
-						}
+					if picked := pickAllohaItem(list, req); picked != nil {
+						return picked, nil
 					}
 				}
 			}
+		} else if ctx.Err() != nil {
+			return nil, err
 		}
 	}
 	queries := uniqueNonEmpty(req.Title, req.OriginalTitle)
 	if len(queries) == 0 {
 		return nil, fmt.Errorf("alloha: пустой запрос")
 	}
+	var lastErr error
 	for _, title := range queries {
 		endpoint := a.baseURL + "/movies/name/list?" + url.Values{"name": {title}}.Encode()
 		body, err := a.apiGet(ctx, endpoint)
 		if err != nil {
-			return nil, err
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			continue
 		}
 		var root allohaListRoot
 		if err := json.Unmarshal([]byte(body), &root); err != nil {
-			return nil, fmt.Errorf("alloha: разбор списка: %w", err)
+			lastErr = fmt.Errorf("alloha: разбор списка: %w", err)
+			continue
 		}
 		if item := pickAllohaItem(root.Data, req); item != nil {
 			return item, nil
 		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
 	}
 	return nil, nil
 }
@@ -330,7 +389,7 @@ func (a *Alloha) fetchItemToken(ctx context.Context, token string) (*allohaItem,
 	return &item, nil
 }
 
-func (a *Alloha) movieOptions(ctx context.Context, item *allohaItem, req streams.ResolveRequest) ([]streams.StreamOption, error) {
+func (a *Alloha) movieOptions(ctx context.Context, item *allohaItem, req streams.ResolveRequest) ([]streams.StreamOption, bool, error) {
 	translations := item.Translations
 	if !hasAllohaIframes(translations) {
 		if detailed, err := a.fetchItemToken(ctx, item.Token); err == nil && detailed != nil && hasAllohaIframes(detailed.Translations) {
@@ -339,12 +398,12 @@ func (a *Alloha) movieOptions(ctx context.Context, item *allohaItem, req streams
 		}
 	}
 	if len(translations) == 0 {
-		return nil, fmt.Errorf("alloha: нет озвучек для фильма")
+		return nil, false, fmt.Errorf("alloha: нет озвучек для фильма")
 	}
 	return a.embedOptions(ctx, item, translations, 0, 0, req)
 }
 
-func (a *Alloha) serialOptions(ctx context.Context, item *allohaItem, req streams.ResolveRequest) ([]streams.StreamOption, error) {
+func (a *Alloha) serialOptions(ctx context.Context, item *allohaItem, req streams.ResolveRequest) ([]streams.StreamOption, bool, error) {
 	picked, err := selectAllohaEpisode(item.Seasons, req)
 	if err != nil {
 		// List responses may omit episode details; fetch full card once.
@@ -356,10 +415,10 @@ func (a *Alloha) serialOptions(ctx context.Context, item *allohaItem, req stream
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(picked.translations) == 0 {
-		return nil, fmt.Errorf("alloha: у серии нет озвучек")
+		return nil, false, fmt.Errorf("alloha: у серии нет озвучек")
 	}
 	return a.embedOptions(ctx, item, picked.translations, picked.season, picked.episode, req)
 }
@@ -435,7 +494,7 @@ func (a *Alloha) embedOptions(
 	translations []allohaTranslation,
 	season, episode int,
 	req streams.ResolveRequest,
-) ([]streams.StreamOption, error) {
+) ([]streams.StreamOption, bool, error) {
 	ordered := make([]allohaTranslation, 0, len(translations))
 	seen := map[string]bool{}
 	preferredIframe := map[string]bool{}
@@ -452,7 +511,7 @@ func (a *Alloha) embedOptions(
 		ordered = append(ordered, tr)
 	}
 	if len(ordered) == 0 {
-		return nil, fmt.Errorf("alloha: нет embed-ссылок для озвучек")
+		return nil, false, fmt.Errorf("alloha: нет embed-ссылок для озвучек")
 	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		leftPreferred := preferredIframe[strings.TrimSpace(ordered[i].Iframe)]
@@ -478,7 +537,7 @@ func (a *Alloha) embedOptions(
 			continue
 		}
 		if len(options) >= 3 && len(merged) == 0 {
-			return options, nil
+			return options, true, nil
 		}
 		for _, opt := range options {
 			voice := ""
@@ -501,9 +560,9 @@ func (a *Alloha) embedOptions(
 			if len(errs) > 3 {
 				errs = errs[:3]
 			}
-			return nil, fmt.Errorf("alloha: %s", strings.Join(errs, "; "))
+			return nil, false, fmt.Errorf("alloha: %s", strings.Join(errs, "; "))
 		}
-		return nil, fmt.Errorf("alloha: потоки не найдены")
+		return nil, false, fmt.Errorf("alloha: потоки не найдены")
 	}
 	if preferredStudio := strings.TrimSpace(req.PreferredStudio); preferredStudio != "" {
 		sort.SliceStable(merged, func(i, j int) bool {
@@ -524,7 +583,10 @@ func (a *Alloha) embedOptions(
 	if len(merged) > maxAllohaOptions {
 		merged = merged[:maxAllohaOptions]
 	}
-	return merged, nil
+	// A result assembled while another translation failed or the shared
+	// deadline expired is incomplete and must not be cached for 5 minutes.
+	complete := len(errs) == 0 && ctx.Err() == nil
+	return merged, complete, nil
 }
 
 // allohaTranslationRank prefers full dubbing/multi-voice translations over
@@ -566,9 +628,13 @@ func (a *Alloha) resolveEmbed(
 	season, episode int,
 	req streams.ResolveRequest,
 ) ([]streams.StreamOption, error) {
-	iframeRaw := strings.TrimSpace(translation.Iframe)
+	validated, err := validateEmbedURL(translation.Iframe, a.baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("alloha: %w", err)
+	}
+	iframeRaw := validated
 	iframeURL, err := url.Parse(iframeRaw)
-	if err != nil || iframeURL.Host == "" || (iframeURL.Scheme != "http" && iframeURL.Scheme != "https") || iframeURL.User != nil {
+	if err != nil || iframeURL.Host == "" {
 		return nil, fmt.Errorf("alloha: некорректная embed-ссылка")
 	}
 	origin := iframeURL.Scheme + "://" + iframeURL.Host
@@ -719,10 +785,19 @@ func (a *Alloha) resolveEmbed(
 	return options, nil
 }
 
+// siteReferer derives the site referer from the manifest base URL instead of
+// hardcoding the production host.
+func (a *Alloha) siteReferer() string {
+	if parsed, err := url.Parse(a.baseURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		return parsed.Scheme + "://" + parsed.Host + "/"
+	}
+	return "https://apbugall.org/"
+}
+
 func (a *Alloha) embedGet(ctx context.Context, rawURL string) (string, error) {
 	headers := map[string]string{
 		"User-Agent":                allohaBrowserUA,
-		"Referer":                   "https://apbugall.org/",
+		"Referer":                   a.siteReferer(),
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
 		"Accept-Language":           "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
 		"sec-ch-ua":                 `"Chromium";v="142", "Google Chrome";v="142", "Not_A Brand";v="99"`,

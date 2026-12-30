@@ -138,6 +138,33 @@ func TestSearchRanksMoviesAboveClipsAndKeepsHomeOrder(t *testing.T) {
 	}
 }
 
+func TestSearchExactMatchClipBeatsNonMatchingRichMovie(t *testing.T) {
+	clip := MediaCard{
+		ID: "dailymotion:clip", MediaType: "concert", Category: "concerts",
+		Title: "Matrix", Year: 2010, PosterURL: "https://img/c.jpg",
+	}
+	unrelatedMovie := MediaCard{
+		ID: "tmdb:999", TMDBID: intPtr(999), MediaType: "movie", Category: "movies",
+		Title: "Совсем другой фильм", OriginalTitle: "Another Film", Year: 2020,
+		RatingTMDB: 9.5, PosterURL: "https://img/p.jpg", Overview: "Описание",
+	}
+	service := NewService(Options{Providers: []Provider{
+		&fakeProvider{id: "dailymotion_concerts", categories: []string{"concerts"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+			return []MediaCard{clip}, nil
+		}},
+		&fakeProvider{id: "tmdb", categories: []string{"movies"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
+			return []MediaCard{unrelatedMovie}, nil
+		}},
+	}})
+	got, err := service.Search(context.Background(), "matrix", ProfileStandard, "")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Search: %+v, %v", got, err)
+	}
+	if got[0].ID != "dailymotion:clip" {
+		t.Fatalf("exact title match must dominate metadata bonuses: %+v", got)
+	}
+}
+
 func TestSearchDeduplicatesLocalizedAndOriginalTitleCards(t *testing.T) {
 	tmdbProvider := &fakeProvider{id: "tmdb", categories: []string{"movies"}, searchFn: func(ctx context.Context, query string, limit int) ([]MediaCard, error) {
 		return []MediaCard{{
@@ -160,6 +187,84 @@ func TestSearchDeduplicatesLocalizedAndOriginalTitleCards(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != "tmdb:603" || got[0].Title != "Матрица" {
 		t.Fatalf("localized TMDB card must win dedupe against YTS duplicate: %+v", got)
+	}
+}
+
+func TestHomeSingleflightSurvivesCallerCancelAndSkipsEmptyFailureCache(
+	t *testing.T,
+) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var failingCalls atomic.Int32
+	provider := &fakeProvider{
+		id:         "tmdb",
+		categories: []string{"movies"},
+		homeFn: func(ctx context.Context, category string) ([]Shelf, error) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return []Shelf{{ID: "trending", Title: "Тренды", Items: []MediaCard{{
+					ID: "tmdb:1", MediaType: "movie", Category: "movies", Title: "Дюна",
+				}}}}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	failingProvider := &fakeProvider{
+		id:         "broken",
+		categories: []string{"movies"},
+		homeFn: func(ctx context.Context, category string) ([]Shelf, error) {
+			failingCalls.Add(1)
+			return nil, errors.New("upstream down")
+		},
+	}
+	service := NewService(Options{Providers: []Provider{provider}})
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := service.Home(ctx1, ProfileStandard, "")
+		firstErr <- err
+	}()
+	<-started
+	type result struct {
+		shelves []Shelf
+		err     error
+	}
+	second := make(chan result, 1)
+	go func() {
+		shelves, err := service.Home(context.Background(), ProfileStandard, "")
+		second <- result{shelves: shelves, err: err}
+	}()
+	cancel1()
+	close(release)
+	if err := <-firstErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled caller must receive context error, got %v", err)
+	}
+	res := <-second
+	if res.err != nil || len(res.shelves) != 1 || res.shelves[0].Title != "Тренды" {
+		t.Fatalf("shared Home load must survive first caller cancel: %+v, %v", res.shelves, res.err)
+	}
+	if provider.calls.Load() != 1 {
+		t.Fatalf("singleflight must query provider once, calls = %d", provider.calls.Load())
+	}
+
+	// All providers failing must not cache an empty catalog for an hour.
+	emptyService := NewService(Options{Providers: []Provider{failingProvider}})
+	if shelves, err := emptyService.Home(context.Background(), ProfileStandard, ""); err != nil || len(shelves) != 0 {
+		t.Fatalf("all-failed Home = %+v, %v", shelves, err)
+	}
+	if shelves, err := emptyService.Home(context.Background(), ProfileStandard, ""); err != nil || len(shelves) != 0 {
+		t.Fatalf("second all-failed Home = %+v, %v", shelves, err)
+	}
+	if failingCalls.Load() != 2 {
+		t.Fatalf("empty failure result must not be cached: calls = %d", failingCalls.Load())
 	}
 }
 

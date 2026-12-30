@@ -163,7 +163,7 @@ func TestAllohaMovieAndSerial(t *testing.T) {
 				},
 			}})
 		case r.URL.Path == "/embed/movie":
-			if r.Header.Get("Referer") != "https://apbugall.org/" || !strings.Contains(r.Header.Get("User-Agent"), "Chrome/") {
+			if r.Header.Get("Referer") != serverURL(r)+"/" || !strings.Contains(r.Header.Get("User-Agent"), "Chrome/") {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}

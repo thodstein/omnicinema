@@ -3,6 +3,7 @@ package streams
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -169,6 +170,99 @@ func TestResolverCachesPartialResultBrieflyAfterBalancerTimeout(t *testing.T) {
 	}
 	if len(second) != 2 {
 		t.Fatalf("retry must include recovered balancer option: %+v", second)
+	}
+}
+
+type noMatchBalancer struct {
+	id    string
+	calls int
+}
+
+func (b *noMatchBalancer) ID() string { return b.id }
+func (b *noMatchBalancer) Search(ctx context.Context, query string) ([]StreamOption, error) {
+	b.calls++
+	return nil, fmt.Errorf("test: %w", ErrNoMatch)
+}
+
+type sanitizeBalancer struct {
+	id      string
+	options []StreamOption
+}
+
+func (b *sanitizeBalancer) ID() string { return b.id }
+func (b *sanitizeBalancer) Search(ctx context.Context, query string) ([]StreamOption, error) {
+	return b.options, nil
+}
+
+func TestResolverNoMatchIsHealthySuccess(t *testing.T) {
+	balancer := &noMatchBalancer{id: "kodik"}
+	tracker := health.NewTracker(3, time.Hour)
+	resolver := NewResolver(nil, tracker, time.Second).WithBalancers(balancer)
+	for i := 0; i < 4; i++ {
+		options, err := resolver.Resolve(context.Background(), ResolveRequest{
+			Title:    fmt.Sprintf("Уникальный запрос %d", i),
+			Category: "movies",
+		})
+		if err != nil {
+			t.Fatalf("no-match resolve %d must be a successful empty result: %v", i, err)
+		}
+		if len(options) != 0 {
+			t.Fatalf("no-match resolve %d returned options: %+v", i, options)
+		}
+	}
+	if balancer.calls != 4 {
+		t.Fatalf("no-match must not put the balancer into cooldown: calls = %d", balancer.calls)
+	}
+	state, ok := tracker.Get(BalancerHealthID("kodik"))
+	if !ok || state.ConsecutiveFailures != 0 || state.Status == health.StatusCooldown {
+		t.Fatalf("no-match must not be recorded as a failure: %+v (tracked=%v)", state, ok)
+	}
+}
+
+func TestResolverSanitizesHeadersAndFallbackURLs(t *testing.T) {
+	balancer := &sanitizeBalancer{id: "alloha_adapter", options: []StreamOption{{
+		SourceID:   "alloha:1",
+		SourceType: "hls",
+		Title:      "Матрица",
+		Quality:    "1080p",
+		PlayURL:    "https://cdn.example/master.m3u8",
+		Headers: map[string]string{
+			"Origin":          "https://embed.example",
+			"Referer":         "https://embed.example/\r\nX-Injected: 1",
+			"Authorization":   "Bearer secret",
+			"Cookie":          "session=secret",
+			"X-Bad Name":      "value",
+			"Accept-Language": "ru-RU",
+		},
+		FallbackURLs: []string{
+			"https://mirror.example/master.m3u8",
+			"https://mirror.example/master.m3u8",
+			"ftp://bad.example/master.m3u8",
+			"javascript:alert(1)",
+			"https://cdn.example/master.m3u8",
+		},
+	}}}
+	resolver := NewResolver(nil, nil, time.Second).WithBalancers(balancer)
+	options, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Матрица", Category: "movies"})
+	if err != nil || len(options) != 1 {
+		t.Fatalf("Resolve: %+v, %v", options, err)
+	}
+	got := options[0]
+	if got.Headers["Origin"] != "https://embed.example" ||
+		got.Headers["Accept-Language"] != "ru-RU" {
+		t.Fatalf("valid headers lost: %+v", got.Headers)
+	}
+	if _, ok := got.Headers["Authorization"]; ok {
+		t.Fatalf("Authorization header must be stripped: %+v", got.Headers)
+	}
+	if strings.Contains(got.Headers["Referer"], "Injected") || strings.ContainsAny(got.Headers["Referer"], "\r\n") {
+		t.Fatalf("CRLF must be stripped from headers: %q", got.Headers["Referer"])
+	}
+	if _, ok := got.Headers["X-Bad Name"]; ok {
+		t.Fatalf("invalid header name must be dropped: %+v", got.Headers)
+	}
+	if len(got.FallbackURLs) != 1 || got.FallbackURLs[0] != "https://mirror.example/master.m3u8" {
+		t.Fatalf("fallback URLs not sanitized: %+v", got.FallbackURLs)
 	}
 }
 

@@ -1092,6 +1092,27 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
   коде — `fallback_urls` + failover на другого провайдера); Collaps из РФ отдаёт 422 (нужен прокси/VPN);
   YouTube-фиды и Dailymotion CDN без VPN недоступны; TorrServer/Prowlarr/JacRed/PocketBase в автономную поставку не
   входят.
+- **CI/релиз `abf0534`:** run `52698539459` — все job'ы `success`; опубликован **build-53** (Latest, `release_tag`
+  `build-53`, `auto-latest` обновлён).
+- **Доработка по ревью `abf0534`:** `ErrNoMatch` (несовпадения не считаются сбоем health и не отправляют балансер в
+  cooldown); `Alloha` не кэширует неполный результат, глубоко копирует опции и ограничивает кэш 128 записями;
+  `findItem` продолжает перебор названий при ошибке и валидирует IMDB-ответ по названию/году; SSRF-валидация
+  embed-ссылок (`validateEmbedURL`, только http(s) без userinfo, запрет localhost/private/link-local при публичном
+  `base_url`), `Referer` Alloha из `base_url`; категории `AppliesTo` из манифеста (`SetCategories` в `cmd/hub`);
+  Kodik отбрасывает несовпадающий год (±1) и не-совпадения; `rankSearchResults` — вес совпадения ×3 (совпадение
+  доминирует над метабонусами); Resolver санитизирует `headers` (без CRLF/секретных/невалидных имён) и
+  `fallback_urls` (http(s), дедуп, ≤8); частичный TTL 30 с применяется при любом дедлайне группы балансеров; `Home`
+  singleflight отвязан от контекста первого вызывающего и не кэширует пустой результат при отказе всех провайдеров;
+  Go DoH — singleflight с отвязкой контекста, кэш ≤128, CGNAT/TEST-NET/reserved; Dart DoH — LAN/локальные имена и
+  системный fast-path, CGNAT/reserved, передача `SecurityContext` в TLS; авто-next применяет
+  приоритеты 1080p/онлайн (`_orderResolvedStreams`), `canPlay` учитывает `fallbackUrls`; openapi описывает
+  `HealthResponse`/`ProviderHealth`. Новые/обновлённые тесты: `TestResolverNoMatchIsHealthySuccess`,
+  `TestResolverSanitizesHeadersAndFallbackURLs`, `TestHomeSingleflightSurvivesCallerCancelAndSkipsEmptyFailureCache`,
+  `resilience_test.go` (SSRF, partial cache Alloha, категории, Kodik год), `TestDoHResolverSharedLookupSurvivesFirstCallerCancel`,
+  Dart DoH LAN/parse, `canPlay`/fallback-заголовки, авто-next 1080p.
+- **Проверки доработки `abf0534` (локально):** `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS
+  (37 пакетов); Flutter `dart format` 0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub`
+  **201/201 PASS**; `node scripts/oc-guard.mjs all` 7/7 OK; prettier/plugin-syntax PASS.
 
 ## Шаблон записи о закрытии этапа
 

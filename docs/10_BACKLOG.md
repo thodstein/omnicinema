@@ -45,6 +45,19 @@
       переключился на Internet Archive — поток воспроизводился (00:12 / 02:30, кадры отрисованы). Холодный resolve
       Alloha под нагрузкой старта упирается в дедлайн 4.5 с → частичный результат живёт 30 с, повторный запрос
       добирает Alloha (live: попытка 1 — 4.51 с/10 опций, попытка 2 через 30 с — 3.33 с/44 опции).
+- [x] **Доработка по ревью `abf0534`:** `streams.ErrNoMatch` для «ничего не найдено» (Kodik/Collaps/Alloha/Rezka) —
+      успешный пустой ответ без удара по circuit breaker; Alloha не кэширует неполный результат, копирует опции
+      глубоко (кэш ≤128), `findItem` продолжает перебор названий при ошибке и валидирует IMDB-ответ по
+      названию/году; SSRF-валидация embed-ссылок Alloha/Collaps (`validateEmbedURL`), `Referer` Alloha вычисляется из
+      `base_url`; категории `AppliesTo` берутся из манифеста (`SetCategories` в `cmd/hub`); Kodik отбрасывает
+      несовпадающий год (±1); `rankSearchResults` умножает вес совпадения на 3; Resolver санитизирует
+      `headers`/`fallback_urls`; TTL 30 с для частичного результата при любом дедлайне группы; `Home` singleflight с
+      отвязанным контекстом и без кэширования пустого каталога при отказе всех провайдеров; Go DoH — singleflight без
+      привязки к первому вызывающему, кэш ≤128, CGNAT/TEST-NET/reserved; Dart DoH — LAN-имена и системный fast-path,
+      CGNAT/reserved, передача `SecurityContext` в TLS; авто-переход на следующую серию
+      применяет приоритеты 1080p/онлайн (`_orderResolvedStreams`), `canPlay` учитывает `fallbackUrls`; openapi
+      описывает `HealthResponse`/`ProviderHealth`; расширены тесты (ErrNoMatch, sanitize, Home cancel, Alloha partial,
+      SSRF, категории, Kodik год, Dart DoH LAN, зеркала/заголовки, авто-next 1080p).
 - [ ] **Наблюдение по окружению:** при интенсивных тестовых запросах с одного IP Alloha CDN (`userplay.live` и
       зеркало `play-revers.live`) начал отвечать 403 на все потоки (до этого воспроизведение работало); это внешний
       rate-limit/антиабуз, в коде добавлены `fallback_urls` и каскадный failover на другой провайдер. YouTube-фиды

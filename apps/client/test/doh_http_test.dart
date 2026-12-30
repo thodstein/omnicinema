@@ -15,15 +15,24 @@ void main() {
         'Status': 0,
         'Answer': [
           {'type': 5, 'ttl': 60, 'data': 'edge.example.'},
-          {'type': 1, 'ttl': 5, 'data': '198.51.100.10'},
-          {'type': 1, 'ttl': 5, 'data': '198.51.100.10'},
+          {'type': 1, 'ttl': 5, 'data': '93.184.216.34'},
+          {'type': 1, 'ttl': 5, 'data': '93.184.216.34'},
           {'type': 1, 'ttl': 5, 'data': '127.0.0.1'},
           {'type': 1, 'ttl': 5, 'data': '10.0.0.7'},
+          {'type': 1, 'ttl': 5, 'data': '100.64.1.2'},
         ],
       }),
     );
-    expect(answer.addresses.map((a) => a.address), ['198.51.100.10']);
+    expect(answer.addresses.map((a) => a.address), ['93.184.216.34']);
     expect(answer.ttl, const Duration(seconds: 30));
+  });
+
+  test('LAN/local names bypass DoH', () {
+    expect(isLocalDohName('my-pc.local'), isTrue);
+    expect(isLocalDohName('desktop'), isTrue);
+    expect(isLocalDohName('hub.lan'), isTrue);
+    expect(isLocalDohName('host.docker.internal'), isTrue);
+    expect(isLocalDohName('example.com'), isFalse);
   });
 
   test('parseDohJson rejects error status and empty answers', () {

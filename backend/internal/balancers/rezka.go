@@ -27,10 +27,11 @@ import (
 // /ajax/get_cdn_series/ endpoint (verified against lampac-nextgen Rezka module).
 // base_url, mirrors, cookie env and mirror_auto_resolve are declarative.
 type Rezka struct {
-	id      string
-	baseURL []string
-	cookie  string
-	http    *http.Client
+	id         string
+	baseURL    []string
+	cookie     string
+	http       *http.Client
+	categories []string
 
 	anubisMu     sync.Mutex
 	anubisPrimed time.Time
@@ -75,7 +76,14 @@ func NewRezka(baseURL string, mirrors []string, cookie, id string, httpClient *h
 func (r *Rezka) ID() string { return r.id }
 
 // AppliesTo restricts Rezka to movie/series/dorama/kids requests.
+func (r *Rezka) SetCategories(categories []string) {
+	r.categories = normalizeCategories(categories)
+}
+
 func (r *Rezka) AppliesTo(req streams.ResolveRequest) bool {
+	if len(r.categories) > 0 {
+		return categoryAllows(req, r.categories...)
+	}
 	return categoryAllows(req, "movies", "series", "doramas", "kids")
 }
 
@@ -281,7 +289,7 @@ func (r *Rezka) findItem(ctx context.Context, req streams.ResolveRequest, title 
 		if lastErr != nil {
 			return rezkaSearchItem{}, lastErr
 		}
-		return rezkaSearchItem{}, fmt.Errorf("rezka: ничего не найдено")
+		return rezkaSearchItem{}, fmt.Errorf("rezka: %w", streams.ErrNoMatch)
 	}
 	// Prefer exact title/year matches.
 	sort.SliceStable(items, func(i, j int) bool {

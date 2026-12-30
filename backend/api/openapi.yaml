@@ -22,6 +22,32 @@ components:
       name: X-Vault-Token
 
   schemas:
+    HealthResponse:
+      type: object
+      required: [status, service, providers]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        service: { type: string }
+        manifest:
+          type: object
+          properties:
+            source: { type: string }
+            version: { type: string }
+            loaded_at: { type: string, format: date-time }
+            warnings: { type: array, items: { type: string } }
+        providers:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderHealth" }
+    ProviderHealth:
+      type: object
+      required: [name, status]
+      properties:
+        name: { type: string }
+        status: { type: string, enum: [ok, degraded, cooldown] }
+        latency_ms: { type: integer }
+        consecutive_failures: { type: integer }
+        last_error: { type: string }
+        last_ok_at: { type: string, format: date-time }
     MediaCard:
       type: object
       required: [id, media_type, category, title]
@@ -213,6 +239,9 @@ paths:
       responses:
         "200":
           description: Health status of TorrServer, Prowlarr, JacRed, balancers, and IPTV playlists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResponse" }
 
   /catalog/home:
     get:

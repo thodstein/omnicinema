@@ -18,7 +18,8 @@ class _DohHttpOverrides extends HttpOverrides {
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     final client = super.createHttpClient(context);
-    client.connectionFactory = createDohConnectionFactory();
+    client.connectionFactory = (uri, proxyHost, proxyPort) =>
+        _dohConnectionFactory(uri, proxyHost, proxyPort, context: context);
     return client;
   }
 }
@@ -26,7 +27,9 @@ class _DohHttpOverrides extends HttpOverrides {
 /// Creates a connection factory that resolves public hostnames through DoH
 /// and establishes IPv4 TCP/TLS connections to the resolved address.
 Future<ConnectionTask<Socket>> Function(Uri, String?, int?)
-createDohConnectionFactory() => _dohConnectionFactory;
+createDohConnectionFactory() =>
+    (uri, proxyHost, proxyPort) =>
+        _dohConnectionFactory(uri, proxyHost, proxyPort);
 
 const List<String> _defaultDohEndpoints = [
   'https://1.1.1.1/dns-query',
@@ -62,8 +65,9 @@ const int _maxCacheEntries = 128;
 Future<ConnectionTask<Socket>> _dohConnectionFactory(
   Uri uri,
   String? proxyHost,
-  int? proxyPort,
-) async {
+  int? proxyPort, {
+  SecurityContext? context,
+}) async {
   final host = proxyHost ?? uri.host;
   final port = proxyPort ?? uri.port;
   final directTls = proxyHost == null && uri.scheme == 'https';
@@ -88,15 +92,53 @@ Future<ConnectionTask<Socket>> _dohConnectionFactory(
     if (!directTls) {
       return ConnectionTask.fromSocket(Future.value(socket), task.cancel);
     }
-    final secureFuture = SecureSocket.secure(socket, host: uri.host).catchError(
-      (Object error, StackTrace stackTrace) {
-        socket.destroy();
-        throw error;
-      },
-    );
+    final secureFuture =
+        SecureSocket.secure(
+          socket,
+          host: uri.host,
+          context: context,
+        ).catchError((Object error, StackTrace stackTrace) {
+          socket.destroy();
+          throw error;
+        });
     return ConnectionTask.fromSocket(secureFuture, task.cancel);
   }
   throw SocketException(lastError);
+}
+
+/// Reports whether [host] is a LAN/local name that must be resolved by the
+/// system resolver (never through DoH).
+bool isLocalDohName(String host) {
+  final normalized = host.trim().toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+  return _isLocalName(normalized);
+}
+
+bool _isLocalName(String host) {
+  if (host == 'localhost' || host == 'host.docker.internal') return true;
+  for (final suffix in const [
+    '.localhost',
+    '.local',
+    '.lan',
+    '.internal',
+    '.home.arpa',
+    '.localdomain',
+  ]) {
+    if (host.endsWith(suffix)) return true;
+  }
+  // Single-label names are local service/Docker names.
+  return !host.contains('.') && !host.contains(':');
+}
+
+bool _isDohEndpointHost(String host) {
+  for (final endpoint in _dohEndpoints) {
+    final uri = Uri.tryParse(endpoint);
+    if (uri != null &&
+        uri.host.toLowerCase() == host &&
+        InternetAddress.tryParse(host) == null) {
+      return true;
+    }
+  }
+  return false;
 }
 
 Future<List<InternetAddress>> _resolveHost(String rawHost) {
@@ -106,8 +148,10 @@ Future<List<InternetAddress>> _resolveHost(String rawHost) {
   if (host == 'localhost' || host.endsWith('.localhost')) {
     return Future.value([InternetAddress.loopbackIPv4]);
   }
-  if (!host.contains('.') && !host.contains(':')) {
-    return _systemLookup(host);
+  // LAN/local names and configured DoH endpoint hosts always use the system
+  // resolver (private answers are valid there; also avoids DoH recursion).
+  if (_isLocalName(host) || _isDohEndpointHost(host)) {
+    return _systemLookupRaw(host);
   }
   final now = DateTime.now();
   final cached = _dnsCache[host];
@@ -123,30 +167,46 @@ Future<List<InternetAddress>> _resolveHost(String rawHost) {
   return future;
 }
 
+Future<List<InternetAddress>> _systemLookupRaw(String host) async {
+  final results = await InternetAddress.lookup(host);
+  if (results.isEmpty) {
+    throw SocketException('DNS не вернул адресов для $host');
+  }
+  return results;
+}
+
+Future<List<InternetAddress>?> _trySystemLookup(String host) async {
+  try {
+    return await _systemLookupRaw(host).timeout(const Duration(seconds: 1));
+  } catch (_) {
+    return null;
+  }
+}
+
 Future<List<InternetAddress>> _resolvePublicHost(String host) async {
+  // Fast path: healthy system DNS gives a public address for most hosts, so
+  // avoid a DoH round-trip. Poisoned loopback/private answers are ignored.
+  final system = await _trySystemLookup(host);
+  if (system != null) {
+    final public = system.where(_isPublicAddress).toList(growable: false);
+    if (public.isNotEmpty) {
+      _storeCache(host, public, const Duration(seconds: 60));
+      return public;
+    }
+  }
   try {
     final answer = await _queryDohParallel(host);
     _storeCache(host, answer.addresses, answer.ttl);
     return answer.addresses;
   } catch (_) {
     // DoH endpoints may be blocked on some networks; fall back to the system
-    // resolver but still reject loopback/private poisoning for public names.
-    final addresses = await _systemLookup(host);
-    _storeCache(host, addresses, const Duration(seconds: 60));
-    return addresses;
+    // resolver (allowing private/LAN answers when this is the only source).
+    if (system != null && system.isNotEmpty) {
+      _storeCache(host, system, const Duration(seconds: 60));
+      return system;
+    }
+    throw SocketException('Не удалось разрешить $host: DNS и DoH недоступны');
   }
-}
-
-Future<List<InternetAddress>> _systemLookup(String host) async {
-  final results = await InternetAddress.lookup(host);
-  if (_allowPrivateDohAnswers) return results;
-  final public = results.where(_isPublicAddress).toList(growable: false);
-  if (public.isEmpty) {
-    throw SocketException(
-      'DNS вернул только локальные/приватные адреса для $host',
-    );
-  }
-  return public;
 }
 
 void _storeCache(String host, List<InternetAddress> addresses, Duration ttl) {
@@ -290,9 +350,14 @@ bool _isPublicAddress(InternetAddress address) {
     final a = raw[0];
     final b = raw[1];
     if (a == 0 || a == 10 || a == 127) return false;
+    if (a == 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64/10
     if (a == 169 && b == 254) return false;
     if (a == 172 && b >= 16 && b <= 31) return false;
+    if (a == 192 && b == 0) return false; // 192.0.0.0/24, 192.0.2.0/24
     if (a == 192 && b == 168) return false;
+    if (a == 198 && (b == 18 || b == 19)) return false; // 198.18/15
+    if (a == 198 && b == 51) return false; // TEST-NET-2
+    if (a == 203 && b == 0) return false; // TEST-NET-3
     if (a >= 224) return false;
     return true;
   }

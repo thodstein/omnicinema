@@ -257,7 +257,7 @@ class CatalogController extends ChangeNotifier {
       final results = await Future.wait<Object>([
         api.resolveStreams(_hub.settings, request),
         api.isTorrentServerAvailable(_hub.settings),
-      ]);
+      ], eagerError: true);
       if (seq != _resolveSeq) return;
       final resolved = results[0] as List<StreamOption>;
       final torrentServerReady = results[1] as bool;

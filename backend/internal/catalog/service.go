@@ -311,10 +311,16 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 				}
 			}
 		}
-		return s.loadHome(ctx, profileType, category, providers, cacheKey)
+		// Detach from the first caller's context so a cancelled/timed-out
+		// caller cannot abort the shared load for all other waiters; loadHome
+		// applies its own timeout.
+		return s.loadHome(context.WithoutCancel(ctx), profileType, category, providers, cacheKey)
 	})
 	if err != nil {
 		return nil, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	return cloneShelves(value.([]Shelf)), nil
 }
@@ -329,6 +335,7 @@ func (s *Service) loadHome(
 	defer cancel()
 	var group errgroup.Group
 	shelfResults := make([][]Shelf, len(providers))
+	succeeded := make([]bool, len(providers))
 	for i, provider := range providers {
 		homeProvider, ok := provider.(HomeProvider)
 		if !ok || !providerServes(provider, category) {
@@ -352,11 +359,18 @@ func (s *Service) loadHome(
 				s.tracker.RecordSuccess(catalogTrackerID(provider.ID()), time.Since(started))
 			}
 			shelfResults[i] = shelves
+			succeeded[i] = true
 			return nil
 		})
 	}
 	_ = group.Wait()
 
+	successes := 0
+	for _, ok := range succeeded {
+		if ok {
+			successes++
+		}
+	}
 	var shelves []Shelf
 	index := map[string]int{}
 	for _, list := range shelfResults {
@@ -375,6 +389,11 @@ func (s *Service) loadHome(
 	}
 	if shelves == nil {
 		shelves = []Shelf{}
+	}
+	if successes == 0 {
+		// Every provider failed: do not poison the hour-long cache with an
+		// empty catalog, so the next request retries.
+		return shelves, nil
 	}
 	s.cache.Set(cacheKey, shelves, CatalogTTL)
 	if s.persistent != nil {
@@ -644,7 +663,8 @@ func searchRelevance(card MediaCard, query string) int {
 	if alt := matchScore(query, card.OriginalTitle); alt > match {
 		match = alt
 	}
-	score := match + mediaTypeWeight(card.MediaType)
+	// Match quality dominates metadata bonuses (max extras are below 100).
+	score := match*3 + mediaTypeWeight(card.MediaType)
 	if card.PosterURL != "" {
 		score += 8
 	}

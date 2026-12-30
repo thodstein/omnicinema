@@ -1,6 +1,9 @@
 package balancers
 
 import (
+	"errors"
+	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -153,6 +156,101 @@ func categoryAllows(req streams.ResolveRequest, allowed ...string) bool {
 		}
 	}
 	return false
+}
+
+func normalizeCategories(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		category := strings.ToLower(strings.TrimSpace(value))
+		if category == "" || seen[category] {
+			continue
+		}
+		seen[category] = true
+		out = append(out, category)
+	}
+	return out
+}
+
+// validateEmbedURL validates an upstream-controlled embed URL. It must be
+// http(s) without userinfo and (unless the adapter base URL itself is local,
+// e.g. a test/local deployment) must not target loopback/private/link-local
+// addresses or local service names, preventing SSRF into the user's network.
+func validateEmbedURL(rawURL, baseURL string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
+		return "", errors.New("некорректная embed-ссылка")
+	}
+	host := strings.ToLower(strings.Trim(parsed.Hostname(), "[]"))
+	if host == "" {
+		return "", errors.New("некорректная embed-ссылка")
+	}
+	if isPrivateTargetHost(host) && !isLocalBaseURL(baseURL) {
+		return "", fmt.Errorf("embed-ссылка указывает на локальный или приватный адрес %q", host)
+	}
+	return parsed.String(), nil
+}
+
+func isLocalBaseURL(baseURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || parsed.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(strings.Trim(parsed.Hostname(), "[]"))
+	if ip := net.ParseIP(host); ip != nil {
+		return !isPublicIP(ip)
+	}
+	return isPrivateTargetHost(host)
+}
+
+func isPrivateTargetHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return !isPublicIP(ip)
+	}
+	if host == "localhost" || host == "host.docker.internal" {
+		return true
+	}
+	for _, suffix := range []string{
+		".localhost", ".local", ".lan", ".internal", ".home.arpa", ".localdomain",
+	} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	// Single-label names are local service/Docker names.
+	return !strings.Contains(host, ".")
+}
+
+func isPublicIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		a, b := v4[0], v4[1]
+		switch {
+		case a == 0, a == 10, a == 127, a >= 224:
+			return false
+		case a == 100 && b >= 64 && b <= 127:
+			return false
+		case a == 169 && b == 254:
+			return false
+		case a == 172 && b >= 16 && b <= 31:
+			return false
+		case a == 192 && b == 168:
+			return false
+		case a == 192 && (b == 0 || b == 0x88):
+			return false
+		case a == 198 && (b == 18 || b == 19):
+			return false
+		case a == 198 && b == 51:
+			return false
+		case a == 203 && b == 0:
+			return false
+		}
+		return true
+	}
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
 }
 
 func uniqueNonEmpty(values ...string) []string {

@@ -426,6 +426,29 @@ PlaybackRequest _directRequest({
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
+  test('PlayableSource.canPlay accepts valid fallbackUrls', () {
+    const withFallback = PlayableSource(
+      sourceId: 'alloha:1',
+      providerName: 'alloha_adapter',
+      sourceType: 'hls',
+      title: 'Матрица',
+      quality: '1080p',
+      playUrl: '',
+      fallbackUrls: ['https://mirror.example/master.m3u8'],
+    );
+    expect(withFallback.canPlay, isTrue);
+    const badFallback = PlayableSource(
+      sourceId: 'alloha:2',
+      providerName: 'alloha_adapter',
+      sourceType: 'hls',
+      title: 'Матрица',
+      quality: '1080p',
+      playUrl: '',
+      fallbackUrls: ['not-a-url'],
+    );
+    expect(badFallback.canPlay, isFalse);
+  });
+
   test('ensureWebVtt converts SRT and ASS into WebVTT', () {
     final vtt = ensureWebVtt(_srtFixture);
     expect(vtt, startsWith('WEBVTT\n\n'));
@@ -625,6 +648,7 @@ Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\i1}Привет\\Nмир
         title: 'Матрица',
         quality: '1080p',
         playUrl: 'https://mirror1.example/master.m3u8',
+        headers: {'Origin': 'https://embed.example'},
         fallbackUrls: [
           'https://mirror2.example/master.m3u8',
           'not-a-url',
@@ -661,6 +685,7 @@ Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\i1}Привет\\Nмир
       expect(h.primary.openedUrls.last, 'https://mirror3.example/master.m3u8');
       expect(h.player.notice, contains('зеркало'));
       expect(h.primary.openedHeaders.last?['User-Agent'], 'OmniCinema');
+      expect(h.primary.openedHeaders.last?['Origin'], 'https://embed.example');
 
       // When every mirror fails, failover prefers a fresh provider (rezka)
       // before grinding through the remaining alloha voices.
@@ -892,6 +917,14 @@ Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\i1}Привет\\Nмир
   test('auto-next counts down near the end and loads the next episode keeping audio preference', () async {
     final mock = _HubMock()
       ..resolveItems = [
+        {
+          'source_id': 'kodik:1:s1e2:4k',
+          'provider_name': 'kodik',
+          'source_type': 'hls',
+          'title': 'Серия 2 (4K)',
+          'quality': '4K',
+          'play_url': 'https://cdn.example/s1e2-4k.m3u8',
+        },
         {
           'source_id': 'kodik:1:s1e2',
           'provider_name': 'kodik',

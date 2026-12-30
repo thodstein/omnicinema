@@ -108,7 +108,9 @@ func (r *dohResolver) LookupIP(ctx context.Context, host string) ([]netip.Addr, 
 	}
 	r.mu.Unlock()
 
-	value, err, _ := r.group.Do(host, func() (any, error) {
+	// Detach the shared lookup from the first caller's context so its
+	// cancellation/timeout cannot fail the lookup for other waiters.
+	ch := r.group.DoChan(host, func() (any, error) {
 		now := r.now()
 		r.mu.Lock()
 		if entry, ok := r.cache[host]; ok && now.Before(entry.expires) {
@@ -118,20 +120,50 @@ func (r *dohResolver) LookupIP(ctx context.Context, host string) ([]netip.Addr, 
 		}
 		r.mu.Unlock()
 
-		ips, ttl, err := r.queryEndpoints(ctx, host)
+		queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		ips, ttl, err := r.queryEndpoints(queryCtx, host)
 		if err != nil {
 			return nil, err
 		}
 		r.mu.Lock()
-		r.cache[host] = dohCacheEntry{ips: append([]netip.Addr(nil), ips...), expires: r.now().Add(ttl)}
+		r.storeCacheLocked(host, ips, ttl)
 		r.mu.Unlock()
 		return ips, nil
 	})
-	if err != nil {
-		return nil, err
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		ips := res.Val.([]netip.Addr)
+		return append([]netip.Addr(nil), ips...), nil
 	}
-	ips := value.([]netip.Addr)
-	return append([]netip.Addr(nil), ips...), nil
+}
+
+const maxDoHCacheEntries = 128
+
+func (r *dohResolver) storeCacheLocked(host string, ips []netip.Addr, ttl time.Duration) {
+	if r.cache == nil {
+		r.cache = make(map[string]dohCacheEntry)
+	}
+	now := r.now()
+	if len(r.cache) >= maxDoHCacheEntries {
+		for key, entry := range r.cache {
+			if !now.Before(entry.expires) {
+				delete(r.cache, key)
+			}
+		}
+		for len(r.cache) >= maxDoHCacheEntries {
+			for key := range r.cache {
+				delete(r.cache, key)
+				break
+			}
+		}
+	}
+	r.cache[host] = dohCacheEntry{ips: append([]netip.Addr(nil), ips...), expires: now.Add(ttl)}
 }
 
 func (r *dohResolver) queryEndpoints(ctx context.Context, host string) ([]netip.Addr, time.Duration, error) {
@@ -273,7 +305,25 @@ func isPublicAddr(addr netip.Addr) bool {
 	}
 	if addr.Is4() {
 		octets := addr.As4()
-		if octets[0] == 0 || octets[0] == 127 {
+		a, b := octets[0], octets[1]
+		switch {
+		case a == 0, a == 127, a >= 224:
+			return false
+		case a == 100 && b >= 64 && b <= 127: // CGNAT 100.64.0.0/10
+			return false
+		case a == 169 && b == 254:
+			return false
+		case a == 172 && b >= 16 && b <= 31:
+			return false
+		case a == 192 && b == 0: // 192.0.0.0/24, 192.0.2.0/24
+			return false
+		case a == 192 && b == 168:
+			return false
+		case a == 198 && (b == 18 || b == 19): // benchmarking 198.18.0.0/15
+			return false
+		case a == 198 && b == 51: // TEST-NET-2
+			return false
+		case a == 203 && b == 0: // TEST-NET-3
 			return false
 		}
 	}
@@ -336,10 +386,9 @@ func (d *DoHDialer) DialContext(ctx context.Context, network, addr string) (net.
 		return conn, nil
 	} else if ctx.Err() != nil {
 		return nil, ctx.Err()
-	} else if len(addrs) > 0 {
+	} else {
 		return nil, dialErr
 	}
-	return d.dialer.DialContext(ctx, network, addr)
 }
 
 func (d *DoHDialer) dialIPs(ctx context.Context, network, port string, addrs []netip.Addr) (net.Conn, error) {

@@ -28,6 +28,7 @@ type Kodik struct {
 	playerHost string
 	token      string
 	http       *http.Client
+	categories []string
 }
 
 // NewKodik creates a Kodik balancer adapter. baseURL and playerHost are
@@ -51,8 +52,16 @@ func NewKodik(baseURL, playerHost, token, id string, httpClient *http.Client) *K
 // ID implements streams.Balancer.
 func (k *Kodik) ID() string { return k.id }
 
-// AppliesTo restricts Kodik to movie/series/anime/kids requests.
+// SetCategories applies the declarative categories from the manifest.
+func (k *Kodik) SetCategories(categories []string) {
+	k.categories = normalizeCategories(categories)
+}
+
+// AppliesTo restricts Kodik to its manifest video categories.
 func (k *Kodik) AppliesTo(req streams.ResolveRequest) bool {
+	if len(k.categories) > 0 {
+		return categoryAllows(req, k.categories...)
+	}
 	return categoryAllows(req, "movies", "series", "doramas", "kids")
 }
 
@@ -104,7 +113,7 @@ func (k *Kodik) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 		return nil, err
 	}
 	if len(results) == 0 {
-		return nil, fmt.Errorf("kodik: ничего не найдено")
+		return nil, fmt.Errorf("kodik: %w", streams.ErrNoMatch)
 	}
 	// Prefer exact title matches; fall back to all API hits for id-based lookups.
 	var matched []kodikResult
@@ -266,15 +275,9 @@ func (k *Kodik) searchAPI(ctx context.Context, req streams.ResolveRequest) ([]ko
 	// Keep only titles that really match the requested title/original title:
 	// Kodik's search is token-based and returns unrelated anime/films for
 	// multi-word queries, which must never be played as the requested media.
-	var matched []kodikResult
-	for _, item := range out {
-		if titlesMatch(item.Title, req.Title, req.OriginalTitle) || titlesMatch(item.TitleOrig, req.Title, req.OriginalTitle) {
-			matched = append(matched, item)
-		}
-	}
-	out = matched
+	out = filterKodikResults(out, req)
 	if len(out) == 0 {
-		return nil, fmt.Errorf("kodik: совпадений по названию не найдено")
+		return nil, fmt.Errorf("kodik: %w по названию/году", streams.ErrNoMatch)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if req.Year > 0 && (out[i].Year == req.Year) != (out[j].Year == req.Year) {
@@ -283,6 +286,23 @@ func (k *Kodik) searchAPI(ctx context.Context, req streams.ResolveRequest) ([]ko
 		return false
 	})
 	return out, nil
+}
+
+// filterKodikResults keeps only results whose title/original title matches the
+// request and whose year matches within ±1 (when both years are known).
+func filterKodikResults(items []kodikResult, req streams.ResolveRequest) []kodikResult {
+	matched := make([]kodikResult, 0, len(items))
+	for _, item := range items {
+		if !titlesMatch(item.Title, req.Title, req.OriginalTitle) &&
+			!titlesMatch(item.TitleOrig, req.Title, req.OriginalTitle) {
+			continue
+		}
+		if req.Year > 0 && item.Year != 0 && absInt(item.Year-req.Year) > 1 {
+			continue
+		}
+		matched = append(matched, item)
+	}
+	return matched
 }
 
 func pickKodikLink(result kodikResult, req streams.ResolveRequest) (link string, season, episode int, episodeID string, ok bool) {

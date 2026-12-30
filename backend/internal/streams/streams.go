@@ -28,6 +28,11 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/torrents"
 )
 
+// ErrNoMatch marks a balancer response where the source answered successfully
+// but no matching title/episode exists. It is not a source health failure and
+// must not trip the circuit breaker.
+var ErrNoMatch = errors.New("ничего не найдено")
+
 // StreamOption mirrors the StreamOption schema in openapi.yaml.
 type StreamOption struct {
 	SourceID     string            `json:"source_id"`
@@ -357,6 +362,13 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 			}
 			latency := int(time.Since(started).Milliseconds())
 			if err != nil {
+				if errors.Is(err, ErrNoMatch) {
+					if r.tracker != nil {
+						r.tracker.RecordSuccess(trackerID, time.Since(started))
+					}
+					bhits[i] = balHit{id: balancer.ID(), latency: latency, ok: true}
+					return nil
+				}
 				if ctx.Err() == nil && errors.Is(groupCtx.Err(), context.DeadlineExceeded) {
 					balancerTimedOut.Store(true)
 				}
@@ -468,6 +480,8 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 					opt.SourceType = "hls"
 				}
 				opt.LowSeeders = false
+				opt.Headers = sanitizeStreamHeaders(opt.Headers)
+				opt.FallbackURLs = sanitizeFallbackURLs(opt.FallbackURLs, opt.PlayURL)
 				if opt.HealthScore == 0 {
 					opt.HealthScore = scoring.Score(0, opt.Quality, false, bh.latency)
 				}
@@ -501,13 +515,79 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		options = options[:60]
 	}
 	ttl := r.ttl
-	if balancerTimedOut.Load() && ttl > partialResolveTTL {
+	timedOut := balancerTimedOut.Load() ||
+		(ctx.Err() == nil && errors.Is(groupCtx.Err(), context.DeadlineExceeded))
+	if timedOut && ttl > partialResolveTTL {
 		ttl = partialResolveTTL
 	}
 	r.store(key, options, ttl)
 	result := make([]StreamOption, len(options))
 	copy(result, options)
 	return result, nil
+}
+
+const (
+	maxFallbackURLs      = 8
+	maxStreamHeaders     = 16
+	maxHeaderValueLength = 1024
+)
+
+var streamHeaderNameRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+func sanitizeFallbackURLs(values []string, primary string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	seen := map[string]bool{strings.ToLower(strings.TrimSpace(primary)): true}
+	var out []string
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		lower := strings.ToLower(trimmed)
+		if trimmed == "" || seen[lower] ||
+			(!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
+			continue
+		}
+		if len(out) >= maxFallbackURLs {
+			break
+		}
+		seen[lower] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func sanitizeStreamHeaders(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		name := strings.TrimSpace(key)
+		if !streamHeaderNameRe.MatchString(name) || isSensitiveHeader(name) {
+			continue
+		}
+		if strings.ContainsAny(value, "\r\n") {
+			continue
+		}
+		cleaned := strings.TrimSpace(value)
+		if cleaned == "" || len(cleaned) > maxHeaderValueLength || len(out) >= maxStreamHeaders {
+			continue
+		}
+		out[name] = cleaned
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isSensitiveHeader(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "proxy-authorization", "cookie", "set-cookie",
+		"host", "content-length", "transfer-encoding", "connection":
+		return true
+	}
+	return false
 }
 
 func nonEmpty(values ...string) []string {

@@ -171,13 +171,19 @@ Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS /
   (`backend/internal/transport/doh.go`): системный DNS — быстрый путь, но только если он вернул публичные IPv4-адреса
   (loopback/private/link-local/multicast/unspecified отбрасываются, поэтому отравленный `127.0.0.1` не проходит);
   иначе выполняется DNS-over-HTTPS JSON-запрос к IP-литералам `https://1.1.1.1/dns-query` и `https://8.8.8.8/resolve`
-  параллельно (таймаут 3 с, ответ валидируется на публичные A-записи, кэш по TTL 30–600 с, singleflight на хост).
-  Локальные имена (`torrserver`, `prowlarr`, `localhost`, `*.local` и т.п.) и IP-литералы идут системным резолвером.
-  Тот же транспорт используется SNI-фронтингом (`fronting.go`). Тесты — `transport/doh_test.go`.
+  параллельно (таймаут 3 с, ответ валидируется на публичные A-записи: отклоняются loopback/private/link-local, CGNAT
+  `100.64/10`, TEST-NET и reserved-диапазоны; кэш по TTL 30–600 с, не более 128 хостов, singleflight на хост с
+  контекстом, отвязанным от первого вызывающего). Локальные имена (`torrserver`, `prowlarr`, `localhost`, `*.local`,
+  `*.lan`, `*.internal`, `*.home.arpa`, single-label) и IP-литералы идут системным резолвером. Тот же транспорт
+  используется SNI-фронтингом (`fronting.go`). Тесты — `transport/doh_test.go`.
 - Flutter-клиент устанавливает глобальный `HttpOverrides.global` (`core/doh_http_io.dart`, точки входа
-  `doh_http.dart`/`doh_http_stub.dart`): `HttpClient` с DoH-резолвом для API Hub, постеров/изображений и загрузок
-  (системный resolver как fast-path + DoH JSON 1.1.1.1/8.8.8.8, публичные IP, кэш, singleflight). Тесты —
-  `apps/client/test/doh_http_test.dart`.
+  `doh_http.dart`/`doh_http_stub.dart`): `HttpClient` с DoH-резолвом для API Hub, постеров/изображений и загрузок.
+  Локальные имена (`*.local`/`*.lan`/`*.internal`/`*.home.arpa`/single-label/`host.docker.internal`) и IP-литералы
+  резолвятся системно без фильтрации приватных адресов (LAN-Hub продолжает работать); для публичных имён системный
+  lookup — быстрый путь, при отравленном/пустом ответе используется DoH JSON `1.1.1.1`/`8.8.8.8`, при недоступности
+  DoH — системный fallback. Кэш/DNS-запросы ограничены, singleflight; `SecurityContext` исходного `HttpClient`
+  передаётся в `SecureSocket` (ограничение Dart SDK: `badCertificateCallback` не имеет getter и не читается из
+  `connectionFactory`). Тесты — `apps/client/test/doh_http_test.dart`.
 - Тесты: подменный прокси в unit-тестах фиксирует, что запросы парсеров идут через него, а локальные сервисы и
   «direct» — минуя.
 
@@ -304,9 +310,18 @@ torrent_indexers` из выдачи и кэша; `category=adult` в `/streams/r
 - Ответы нормализуются в `StreamOption` (`source_type: hls|mp4|dash`, `voice_studio`, `has_ru_subs`, `quality` из enum
   `4K/1080p/720p/SD/Auto`, `headers` — обязательные для CDN HTTP-заголовки, `fallback_urls` — зеркала потока);
   контракт `openapi.yaml` расширен значением `dash` для DASH-потоков Collaps, полями `headers` и `fallback_urls`.
-- Адаптеры Alloha/Kodik/Collaps/Rezka ограничены видео-категориями через `AppliesTo` (`movies`/`series`/`doramas`/
-  `kids`); Resolver дедуплицирует `play_url` не-торрентных опций и отдаёт `StreamOption.headers`/`fallback_urls`
-  клиенту (`media_kit` получает заголовки через `Media.httpHeaders`, зеркала перебираются при ошибке открытия).
+- Адаптеры Alloha/Kodik/Collaps/Rezka ограничены видео-категориями через `AppliesTo`: `cmd/hub` передаёт в каждый
+  адаптер `SetCategories(manifest.categories)` (при отсутствии списка действуют встроенные значения по умолчанию);
+  Resolver дедуплицирует `play_url` не-торрентных опций и отдаёт `StreamOption.headers`/`fallback_urls` клиенту
+  (`media_kit` получает заголовки через `Media.httpHeaders`, зеркала перебираются при ошибке открытия). На выходе
+  Resolver санитизирует `headers` (только `[A-Za-z0-9-]+`, без CRLF, не более 16 заголовков/1024 байт, запрещены
+  `Authorization`/`Cookie`/`Proxy-Authorization`/hop-by-hop) и `fallback_urls` (только `http(s)`, дедуп, максимум 8).
+- Ответы балансеров «ничего не найдено» возвращаются обёрнутыми в `streams.ErrNoMatch`: Resolver считает их успешным
+  пустым ответом (health `ok`), а не сбоем — три несовпадения подряд больше не отправляют адаптер в 30-минутный
+  cooldown.
+- Embed-ссылки из ответов Alloha/Collaps валидируются `validateEmbedURL`: только `http(s)` без userinfo; при публичном
+  `base_url` запрещены localhost/private/link-local IP и локальные имена (SSRF-защита), локальные `base_url`
+  (dev/тесты) разрешают локальные embed-хосты. `Referer` embed-запроса Alloha вычисляется из `base_url` манифеста.
 - Каждый адаптер изолирован интерфейсом `streams.Balancer` (и опциональным `RequestBalancer` с полным
   `ResolveRequest`: `title`, `original_title`, `imdb_id`, `year`, `season`, `episode`); ошибки/таймауты не ломают общий
   resolve (частичный результат — норма, все источники опрашиваются параллельно в одном errgroup с дедлайном 4.5 с).
@@ -490,3 +505,14 @@ timeout_ms, cache_ttl_minutes}`. Hub проксирует `GET {base_url}/media?
   (таймкод шёл, `Origin` пробрасывается на HLS-субресурсы); при неудаче Alloha (CDN отдавал 403 после множества
   тестовых запросов с одного IP) плеер перебрал оба зеркала и автоматически переключился на Internet Archive,
   воспроизведение пошло (00:12 / 02:30, кадры на экране).
+- **Доработка по ревью (2026-12-30):** `ErrNoMatch` (несовпадение — не сбой health); Alloha не кэширует неполный
+  результат (ошибка/дедлайн на 2–3 переводе) и копирует опции глубоко с ограничением кэша 128 записями; `findItem`
+  продолжает перебор названий при ошибке и валидирует IMDB-ответ по названию/году; SSRF-валидация embed-ссылок;
+  `Referer` из `base_url`; категории `AppliesTo` из манифеста (`SetCategories` в `cmd/hub`); Kodik отбрасывает
+  несовпадающий год (±1) и не-совпадения по названию; `rankSearchResults` умножает вес совпадения на 3 (совпадение
+  доминирует над метабонусами); Resolver санитизирует `headers`/`fallback_urls`; частичный TTL 30 с применяется при
+  любом дедлайне группы балансеров; `Home` singleflight отвязан от контекста первого вызывающего и не кэширует пустой
+  каталог, если все провайдеры упали; Go DoH — singleflight с отвязкой контекста, ограниченный кэш, CGNAT/reserved;
+  Dart DoH — LAN/локальные имена, системный fast-path, CGNAT/reserved, сохранение SecurityContext/badCertificateCallback;
+  клиентский failover для авто-перехода на следующую серию (`_orderResolvedStreams`), `canPlay` учитывает
+  `fallbackUrls`; openapi описывает `HealthResponse`/`ProviderHealth`.

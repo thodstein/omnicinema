@@ -257,6 +257,9 @@ func run() error {
 			if adapter == nil {
 				continue
 			}
+			if setter, ok := adapter.(interface{ SetCategories([]string) }); ok && len(b.Categories) > 0 {
+				setter.SetCategories(b.Categories)
+			}
 			list = append(list, adapter)
 			ids = append(ids, adapter.ID())
 			logger.Info("балансер зарегистрирован", zap.String("id", adapter.ID()))

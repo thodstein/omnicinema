@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../api/hub_models.dart';
 import '../../api/omni_hub_client.dart';
 import '../../data/library_repository.dart';
+import '../catalog/catalog_controller.dart';
 import '../localization/localization_api.dart';
 import '../localization/localization_clip_cache.dart';
 import '../localization/localization_controller.dart';
@@ -56,13 +57,17 @@ class PlayableSource {
 
   bool get hasRuVoice => voiceStudio != null && voiceStudio!.trim().isNotEmpty;
 
-  bool get isDirectHttp {
-    if (isTorrent) return false;
-    final lower = playUrl.trim().toLowerCase();
+  static bool _isDirectAddress(String raw) {
+    final lower = raw.trim().toLowerCase();
     return lower.startsWith('http://') ||
         lower.startsWith('https://') ||
         lower.startsWith('udp://') ||
         lower.startsWith('rtp://');
+  }
+
+  bool get isDirectHttp {
+    if (isTorrent) return false;
+    return _isDirectAddress(playUrl) || fallbackUrls.any(_isDirectAddress);
   }
 
   bool get canPlay =>
@@ -2118,10 +2123,11 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
         return;
       }
+      final orderedOptions = await _orderResolvedStreams(options);
       final savedVolume = volume;
       final savedRate = playbackRate;
       final nextRequest = req.copyWith(
-        sources: options.map(PlayableSource.fromStreamOption).toList(),
+        sources: orderedOptions.map(PlayableSource.fromStreamOption).toList(),
         initialIndex: 0,
         season: nextSeason,
         episode: nextEpisode,
@@ -2143,6 +2149,34 @@ class PlayerController extends ChangeNotifier {
     } finally {
       _switchingEpisode = false;
     }
+  }
+
+  /// Applies the same ordering as the card sheet (preferred/auto quality,
+  /// online-first when TorrServer is unavailable) for auto-next episodes.
+  Future<List<StreamOption>> _orderResolvedStreams(
+    List<StreamOption> resolved,
+  ) async {
+    PlaybackPreferences prefs;
+    try {
+      prefs = await _playbackPreferences.load();
+    } catch (_) {
+      prefs = const PlaybackPreferences();
+    }
+    final preferred = prefs.preferredQuality.trim().isNotEmpty
+        ? prefs.preferredQuality
+        : CatalogController.defaultPreferredQuality(
+            defaultTargetPlatform,
+            isWeb: kIsWeb,
+          );
+    var ordered = CatalogController.prioritizeStreamsByQuality(
+      resolved,
+      preferred,
+    );
+    final torrentsReady = await api.isTorrentServerAvailable(hub.settings);
+    if (!torrentsReady) {
+      ordered = CatalogController.prioritizeOnlineStreams(ordered);
+    }
+    return ordered;
   }
 
   // --------------------------------------------------------------- dispose
