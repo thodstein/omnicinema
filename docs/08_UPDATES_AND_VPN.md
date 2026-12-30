@@ -21,9 +21,9 @@
   (`app_config.dart` / `OMNI_UPDATE_PUBLIC_KEYS`) и отклоняет неподписанные/подделанные манифесты
   (`OMNI_UPDATE_REQUIRE_SIGNATURE`). Приватный ключ — только в GitHub Secrets `UPDATE_SIGNING_PRIVATE_KEY` и в
   локальном бэкапе `C:\Users\thods\.config\omnicinema\update_signing_key.pem` (вне репозитория; потеря ключа
-  потребует ротации публичного ключа в сборке). Поле `channel` (`beta` для auto-latest/main, `stable` для тегов
-  `v*`) позволяет выбирать канал в настройках: «Бета (auto-latest)» по умолчанию принимает beta+stable, «Стабильные
-  релизы» — только stable.
+  потребует ротации публичного ключа в сборке). Поле `channel` (`beta` для сборок main `build-<N>` и их зеркала
+  `auto-latest`, `stable` для тегов `v*`) позволяет выбирать канал в настройках: «Бета (сборки main)» по умолчанию
+  принимает beta+stable, «Стабильные релизы» — только stable.
 - **Все версии приложения.** Android Mobile (universal APK), Android TV (Leanback APK), Windows x64 (zip), Web/PWA
   (кнопка открывает ссылку на скачивание в новой вкладке и предлагает обновить файлы PWA).
 
@@ -31,7 +31,9 @@
 
 Генерируется `scripts/generate_update_manifest.mjs` в publish-job и публикуется:
 
-1. в GitHub Release (`auto-latest` — rolling prerelease для main/ручного запуска; `vX.Y.Z` — стабильный релиз по тегу);
+1. в GitHub Release: **новый релиз каждой сборки** `build-<N>` (метка Latest, канал beta) для main/ручного запуска,
+   а также `vX.Y.Z` — стабильный релиз по тегу; rolling-алиас `auto-latest` (prerelease) обновляется тем же набором
+   артефактов для совместимости постоянных ссылок и fallback-манифеста;
 2. в ветку `updates` (единственный файл `omnicinema_update.json`) — для `raw.githubusercontent.com` и `cdn.jsdelivr.net`
    (после push CI вызывает purge jsDelivr, чтобы CDN не отдавал старый манифест);
 3. в `SHA256SUMS.txt` релиза.
@@ -42,7 +44,7 @@
   "version": "0.1.0",
   "build": 2,
   "channel": "beta",
-  "release_tag": "auto-latest",
+  "release_tag": "build-2",
   "released_at": "2026-12-26T12:00:00Z",
   "notes": "OmniCinema 0.1.0 (сборка 2)…",
   "signature": {
@@ -55,7 +57,7 @@
       "file_name": "OmniCinema-android-universal.apk",
       "size": 123456789,
       "sha256": "…",
-      "url": "https://github.com/thodstein/omnicinema/releases/download/auto-latest/OmniCinema-android-universal.apk",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-2/OmniCinema-android-universal.apk",
       "mirrors": ["https://gh-proxy.com/https://github.com/…", "…"]
     },
     "android_arm64": { "…": "OmniCinema-android-arm64-v8a.apk" },
@@ -74,7 +76,8 @@ APK для ручной установки), `android_tv` (TV-вариант, `O
 ### 1.3 Логика клиента (`apps/client/lib/features/updates/`)
 
 - `AppConfig.manifestUrls` — порядок источников манифеста: jsDelivr → raw.githubusercontent → Releases (`auto-latest` →
-  `latest`). Переопределяется `--dart-define=OMNI_UPDATE_MANIFEST_URLS=a,b`.
+  `latest`, где `latest` указывает на свежий релиз `build-<N>`). Переопределяется
+  `--dart-define=OMNI_UPDATE_MANIFEST_URLS=a,b`.
 - `UpdateService.checkForUpdates(channel:)` — опрашивает все источники манифеста **параллельно** (таймаут 8 с на
   источник), проверяет Ed25519-подпись (`update_signature.dart`, канонический JSON `update_canonical.dart` совпадает
   с `canonicalJson` в `scripts/generate_update_manifest.mjs`), фильтрует по выбранному каналу и выбирает самый свежий
@@ -102,14 +105,18 @@ error`; прогресс в процентах; русские сообщени�
 
 ### 1.4 CI/CD (`.github/workflows/build.yml`)
 
-- **Кнопка «Run workflow»** (`workflow_dispatch`, `publish=true` по умолчанию): полная сборка + публикация
-  rolling-prerelease `auto-latest` и обновление манифеста в ветке `updates`.
+- **Кнопка «Run workflow»** (`workflow_dispatch`, `publish=true` по умолчанию): полная сборка + публикация **нового
+  релиза `build-<N>`** (заголовок «OmniCinema 0.1.0 (сборка N)», метка Latest, все артефакты и подписанный манифест),
+  обновление rolling-алиаса `auto-latest` и манифеста в ветке `updates`.
 - **Push тега `vX.Y.Z`** — стабильный GitHub Release (`--latest`) с теми же артефактами.
-- **Push в `main`** — сборка и обновление `auto-latest`; **PR** — только проверки, без публикации.
+- **Push в `main`** — сборка + новый релиз `build-<N>` и обновление `auto-latest`; **PR** — только проверки, без
+  публикации. Старые релизы `build-*` автоматически чистятся (остаются 8 последних; `auto-latest` и стабильные теги не
+  затрагиваются).
 - Job'ы: `meta` (версия и монотонный build = build из pubspec + номер запуска − 1), `guards` (Rust guard CLI, синтаксис
   плагинов, prettier), `hub` (gofmt, go vet, go test, `docker build backend`), `client-test` (dart format, flutter
   analyze/test), `android` (split APK + universal APK + TV APK), `windows` (zip), `web` (PWA zip с локальным CanvasKit),
-  `publish` (Release + `omnicinema_update.json` + `SHA256SUMS.txt` + ветка `updates` + purge jsDelivr).
+  `publish` (новый релиз `build-<N>` + алиас `auto-latest` + `omnicinema_update.json` + `SHA256SUMS.txt` + ветка
+  `updates` + purge jsDelivr + очистка старых `build-*`).
 - Версия берётся из `apps/client/pubspec.yaml`; номер сборки монотонно растёт с каждым запуском, поэтому установленное
   приложение видит новые сборки как обновление.
 

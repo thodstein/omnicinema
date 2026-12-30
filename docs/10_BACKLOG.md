@@ -35,6 +35,12 @@
 - [x] **Проверки:** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (37 пакетов); Flutter
       `dart format` 0, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **189/189 PASS** (новые
       `donor_features_test.dart`, `donor_ui_test.dart`); `node scripts/oc-guard.mjs all` 7/7; prettier/plugin syntax PASS.
+- [x] **Публикация релизов CI:** каждая сборка main / Run workflow создаёт новый GitHub Release `build-<N>` (заголовок
+      «OmniCinema 0.1.0 (сборка N)», метка Latest, все артефакты + подписанный манифест, `release_tag: build-<N>`), а
+      rolling-алиас `auto-latest` обновляется тем же набором для совместимости постоянных ссылок/fallback-манифеста.
+      Старые `build-*` чистятся (остаются 8 последних); стабильные теги `vX.Y.Z` не затрагиваются. Причина прежнего
+      поведения: `auto-latest` обновлялся на месте и сохранял `created_at` от 2026-12-26, поэтому вкладка Releases не
+      показывала новую сборку и Latest оставался за релизом Piper.
 - [ ] **Кандидаты следующих волн (не входят в обязательные требования):** «Вы всё ещё смотрите?», пользовательские
       skip-метки, статусы/категории библиотеки, заставка/настраиваемые ряды TV, EPG-напоминания, экспорт/импорт
       библиотеки, модалка горячих клавиш, AFR/passthrough-настройки Android TV.

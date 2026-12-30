@@ -26,7 +26,8 @@ PocketBase, `media_kit`, встроенный VPN и генератор проф
 - `scripts/`, `tools/oc-guard/` — guard-проверки репозитория (Rust + тонкий JS-лаунчер).
 - `.opencode/` — агенты, команды, плагины и навыки OpenCode для разработки.
 - `.github/workflows/build.yml` — CI/CD: кнопка **Run workflow** собирает Android Mobile/TV APK, Windows x64, Web/PWA,
-  Docker-образ Hub и публикует релиз `auto-latest` (или стабильный релиз по тегу `vX.Y.Z`) с `omnicinema_update.json`.
+  Docker-образ Hub и публикует новый релиз сборки `build-<N>` (Latest) + rolling-алиас `auto-latest` (или стабильный
+  релиз по тегу `vX.Y.Z`) с `omnicinema_update.json`.
 - Автообновление в приложении («Настройки → Обновления → Проверить обновления») работает через зеркала даже без VPN;
   встроенный VPN (Android libbox / desktop sidecar) и генератор профилей WARP/Worker/PAC — в «Настройках».
 

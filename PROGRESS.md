@@ -944,6 +944,30 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
 - **Внешние ограничения:** без изменений (физическое arm64-устройство, Docker engine/WSL, WARP, ключи владельца
   `KP_API_KEY`/`TRAKT_CLIENT_ID`/`ALLOHA_SECRET_TOKEN`/`REZKA_COOKIE`, Rezka live с локального IP).
 
+### 2026-12-30 — исправление публикации релизов: новый релиз `build-<N>` на каждую сборку
+
+- **Причина жалобы:** workflow публиковал main/workflow_dispatch сборки в существующий prerelease `auto-latest`
+  (`gh release edit` + `upload --clobber`), поэтому `created_at/published_at` оставались от 2026-12-26, нового релиза во
+  вкладке Releases не появлялось, а метка Latest оставалась у релиза `piper-engine-1.9.2`.
+- **Исправление (`.github/workflows/build.yml`):**
+  - для main и кнопки Run workflow `RELEASE_TAG=build-<APP_BUILD>`; манифест генерируется с `--tag build-<N>`
+    (`release_tag` и URL ассетов указывают на неизменяемый релиз сборки);
+  - создаётся/обновляется отдельный GitHub Release `build-<N>` с заголовком «OmniCinema 0.1.0 (сборка N)», notes с
+    коммитом/запуском и ссылками, `--latest` (обычный релиз, не prerelease) — он появляется первым во вкладке Releases
+    и получает метку Latest;
+  - rolling-алиас `auto-latest` остаётся prerelease и обновляется тем же набором артефактов (совместимость постоянных
+    ссылок и `releases/download/auto-latest/omnicinema_update.json`); `releases/latest/download/omnicinema_update.json`
+    теперь отдаёт манифест свежего `build-<N>`;
+  - стабильные теги `vX.Y.Z` публикуются как раньше (`--latest`); добавлен шаг очистки старых `build-*` (остаются 8
+    последних, `auto-latest` и stable-теги не затрагиваются);
+  - документация и UI-подписи обновлены (`AGENTS.md`, `README.md`, `docs/08_UPDATES_AND_VPN.md`, skill
+    `omnicinema-release`, `update_manifest.dart`, настройки обновлений).
+- **Проверки (локально):** `prettier --check .github/workflows/build.yml` PASS, синтаксис bash-шагов workflow проверен
+  `bash -n` (кроме PowerShell-шага Windows), `dart format`/`flutter analyze --no-pub`/`flutter test --no-pub` PASS,
+  `node scripts/oc-guard.mjs all` PASS, `prettier --check` docs/skills PASS.
+- **Проверка после push:** см. следующий CI-прогон — создан релиз `build-<N>` с меткой Latest, `auto-latest` обновлён,
+  манифест в ветке `updates` ссылается на `build-<N>`.
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

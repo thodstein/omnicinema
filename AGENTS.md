@@ -60,8 +60,9 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
 ```
 
 - Репозиторий: `https://github.com/thodstein/omnicinema` (public, `origin`, ветка `main`).
-- CI/CD: `.github/workflows/build.yml` — кнопка **Run workflow** (workflow_dispatch) собирает всё и публикует rolling
-  prerelease `auto-latest` + `omnicinema_update.json`; push тега `vX.Y.Z` — стабильный Release. Артефакты: Android
+- CI/CD: `.github/workflows/build.yml` — кнопка **Run workflow** (workflow_dispatch) собирает всё и публикует новый
+  релиз сборки `build-<N>` (Latest) + rolling-алиас `auto-latest` + `omnicinema_update.json`; push тега `vX.Y.Z` —
+  стабильный Release. Артефакты: Android
   Mobile APK (`arm64-v8a`, `armeabi-v7a`, universal), Android TV APK (Leanback), Windows x64 zip, Web/PWA zip, Docker-образ
   Hub. Подробности — `docs/08_UPDATES_AND_VPN.md`.
 - Подпись Android: секреты репозитория `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,

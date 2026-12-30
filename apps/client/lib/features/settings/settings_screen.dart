@@ -512,8 +512,9 @@ class _UpdatesCard extends StatelessWidget {
       const SizedBox(height: 6),
       Text(
         controller.channel == UpdateChannel.beta
-            ? 'Канал «Бета»: роллинг-сборки auto-latest из main и стабильные '
-                  'релизы (выбирается новейшая подписанная сборка).'
+            ? 'Канал «Бета»: новые релизы сборок main (build-N, зеркало '
+                  'auto-latest) и стабильные релизы (выбирается новейшая '
+                  'подписанная сборка).'
             : 'Канал «Стабильные»: только подписанные релизы с тегами v*.',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,

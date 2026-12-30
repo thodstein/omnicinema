@@ -41,16 +41,20 @@ description: "Релиз и CI/CD OmniCinema: версионирование, а
     (`--dart-define=OMNI_VARIANT=tv`);
   - `windows` — `flutter build windows --release` → `OmniCinema-windows-x64.zip`;
   - `web` — `flutter build web --release --no-web-resources-cdn` → `OmniCinema-web-pwa.zip`;
-  - `publish` — `scripts/generate_update_manifest.mjs` → `omnicinema_update.json` + `SHA256SUMS.txt`; GitHub Release
-    (`auto-latest` prerelease для main/кнопки или `vX.Y.Z` для тега, `--latest`), манифест в ветку `updates`
-    (raw.githubusercontent + jsDelivr) и purge jsDelivr.
+  - `publish` — `scripts/generate_update_manifest.mjs` → `omnicinema_update.json` + `SHA256SUMS.txt`; для main/кнопки
+    создаётся **новый релиз** `build-<N>` (заголовок с номером сборки, `--latest`, манифест ссылается на его тег) и
+    обновляется rolling-алиас `auto-latest` (prerelease) для совместимости; для тега `vX.Y.Z` — стабильный релиз
+    (`--latest`). Манифест публикуется в ветку `updates` (raw.githubusercontent + jsDelivr) с purge; старые релизы
+    `build-*` чистятся (остаются 8 последних).
 - Секреты CI: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
   (заданы в репозитории; локальный бэкап — `C:\Users\thods\.config\omnicinema\`, вне git). Без стабильного ключа
   обновления Android APK поверх установленного приложения не подпишутся. `UPDATE_MIRROR_TEMPLATES` (variable) —
   переопределение списка зеркал (`{url}`).
 - Подробности формата манифеста, зеркал и клиентского апдейтера — `docs/08_UPDATES_AND_VPN.md`.
-- Проверка релиза: `gh release view auto-latest --json assets,body` (или `vX.Y.Z`), `gh run watch <id> --exit-status`,
-  манифест: `curl https://cdn.jsdelivr.net/gh/thodstein/omnicinema@updates/omnicinema_update.json` и
+- Проверка релиза: `gh api repos/thodstein/omnicinema/releases?per_page=5 --jq '.[]|{tag_name,published_at,prerelease}'`
+  (новый `build-<N>` должен быть Latest; `auto-latest` — rolling-алиас), `gh release view build-<N> --json assets,body`
+  (или `vX.Y.Z`), `gh run watch <id> --exit-status`, манифест:
+  `curl https://cdn.jsdelivr.net/gh/thodstein/omnicinema@updates/omnicinema_update.json` и
   `https://raw.githubusercontent.com/thodstein/omnicinema/updates/omnicinema_update.json`.
 
 ## Локальные ограничения этой машины

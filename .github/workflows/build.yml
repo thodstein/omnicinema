@@ -1,7 +1,7 @@
 name: Build & Release
 
 # Кнопка «Run workflow» во вкладке Actions запускает полную сборку всех платформ и
-# публикацию в Releases (rolling prerelease `auto-latest` + omnicinema_update.json).
+# публикует НОВЫЙ релиз сборки `build-<N>` (Latest) + rolling-алиас `auto-latest` + omnicinema_update.json.
 # Push тега `vX.Y.Z` создаёт стабильный Release с теми же артефактами.
 # Push в main / PR — сборка и проверки; публикация только для main, тегов и ручного запуска.
 
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Опубликовать сборку в Releases (auto-latest + omnicinema_update.json)"
+        description: "Опубликовать сборку в Releases (новый релиз build-<N> + auto-latest + omnicinema_update.json)"
         type: boolean
         default: true
 
@@ -279,10 +279,13 @@ jobs:
             RELEASE_TAG="$GITHUB_REF_NAME"
             CHANNEL="stable"
           else
-            RELEASE_TAG="auto-latest"
+            # Every main/manual build gets its own immutable release tag so a
+            # fresh release appears in the GitHub Releases tab each time.
+            RELEASE_TAG="build-${APP_BUILD}"
             CHANNEL="beta"
           fi
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
           if [[ -z "${UPDATE_SIGNING_PRIVATE_KEY:-}" ]]; then
             echo "::error::Секрет UPDATE_SIGNING_PRIVATE_KEY не задан — подписанный манифест обновлений невозможен"
             exit 1
@@ -302,26 +305,41 @@ jobs:
         run: |
           set -euo pipefail
           SHORT="${GITHUB_SHA::7}"
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="$GITHUB_REF_NAME"
+            TITLE="OmniCinema $TAG"
             BODY=$(printf 'OmniCinema %s (сборка %s), коммит %s.\n\nАртефакты: Android Mobile APK (arm64-v8a, armeabi-v7a, universal), Android TV APK (Leanback), Windows x64, Web/PWA, omnicinema_update.json и SHA256SUMS.txt.\n\nАвтообновление в приложении: Настройки → Обновления → «Проверить обновления».' "$APP_VERSION" "$APP_BUILD" "$SHORT")
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release edit "$TAG" --title "OmniCinema $TAG" --notes "$BODY" --latest
+              gh release edit "$TAG" --title "$TITLE" --notes "$BODY" --latest
               gh release upload "$TAG" dist/* --clobber
             else
-              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "OmniCinema $TAG" --notes "$BODY" --latest
+              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TITLE" --notes "$BODY" --latest
             fi
+            echo "Published stable release $TAG (latest)"
           else
-            TAG="auto-latest"
-            BODY=$(printf 'Роллинг-сборка последнего состояния (канал обновлений). Версия %s, сборка %s, коммит %s, запуск %s.\n\nСкачайте omnicinema_update.json или используйте кнопку «Проверить обновления» в приложении. Постоянная ссылка: https://github.com/%s/releases/tag/auto-latest' "$APP_VERSION" "$APP_BUILD" "$SHORT" "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY")
+            TAG="$RELEASE_TAG"
+            TITLE="OmniCinema $APP_VERSION (сборка $APP_BUILD)"
+            BODY=$(printf 'Новая сборка OmniCinema %s (сборка %s, канал beta).\nКоммит: %s, запуск: %s.\n\nАртефакты: Android Mobile APK (arm64-v8a, armeabi-v7a, universal), Android TV APK (Leanback), Windows x64, Web/PWA, omnicinema_update.json и SHA256SUMS.txt.\n\nАвтообновление в приложении: Настройки → Обновления → «Проверить обновления». Постоянная ссылка на последнюю сборку: %s/releases/tag/auto-latest' "$APP_VERSION" "$APP_BUILD" "$SHORT" "$GITHUB_RUN_ID" "$REPO_URL")
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release edit "$TAG" --title "OmniCinema auto-build (main)" --notes "$BODY" --prerelease
+              gh release edit "$TAG" --title "$TITLE" --notes "$BODY" --latest
               gh release upload "$TAG" dist/* --clobber
             else
-              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "OmniCinema auto-build (main)" --notes "$BODY" --prerelease
+              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TITLE" --notes "$BODY" --latest
             fi
+            echo "Published build release $TAG (latest)"
+
+            # Rolling alias kept for backward-compatible permanent links and the
+            # `releases/download/auto-latest/omnicinema_update.json` fallback.
+            ALIAS_BODY=$(printf 'Роллинг-указатель на последнюю сборку main: build-%s (версия %s, коммит %s, запуск %s).\n\nОсновной релиз этой сборки: %s/releases/tag/%s\nАртефакты и подписанный манифест продублированы здесь для совместимости.' "$APP_BUILD" "$APP_VERSION" "$SHORT" "$GITHUB_RUN_ID" "$REPO_URL" "$TAG")
+            if gh release view auto-latest >/dev/null 2>&1; then
+              gh release edit auto-latest --title "OmniCinema auto-build (main) — сборка $APP_BUILD" --notes "$ALIAS_BODY" --prerelease
+              gh release upload auto-latest dist/* --clobber
+            else
+              gh release create auto-latest dist/* --target "$GITHUB_SHA" --title "OmniCinema auto-build (main) — сборка $APP_BUILD" --notes "$ALIAS_BODY" --prerelease
+            fi
+            echo "Updated rolling alias auto-latest"
           fi
-          echo "Published release $TAG"
       - name: Publish update manifest to mirror branch (updates)
         run: |
           set -euo pipefail
@@ -339,6 +357,21 @@ jobs:
           cd ..
           # Purge jsDelivr cache so the CDN manifest points to the fresh build immediately.
           curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@updates/omnicinema_update.json" >/dev/null || true
+      - name: Prune old build releases
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          BUILD_RELEASES_TO_KEEP: "8"
+        run: |
+          set -euo pipefail
+          keep="${BUILD_RELEASES_TO_KEEP:-8}"
+          gh release list --limit 100 --json tagName,createdAt \
+            | jq -r --argjson keep "$keep" '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[$keep:] | .[].tagName' \
+            | while IFS= read -r old_tag; do
+                if [[ -n "$old_tag" ]]; then
+                  echo "Deleting old build release $old_tag"
+                  gh release delete "$old_tag" --yes --cleanup-tag
+                fi
+              done
       - name: Summary
         run: |
           {

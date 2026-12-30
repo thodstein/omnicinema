@@ -1,10 +1,10 @@
 import '../../core/app_version.dart';
 import 'update_canonical.dart';
 
-/// Update channel: `beta` receives rolling auto-latest builds, `stable`
-/// receives tagged releases only.
+/// Update channel: `beta` receives main build releases (`build-<N>`,
+/// rolling alias `auto-latest`), `stable` receives tagged releases only.
 enum UpdateChannel {
-  beta('beta', 'Бета (auto-latest)'),
+  beta('beta', 'Бета (сборки main)'),
   stable('stable', 'Стабильные релизы');
 
   const UpdateChannel(this.apiValue, this.label);
