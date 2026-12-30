@@ -1010,8 +1010,21 @@ OMNI_COLLAPS_TOKEN/OMNI_ALLOHA_TOKEN/OMNI_VAULT_TOKEN` (GitHub Secrets; знач
 - **LIVE QA Windows sidecar:** `omnicinema-hub.exe` с env встроенного режима (`127.0.0.1:18096`, SQLite включён):
   `/health` — 15/18 `ok`, `/localization/config` — enabled, 4 голоса; `/catalog/home` — 6 витрин / 204 карточки;
   закрытие stdin → процесс завершился (graceful).
-- **CI/релиз:** после push — новый `build-<N>` с встроенным Hub в APK (все ABI) и Windows zip; результат фиксируется
-  ниже в журнале.
+- **CI/релиз (`b7705e9`, run `52673943170`):** все 8 job'ов `success`, включая новые шаги `Build embedded Go Hub
+(Android ABIs)`, `Build embedded Go Hub sidecar`, `Embedded manifest asset is in sync`. Опубликован **build-51**
+  (`auto-latest` + ветка `updates`, `release_tag=build-51`): размеры ассетов — universal APK 210.6 МБ, TV APK 210.5 МБ,
+  arm64-v8a APK 79.7 МБ, armeabi-v7a APK 66.5 МБ, Windows x64 zip 81.5 МБ, Web/PWA 14.5 МБ. Проверка скачанных
+  артефактов: внутри universal APK — `lib/arm64-v8a/libomnicinema_hub.so` (77.5 МБ),
+  `lib/armeabi-v7a/libomnicinema_hub.so` (78.5 МБ), `lib/x86_64/libomnicinema_hub.so` (79.7 МБ) и
+  `assets/flutter_assets/assets/hub/sources.manifest.json`; внутри Windows zip — `omnicinema-hub.exe` (76.7 МБ) и
+  манифест-ассет. **Release APK установлен на эмулятор `lansync36` после удаления старой сборки:** чистый запуск без
+  настройки поднял `libomnicinema_hub.so` и показал витрины: ИИ-сериалы 23, Концерты 53, Клипы 52, Фильмы YTS 48,
+  Аниме 64, Детям 25 (265 карточек), без онбординга. **Windows zip распакован и запущен локально:** `OmniCinema.exe`
+  (PID 18532) породил `omnicinema-hub.exe` (PID 17900), лог `%APPDATA%\com.thodstein\omnicinema\embedded_hub\hub.log`:
+  manifest 1.1.0, 20 провайдеров, зарегистрированы Kodik/Rezka/Collaps/Alloha/YTS/Internet Archive/AniLibria/
+  Dailymotion; после закрытия приложения процесс `omnicinema-hub.exe` завершился (0 процессов).
+- **UI:** hero-баннер теперь использует и постер (с blur-фоном), если у карточек нет `backdrop_url` (на эмуляторе без
+  TMDB hero также отображается).
 
 ## Шаблон записи о закрытии этапа
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -986,16 +987,20 @@ class _HomeScreenState extends State<HomeScreen> {
   List<MediaCard> _featuredCards(CatalogController c) {
     if (_kidsMode) return const [];
     final seen = <String>{};
-    final out = <MediaCard>[];
+    final backdrops = <MediaCard>[];
+    final posters = <MediaCard>[];
     for (final shelf in c.shelves) {
       for (final card in shelf.items) {
-        if (!card.hasBackdrop) continue;
+        if (!card.hasBackdrop && !card.hasPoster) continue;
         if (!seen.add(card.id)) continue;
-        out.add(card);
-        if (out.length >= 5) return out;
+        if (card.hasBackdrop) {
+          backdrops.add(card);
+        } else {
+          posters.add(card);
+        }
       }
     }
-    return out;
+    return <MediaCard>[...backdrops, ...posters].take(5).toList();
   }
 
   Widget? _buildHero(BuildContext context, CatalogController c) {
@@ -1030,25 +1035,40 @@ class _HomeScreenState extends State<HomeScreen> {
                   onPageChanged: (value) => setState(() => _heroIndex = value),
                   itemBuilder: (context, slideIndex) {
                     final slide = featured[slideIndex];
+                    Widget fallback() => DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            theme.colorScheme.primaryContainer,
+                            theme.colorScheme.surfaceContainerHigh,
+                          ],
+                        ),
+                      ),
+                    );
+                    final Widget artwork;
+                    if (slide.hasBackdrop) {
+                      artwork = Image.network(
+                        slide.backdropUrl,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => fallback(),
+                      );
+                    } else {
+                      artwork = ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                        child: Image.network(
+                          slide.posterUrl,
+                          fit: BoxFit.cover,
+                          alignment: Alignment.topCenter,
+                          errorBuilder: (_, _, _) => fallback(),
+                        ),
+                      );
+                    }
                     return Stack(
                       fit: StackFit.expand,
                       children: [
-                        Image.network(
-                          slide.backdropUrl,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [
-                                  theme.colorScheme.primaryContainer,
-                                  theme.colorScheme.surfaceContainerHigh,
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
+                        artwork,
                         const DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
