@@ -98,8 +98,16 @@ class IptvController extends ChangeNotifier {
 
   bool isFavorite(String channelId) => favorites.contains(channelId);
 
-  Future<void> _loadPrefs() async {
-    if (prefsLoaded) return;
+  Future<void>? _prefsLoadFuture;
+  Future<void>? _initFuture;
+  Future<void> _saveChain = Future<void>.value();
+
+  Future<void> _loadPrefs() {
+    if (prefsLoaded) return Future<void>.value();
+    return _prefsLoadFuture ??= _loadPrefsInternal();
+  }
+
+  Future<void> _loadPrefsInternal() async {
     var needsPersist = false;
     try {
       final prefs = await prefsStore.load();
@@ -116,18 +124,22 @@ class IptvController extends ChangeNotifier {
     if (needsPersist) await _savePrefs();
   }
 
-  Future<void> _savePrefs() async {
-    try {
-      await prefsStore.save(
-        IptvPrefs(
-          favorites: Set<String>.from(favorites),
-          recent: List<String>.from(recentIds),
-          reminders: List<IptvReminder>.from(reminders),
-        ),
-      );
-    } catch (_) {
-      // Ignore local persistence failures.
-    }
+  /// Serialises persistence snapshots so a slower older save (toggle/add/remove
+  /// in quick succession) can never overwrite a newer state.
+  Future<void> _savePrefs() {
+    final snapshot = IptvPrefs(
+      favorites: Set<String>.from(favorites),
+      recent: List<String>.from(recentIds),
+      reminders: List<IptvReminder>.from(reminders),
+    );
+    _saveChain = _saveChain.then((_) async {
+      try {
+        await prefsStore.save(snapshot);
+      } catch (_) {
+        // Ignore local persistence failures.
+      }
+    });
+    return _saveChain;
   }
 
   /// Drops reminders whose programme ended more than a day ago, deduplicates
@@ -274,9 +286,13 @@ class IptvController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> init() async {
-    if (initialized) return;
+  Future<void> init() {
+    if (_initFuture != null) return _initFuture!;
     initialized = true;
+    return _initFuture = _initInternal();
+  }
+
+  Future<void> _initInternal() async {
     await _loadPrefs();
     await load();
   }

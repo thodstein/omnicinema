@@ -60,99 +60,113 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
     return Material(
       key: const ValueKey('tv-screensaver-overlay'),
       color: Colors.black,
-      child: Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerDown: (_) => widget.onDismiss?.call(),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color(0xFF0B0D16),
-                    Color(0xFF141033),
-                    Color(0xFF0A1218),
-                  ],
-                ),
-              ),
-            ),
-            if (backdrop.isNotEmpty)
-              Opacity(
-                opacity: 0.28,
-                child: Image.network(
-                  backdrop,
-                  fit: BoxFit.cover,
-                  alignment: Alignment.center,
-                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                ),
-              ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment.center,
-                  radius: 1.1,
-                  colors: [Color(0x22000000), Color(0xDD000000)],
-                ),
-              ),
-            ),
-            SafeArea(
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 32),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.theaters,
-                        size: 64,
-                        color: theme.colorScheme.primary.withValues(alpha: 0.9),
-                      ),
-                      const SizedBox(height: 14),
-                      Text(
-                        'OmniCinema',
-                        style: theme.textTheme.headlineMedium?.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                      const SizedBox(height: 28),
-                      Text(
-                        _timeLabel,
-                        key: const ValueKey('tv-screensaver-clock'),
-                        style: theme.textTheme.displayLarge?.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w300,
-                          fontSize: 84,
-                          height: 1.0,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        _dateLabel,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: Colors.white70,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(height: 36),
-                      Text(
-                        'Нажмите любую кнопку, чтобы продолжить',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: Colors.white70,
-                        ),
-                      ),
-                    ],
+      child: FocusScope(
+        autofocus: true,
+        child: Focus(
+          autofocus: true,
+          onKeyEvent: (_, _) {
+            widget.onDismiss?.call();
+            return KeyEventResult.handled;
+          },
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (_) => widget.onDismiss?.call(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color(0xFF0B0D16),
+                        Color(0xFF141033),
+                        Color(0xFF0A1218),
+                      ],
+                    ),
                   ),
                 ),
-              ),
+                if (backdrop.isNotEmpty)
+                  Opacity(
+                    opacity: 0.28,
+                    child: Image.network(
+                      backdrop,
+                      fit: BoxFit.cover,
+                      alignment: Alignment.center,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  ),
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: Alignment.center,
+                      radius: 1.1,
+                      colors: [Color(0x22000000), Color(0xDD000000)],
+                    ),
+                  ),
+                ),
+                SafeArea(
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.theaters,
+                            size: 64,
+                            color: theme.colorScheme.primary.withValues(
+                              alpha: 0.9,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            'OmniCinema',
+                            style: theme.textTheme.headlineMedium?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 28),
+                          Text(
+                            _timeLabel,
+                            key: const ValueKey('tv-screensaver-clock'),
+                            style: theme.textTheme.displayLarge?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w300,
+                              fontSize: 84,
+                              height: 1.0,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _dateLabel,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: Colors.white70,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 36),
+                          Text(
+                            'Нажмите любую кнопку, чтобы продолжить',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: Colors.white70,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

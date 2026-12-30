@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -182,7 +183,7 @@ func validateEmbedURL(rawURL, baseURL string) (string, error) {
 		(parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
 		return "", errors.New("некорректная embed-ссылка")
 	}
-	host := strings.ToLower(strings.Trim(parsed.Hostname(), "[]"))
+	host := normalizeTargetHost(parsed.Hostname())
 	if host == "" {
 		return "", errors.New("некорректная embed-ссылка")
 	}
@@ -192,19 +193,57 @@ func validateEmbedURL(rawURL, baseURL string) (string, error) {
 	return parsed.String(), nil
 }
 
+// newRedirectValidatingClient returns a shallow copy of base whose redirect
+// policy validates every hop with validateEmbedURL. This prevents upstream
+// URLs from redirecting requests (including credentialed POSTs) into private
+// or loopback networks.
+func newRedirectValidatingClient(base *http.Client, baseURL string) *http.Client {
+	if base == nil {
+		base = &http.Client{}
+	}
+	clone := *base
+	previous := base.CheckRedirect
+	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("слишком много редиректов")
+		}
+		if req.URL == nil {
+			return errors.New("некорректный редирект")
+		}
+		if _, err := validateEmbedURL(req.URL.String(), baseURL); err != nil {
+			return err
+		}
+		if previous != nil {
+			return previous(req, via)
+		}
+		return nil
+	}
+	return &clone
+}
+
 func isLocalBaseURL(baseURL string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || parsed.Hostname() == "" {
 		return false
 	}
-	host := strings.ToLower(strings.Trim(parsed.Hostname(), "[]"))
+	host := normalizeTargetHost(parsed.Hostname())
 	if ip := net.ParseIP(host); ip != nil {
 		return !isPublicIP(ip)
 	}
 	return isPrivateTargetHost(host)
 }
 
+// normalizeTargetHost lowercases a hostname and strips a trailing DNS root dot
+// (e.g. "localhost." / "host.docker.internal."), so SSRF checks cannot be
+// bypassed with a fully-qualified trailing dot.
+func normalizeTargetHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.Trim(host, "[]")
+	return strings.TrimSuffix(host, ".")
+}
+
 func isPrivateTargetHost(host string) bool {
+	host = normalizeTargetHost(host)
 	if ip := net.ParseIP(host); ip != nil {
 		return !isPublicIP(ip)
 	}

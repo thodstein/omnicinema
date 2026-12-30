@@ -681,7 +681,7 @@ void main() {
       final stored = await repo.getSetting(
         'standard',
         'skip_markers',
-        'yts:1|',
+        'standard|yts:1|',
       );
       expect(stored, isNotNull);
       final decoded = jsonDecode(stored!) as Map<String, dynamic>;
@@ -720,7 +720,7 @@ void main() {
       final cleared = await repo.getSetting(
         'standard',
         'skip_markers',
-        'yts:1|',
+        'standard|yts:1|',
       );
       expect(cleared ?? '', isEmpty);
       await env.dispose();
@@ -1047,12 +1047,42 @@ void main() {
       ),
     );
     expect(env.controller.activeIndex, 0);
+    // media_kit reports playing=true optimistically after open; only real
+    // position progress must disarm the startup watchdog.
+    env.primary.emit(position: const Duration(seconds: 1));
     await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(env.controller.activeIndex, 0);
     expect(env.controller.fatalError, isNull);
     expect(env.primary.openedUrls, hasLength(1));
     await env.dispose();
   });
+
+  test(
+    'startup watchdog fires when playing=true but position never advances',
+    () async {
+      final env = await _setUpEnv(
+        startupTimeout: const Duration(milliseconds: 30),
+      );
+      await env.controller.open(
+        _request(
+          sources: [
+            _source('s1', 'https://cdn1.example/stuck.m3u8'),
+            _source('s2', 'https://cdn2.example/ok.m3u8', provider: 'alloha'),
+          ],
+        ),
+      );
+      expect(env.controller.activeIndex, 0);
+      expect(env.primary.snapshot.playing, isTrue);
+      await _waitFor(
+        () => env.controller.activeIndex == 1,
+        attempts: 120,
+        step: const Duration(milliseconds: 10),
+      );
+      expect(env.controller.activeIndex, 1);
+      expect(env.controller.notice, contains('не начал воспроизводиться'));
+      await env.dispose();
+    },
+  );
 
   test('startup watchdog cancels on progress and error', () async {
     final env = await _setUpEnv(
@@ -1084,12 +1114,43 @@ void main() {
     env.primary.emit(error: 'Соединение разорвано');
     await _waitFor(() => env.controller.activeIndex == 1);
     expect(env.primary.openedUrls.last, backupUrl);
+    // The backup stream actually starts producing playback progress.
+    env.primary.emit(position: const Duration(seconds: 1));
     final openedAfterFailover = env.primary.openedUrls.length;
     await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(env.primary.openedUrls.length, openedAfterFailover);
     expect(env.controller.fatalError, isNull);
     await env.dispose();
   });
+
+  test(
+    'still watching ignores background timer gaps longer than 10 minutes',
+    () async {
+      final clock = _Clock();
+      final env = await _setUpEnv(
+        preferences: const PlaybackPreferences(
+          stillWatchingEnabled: true,
+          stillWatchingMinutes: 1,
+          stillWatchingEpisodes: 5,
+        ),
+        watchTickInterval: const Duration(milliseconds: 5),
+        clock: clock,
+      );
+      await env.controller.open(_request());
+      env.primary.emit(
+        playing: true,
+        position: const Duration(seconds: 1),
+        duration: const Duration(minutes: 10),
+      );
+      await _waitFor(() => env.controller.playing);
+      // Simulate the OS suspending timers in background for two hours.
+      clock.advance(const Duration(hours: 2));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(env.controller.sessionWatchTime, Duration.zero);
+      expect(env.controller.stillWatchingPromptVisible, isFalse);
+      await env.dispose();
+    },
+  );
 
   test('startup watchdog is skipped for local files', () async {
     final env = await _setUpEnv(

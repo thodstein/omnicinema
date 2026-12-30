@@ -136,20 +136,32 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun applyPreferredDisplayMode(refreshRate: Double): Boolean {
         return try {
-            val modes =
-                currentDisplay()?.supportedModes?.filter { it.refreshRate > 0f }
-                    ?: return false
+            val display = currentDisplay() ?: return false
+            val modes = display.supportedModes?.filter { it.refreshRate > 0f } ?: return false
             if (modes.isEmpty()) return false
-            var best: Display.Mode? = null
-            var bestDelta = Double.MAX_VALUE
-            for (mode in modes) {
-                val delta = kotlin.math.abs(mode.refreshRate.toDouble() - refreshRate)
-                if (delta < bestDelta) {
-                    bestDelta = delta
-                    best = mode
+            // Prefer modes whose refresh rate is close to the target, then keep
+            // the current resolution (or the highest available resolution) so
+            // AFR never downgrades a 4K panel to 720p just because several
+            // modes share 60 Hz.
+            val near =
+                modes
+                    .filter { kotlin.math.abs(it.refreshRate.toDouble() - refreshRate) <= 0.75 }
+                    .ifEmpty { modes }
+            val current = display.mode
+            val sameResolution =
+                near.filter {
+                    it.physicalWidth == current.physicalWidth &&
+                        it.physicalHeight == current.physicalHeight
                 }
-            }
-            val chosen = best ?: return false
+            val pool =
+                sameResolution.ifEmpty {
+                    val maxPixels = near.maxOf { it.physicalWidth.toLong() * it.physicalHeight }
+                    near.filter { it.physicalWidth.toLong() * it.physicalHeight == maxPixels }
+                }
+            val chosen =
+                pool.minByOrNull {
+                    kotlin.math.abs(it.refreshRate.toDouble() - refreshRate)
+                } ?: return false
             val attributes = window.attributes
             attributes.preferredDisplayModeId = chosen.modeId
             window.attributes = attributes

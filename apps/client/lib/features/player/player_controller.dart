@@ -933,9 +933,15 @@ class PlayerController extends ChangeNotifier {
     if (_hasPlaybackStarted(snap)) {
       _cancelStartupWatchdog();
     }
-    if (snap.videoFps != videoFps) {
-      videoFps = snap.videoFps;
-      unawaited(_syncAfrRate(videoFps));
+    if (snap.videoFps > 0) {
+      if (snap.videoFps != videoFps) {
+        videoFps = snap.videoFps;
+        unawaited(_syncAfrRate(videoFps));
+      }
+    } else if (videoFps > 0 && (preparing || opening)) {
+      // mpv may briefly report 0 fps during (re)open/seek; only an explicit
+      // open reset clears the display mode, not a transient zero while playing.
+      videoFps = 0;
     }
     if (_chaptersChanged(snap.chapters)) {
       _backendChapters = snap.chapters;
@@ -1020,6 +1026,7 @@ class PlayerController extends ChangeNotifier {
   // --------------------------------------------------------------- controls
 
   Future<void> play() async {
+    if (stillWatchingPromptVisible) return;
     final backend = _primary;
     if (backend == null) return;
     if (completed) {
@@ -1044,6 +1051,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> togglePlay() async {
+    if (stillWatchingPromptVisible) return;
     if (playing) {
       await pause();
     } else {
@@ -1052,6 +1060,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> seek(Duration target) async {
+    if (stillWatchingPromptVisible) return;
     final backend = _primary;
     if (backend == null) return;
     var value = target;
@@ -1983,9 +1992,10 @@ class PlayerController extends ChangeNotifier {
 
   bool _hasPlaybackStarted(PlaybackSnapshot? snap) {
     if (snap == null) return false;
-    return snap.playing ||
-        snap.position > Duration.zero ||
-        snap.duration > Duration.zero;
+    // `playing`/`duration` can be reported immediately after open() even while
+    // the stream is stuck buffering (media_kit sets playing=true optimistically),
+    // so only real playback progress proves that the stream started.
+    return snap.position > Duration.zero;
   }
 
   void _cancelStartupWatchdog() {
@@ -2079,8 +2089,14 @@ class PlayerController extends ChangeNotifier {
       playing &&
       !buffering &&
       !completed &&
+      !preparing &&
+      !opening &&
       fatalError == null &&
       !stillWatchingPromptVisible;
+
+  /// A single tick larger than this means the app was suspended/backgrounded
+  /// (timers paused) rather than actually watched; such gaps are not counted.
+  static const Duration maxWatchTickDelta = Duration(minutes: 10);
 
   void _stopWatchTicker({bool flush = false}) {
     if (flush) _flushWatchTick();
@@ -2095,7 +2111,7 @@ class PlayerController extends ChangeNotifier {
     final now = _clock();
     _lastWatchTick = now;
     final delta = now.difference(last);
-    if (delta > Duration.zero && delta < const Duration(hours: 24)) {
+    if (delta > Duration.zero && delta <= maxWatchTickDelta) {
       sessionWatchTime += delta;
     }
   }
@@ -2235,7 +2251,7 @@ class PlayerController extends ChangeNotifier {
   // --------------------------------------------------------------- skip markers
 
   String _skipMarkersStorageKey(PlaybackRequest req) =>
-      '${req.card.id}|${req.episodeKey}';
+      '${req.profileType}|${req.card.id}|${req.episodeKey}';
 
   Future<LocalSkipMarkers> _loadLocalSkipMarkers(PlaybackRequest req) async {
     final key = _skipMarkersStorageKey(req);
@@ -2741,6 +2757,7 @@ class PlayerController extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _locGeneration++;
+    _openGeneration++;
     _sourceSeq++;
     _cancelStartupWatchdog();
     _stopWatchTicker();

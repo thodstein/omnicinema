@@ -79,6 +79,9 @@ class _PosterArtworkState extends State<PosterArtwork> {
             card.posterUrl,
             width: width,
             height: height,
+            cacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                .round()
+                .clamp(64, 1024),
             fit: BoxFit.cover,
             gaplessPlayback: true,
             frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {

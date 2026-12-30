@@ -12,7 +12,11 @@ import '../features/settings/tv_preferences.dart';
 /// events are intentionally ignored. The controller can be suspended while
 /// Vault is open ([setSuppressed]).
 class TvScreensaverController extends ChangeNotifier {
-  TvScreensaverController({required this.preferences, this.timeoutOverride}) {
+  TvScreensaverController({
+    required this.preferences,
+    this.timeoutOverride,
+    this.canShow,
+  }) {
     preferences.addListener(_onPreferencesChanged);
   }
 
@@ -21,6 +25,11 @@ class TvScreensaverController extends ChangeNotifier {
   /// Test/embedded override for the idle timeout (defaults to
   /// [TvPreferences.screensaverMinutes] minutes).
   final Duration? timeoutOverride;
+
+  /// Optional predicate (e.g. the shell route is current). When it returns
+  /// false the screensaver never appears, so a timer that elapsed behind a
+  /// pushed player/library route does not surface after returning.
+  final bool Function()? canShow;
 
   bool _visible = false;
   bool _started = false;
@@ -38,7 +47,8 @@ class TvScreensaverController extends ChangeNotifier {
       _started &&
       !_suppressed &&
       preferences.value.screensaverEnabled &&
-      !_disposed;
+      !_disposed &&
+      (canShow?.call() ?? true);
 
   /// Starts the idle countdown.
   void start() {

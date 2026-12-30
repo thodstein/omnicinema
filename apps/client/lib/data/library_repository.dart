@@ -56,7 +56,8 @@ class LibraryRepository {
     if (profile.trim().isEmpty) {
       throw ArgumentError('Профиль не указан');
     }
-    if (profile == vaultProfile) {
+    final normalized = profile.trim().toLowerCase();
+    if (normalized == vaultProfile) {
       throw ArgumentError('Данные Vault не сохраняются в общей базе');
     }
   }
@@ -1006,6 +1007,12 @@ class LibraryRepository {
     String importMode = importModeMerge,
   }) async {
     _assertAllowedProfile(profile);
+    if (profile.trim().toLowerCase() == 'kids') {
+      throw ArgumentError(
+        'Импорт библиотеки недоступен в детском профиле: '
+        'данные другого профиля могут содержать взрослые тайтлы',
+      );
+    }
     if (importMode != importModeMerge && importMode != importModeReplace) {
       throw ArgumentError('Неизвестный режим импорта: $importMode');
     }
@@ -1069,9 +1076,14 @@ class LibraryRepository {
         await (db.delete(
           db.bookmarks,
         )..where((t) => t.profileType.equals(profile))).go();
-        await (db.delete(
-          db.appSettings,
-        )..where((t) => t.profileType.equals(profile))).go();
+        // Device-bound scopes (PocketBase sync snapshot, download directory)
+        // are never part of an export and must survive a replace import.
+        await (db.delete(db.appSettings)..where(
+              (t) =>
+                  t.profileType.equals(profile) &
+                  t.scope.isNotIn(_excludedSettingScopes.toList()),
+            ))
+            .go();
       }
 
       var importedProgress = 0;

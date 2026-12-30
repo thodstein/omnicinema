@@ -24,6 +24,9 @@ func TestValidateEmbedURL(t *testing.T) {
 		"http://user:pass@example.com/embed",
 		"ftp://example.com/embed",
 		"http://metadata.google.internal/computeMetadata",
+		"http://localhost.:8080/embed",
+		"http://foo.localhost.:8080/embed",
+		"http://host.docker.internal.:8080/embed",
 	} {
 		if _, err := validateEmbedURL(raw, publicBase); err == nil {
 			t.Fatalf("embed URL %q must be rejected for a public manifest base", raw)
@@ -35,6 +38,28 @@ func TestValidateEmbedURL(t *testing.T) {
 	// Local/test deployments (base URL itself local) may use local embeds.
 	if _, err := validateEmbedURL("http://127.0.0.1:8080/embed", "http://127.0.0.1:9999/v2"); err != nil {
 		t.Fatalf("local embed must be allowed for local base: %v", err)
+	}
+}
+
+func TestRedirectValidatingClientRejectsPrivateHop(t *testing.T) {
+	base := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		header := make(http.Header)
+		header.Set("Location", "http://localhost.:8080/secret")
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     header,
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    r,
+		}, nil
+	})}
+	client := newRedirectValidatingClient(base, "https://apivb.com")
+	resp, err := client.Get("https://apivb.com/start")
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("redirect to private host must be rejected")
+	}
+	if !strings.Contains(err.Error(), "локальный или приватный") {
+		t.Fatalf("unexpected redirect error: %v", err)
 	}
 }
 

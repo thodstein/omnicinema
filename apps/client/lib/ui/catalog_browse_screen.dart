@@ -212,10 +212,14 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
                     ),
                   ),
                 ),
-                Text(
-                  'Найдено: ${filtered.length} из ${widget.items.length}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                Flexible(
+                  child: Text(
+                    'Найдено: ${filtered.length} из ${widget.items.length}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -260,8 +264,9 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
   }
 
   Widget _buildGenreRail(BuildContext context, List<String> genres) {
+    final scale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
     return SizedBox(
-      height: 52,
+      height: 52 * scale,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: OmniSpacing.md),
@@ -305,7 +310,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
         // the meta line never overflow at large accessibility scales.
         final textScale = MediaQuery.textScalerOf(context)
             .scale(1.0)
-            .clamp(1.0, 1.8);
+            .clamp(1.0, 2.6);
         final textBlock =
             8 + 12 * 1.25 * 2 * textScale + 3 + 11 * 1.3 * textScale;
         final rowHeight = artworkHeight + textBlock + 8;

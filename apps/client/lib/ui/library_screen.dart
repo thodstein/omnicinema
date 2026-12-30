@@ -212,6 +212,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _exportLibrary() async {
     if (_transferBusy) return;
+    if (widget.profileType == 'kids') {
+      _showSnack('Экспорт библиотеки недоступен в детском профиле');
+      return;
+    }
     setState(() => _transferBusy = true);
     try {
       final json = await widget.library.exportLibrary(widget.profileType);
@@ -230,6 +234,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _importLibrary() async {
     if (_transferBusy) return;
+    if (widget.profileType == 'kids') {
+      _showSnack('Импорт библиотеки недоступен в детском профиле');
+      return;
+    }
     final result = await showDialog<LibraryImportResult>(
       context: context,
       builder: (_) => _ImportLibraryDialog(
@@ -255,18 +263,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
               onPressed: () => unawaited(_clearHistory()),
               child: const Text('Очистить'),
             ),
-          IconButton(
-            key: const ValueKey('library-export-button'),
-            tooltip: 'Экспорт',
-            onPressed: _transferBusy ? null : () => unawaited(_exportLibrary()),
-            icon: const Icon(Icons.file_upload_outlined),
-          ),
-          IconButton(
-            key: const ValueKey('library-import-button'),
-            tooltip: 'Импорт',
-            onPressed: _transferBusy ? null : () => unawaited(_importLibrary()),
-            icon: const Icon(Icons.file_download_outlined),
-          ),
+          if (!isKids) ...[
+            IconButton(
+              key: const ValueKey('library-export-button'),
+              tooltip: 'Экспорт',
+              onPressed: _transferBusy
+                  ? null
+                  : () => unawaited(_exportLibrary()),
+              icon: const Icon(Icons.file_upload_outlined),
+            ),
+            IconButton(
+              key: const ValueKey('library-import-button'),
+              tooltip: 'Импорт',
+              onPressed: _transferBusy
+                  ? null
+                  : () => unawaited(_importLibrary()),
+              icon: const Icon(Icons.file_download_outlined),
+            ),
+          ],
           IconButton(
             tooltip: 'Обновить',
             onPressed: _loading ? null : () => unawaited(_load()),
@@ -697,12 +711,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                     if (statusLabel.isNotEmpty) ...[
                       const SizedBox(height: 6),
-                      MetaBadge(
-                        key: ValueKey('library-status-badge-${entry.key}'),
-                        label: statusLabel,
-                        icon: Icons.flag,
-                        color: theme.colorScheme.tertiary,
-                        filled: true,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: MetaBadge(
+                          key: ValueKey('library-status-badge-${entry.key}'),
+                          label: statusLabel,
+                          icon: Icons.flag,
+                          color: theme.colorScheme.tertiary,
+                          filled: true,
+                        ),
                       ),
                     ] else if (!emptyHint) ...[
                       const SizedBox(height: 4),
@@ -716,48 +734,56 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ],
                 ),
               ),
-              PopupMenuButton<String>(
-                key: ValueKey('library-status-menu-${entry.key}'),
-                tooltip: 'Статус просмотра',
-                icon: Icon(
-                  entry.status.isEmpty ? Icons.flag_outlined : Icons.flag,
-                  color: entry.status.isEmpty
-                      ? theme.colorScheme.onSurfaceVariant
-                      : theme.colorScheme.tertiary,
-                ),
-                onSelected: (value) => unawaited(_setStatus(entry, value)),
-                itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
-                  for (final status in LibraryRepository.statusValues)
-                    PopupMenuItem<String>(
-                      value: status,
-                      child: Row(
-                        children: [
-                          Icon(
-                            entry.status == status
-                                ? Icons.radio_button_checked
-                                : Icons.radio_button_unchecked,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(LibraryRepository.statusLabel(status)),
-                        ],
+              SizedBox(
+                width: 40,
+                height: 40,
+                child: PopupMenuButton<String>(
+                  key: ValueKey('library-status-menu-${entry.key}'),
+                  tooltip: 'Статус просмотра',
+                  padding: EdgeInsets.zero,
+                  iconSize: 22,
+                  icon: Icon(
+                    entry.status.isEmpty ? Icons.flag_outlined : Icons.flag,
+                    color: entry.status.isEmpty
+                        ? theme.colorScheme.onSurfaceVariant
+                        : theme.colorScheme.tertiary,
+                  ),
+                  onSelected: (value) => unawaited(_setStatus(entry, value)),
+                  itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
+                    for (final status in LibraryRepository.statusValues)
+                      PopupMenuItem<String>(
+                        value: status,
+                        child: Row(
+                          children: [
+                            Icon(
+                              entry.status == status
+                                  ? Icons.radio_button_checked
+                                  : Icons.radio_button_unchecked,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(LibraryRepository.statusLabel(status)),
+                          ],
+                        ),
                       ),
-                    ),
-                  if (entry.status.isNotEmpty) ...[
-                    const PopupMenuDivider(),
-                    const PopupMenuItem<String>(
-                      value: LibraryRepository.statusNone,
-                      child: Text('Убрать статус'),
-                    ),
+                    if (entry.status.isNotEmpty) ...[
+                      const PopupMenuDivider(),
+                      const PopupMenuItem<String>(
+                        value: LibraryRepository.statusNone,
+                        child: Text('Убрать статус'),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
               IconButton(
                 tooltip: 'Убрать из списка',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                 onPressed: () => unawaited(_removeBookmark(entry)),
-                icon: const Icon(Icons.delete_outline),
+                icon: const Icon(Icons.delete_outline, size: 22),
               ),
-              const Icon(Icons.chevron_right),
             ],
           ),
         ),
@@ -773,11 +799,26 @@ class _ExportLibraryDialog extends StatelessWidget {
   final String profile;
 
   Future<void> _copy(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: json));
+    String message = 'JSON скопирован в буфер обмена';
+    try {
+      await Clipboard.setData(ClipboardData(text: json));
+    } catch (_) {
+      message =
+          'Не удалось скопировать в буфер обмена '
+          '(слишком большой объём)';
+    }
     if (!context.mounted) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('JSON скопирован в буфер обмена')),
-    );
+    ScaffoldMessenger.maybeOf(context)
+      ?..removeCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  static const int _previewLimit = 4000;
+
+  String get _preview {
+    if (json.length <= _previewLimit) return json;
+    return '${json.substring(0, _previewLimit)}\n… (показаны первые '
+        '$_previewLimit из ${json.length} символов; кнопка копирует весь JSON)';
   }
 
   @override
@@ -810,7 +851,7 @@ class _ExportLibraryDialog extends StatelessWidget {
                 ),
                 child: SingleChildScrollView(
                   child: SelectableText(
-                    json,
+                    _preview,
                     key: const ValueKey('library-export-json'),
                     style: theme.textTheme.bodySmall?.copyWith(
                       fontFamily: 'monospace',

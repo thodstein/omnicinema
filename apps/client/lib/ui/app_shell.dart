@@ -22,6 +22,11 @@ import 'screensaver_controller.dart';
 import 'theme_controller.dart';
 import 'tv_screensaver_overlay.dart';
 
+/// Navigator observer used by [AppShell] to pause the TV idle screensaver
+/// while another route (player, library, IPTV, etc.) is on top.
+final RouteObserver<ModalRoute<void>> omniRouteObserver =
+    RouteObserver<ModalRoute<void>>();
+
 /// Adaptive application shell: BottomNavigationBar (Mobile), NavigationRail
 /// (Desktop) and a large-focus Leanback layout for Android TV.
 class AppShell extends StatefulWidget {
@@ -67,11 +72,13 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with RouteAware {
   int _index = 0;
   late TvPreferencesController _tvPrefs;
   late bool _ownsTvPrefs;
   late TvScreensaverController _screensaver;
+  ModalRoute<void>? _subscribedRoute;
+  bool _routeActive = true;
 
   static const _destinations =
       <({String label, IconData icon, IconData selectedIcon})>[
@@ -104,8 +111,42 @@ class _AppShellState extends State<AppShell> {
     _screensaver = TvScreensaverController(
       preferences: _tvPrefs,
       timeoutOverride: widget.screensaverTimeoutOverride,
+      canShow: () => mounted && _routeActive,
     )..start();
-    _screensaver.setSuppressed(_vaultActive);
+    _syncScreensaverSuppression();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route == _subscribedRoute) return;
+    if (_subscribedRoute != null) {
+      omniRouteObserver.unsubscribe(this);
+    }
+    _subscribedRoute = route;
+    if (route != null) {
+      omniRouteObserver.subscribe(this, route);
+    }
+  }
+
+  @override
+  void didPush() => _setRouteActive(true);
+
+  @override
+  void didPop() => _setRouteActive(true);
+
+  @override
+  void didPushNext() => _setRouteActive(false);
+
+  @override
+  void didPopNext() => _setRouteActive(true);
+
+  void _setRouteActive(bool active) {
+    if (_routeActive == active) return;
+    _routeActive = active;
+    _syncScreensaverSuppression();
+    if (active) _screensaver.registerActivity();
   }
 
   bool get _vaultActive {
@@ -114,9 +155,13 @@ class _AppShellState extends State<AppShell> {
         (vault.unlocked || vault.pinVerified || vault.tokenRequired);
   }
 
+  void _syncScreensaverSuppression() {
+    _screensaver.setSuppressed(_vaultActive || !_routeActive);
+  }
+
   void _onVaultChanged() {
     final active = _vaultActive;
-    _screensaver.setSuppressed(active);
+    _syncScreensaverSuppression();
     if (!active) _screensaver.registerActivity();
   }
 
@@ -157,7 +202,7 @@ class _AppShellState extends State<AppShell> {
     if (oldWidget.vaultController != widget.vaultController) {
       oldWidget.vaultController?.removeListener(_onVaultChanged);
       widget.vaultController?.addListener(_onVaultChanged);
-      _screensaver.setSuppressed(_vaultActive);
+      _syncScreensaverSuppression();
     }
     if (oldWidget.tvPreferencesController != widget.tvPreferencesController ||
         oldWidget.screensaverTimeoutOverride !=
@@ -171,6 +216,10 @@ class _AppShellState extends State<AppShell> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
+    if (_subscribedRoute != null) {
+      omniRouteObserver.unsubscribe(this);
+      _subscribedRoute = null;
+    }
     widget.profileController?.removeListener(_onProfileChanged);
     widget.vaultController?.removeListener(_onVaultChanged);
     _screensaver.dispose();
@@ -210,7 +259,13 @@ class _AppShellState extends State<AppShell> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              _buildShell(context, isTv: isTv, kidsMode: kidsMode),
+              IgnorePointer(
+                ignoring: _screensaver.visible,
+                child: ExcludeFocus(
+                  excluding: _screensaver.visible,
+                  child: _buildShell(context, isTv: isTv, kidsMode: kidsMode),
+                ),
+              ),
               if (_screensaver.visible)
                 TvScreensaverOverlay(
                   backdropUrl: _screensaverBackdrop(),

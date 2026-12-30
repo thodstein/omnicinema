@@ -480,6 +480,18 @@ void main() {
           title: 'Старая закладка',
         );
         await target.setSetting('standard', 'player', 'volume', '10');
+        await target.setSetting(
+          'standard',
+          'sync',
+          'snapshot',
+          '{"device":"keep"}',
+        );
+        await target.setSetting(
+          'standard',
+          'downloads',
+          'directory',
+          '/tmp/keep-downloads',
+        );
         await target.saveProgress(
           profileType: 'kids',
           mediaId: 'kids:keep',
@@ -513,6 +525,14 @@ void main() {
           'Матрица',
         );
         expect(await target.getSetting('standard', 'player', 'volume'), '80');
+        expect(
+          await target.getSetting('standard', 'sync', 'snapshot'),
+          '{"device":"keep"}',
+        );
+        expect(
+          await target.getSetting('standard', 'downloads', 'directory'),
+          '/tmp/keep-downloads',
+        );
         expect(
           (await target.getProgress('kids', 'kids:keep'))!.title,
           'Детский',
@@ -689,14 +709,26 @@ void main() {
       expect(await target.getProgress('standard', 'yts:long'), isNull);
     });
 
-    test('import into kids profile stays isolated from standard', () async {
-      final raw = await source.exportLibrary('standard');
-      await target.importLibrary('kids', raw);
-      expect(await target.listBookmarks('standard'), isEmpty);
-      expect(await target.listBookmarks('kids'), hasLength(2));
-      expect(await target.getProgress('standard', 'yts:1'), isNull);
-      expect(await target.getProgress('kids', 'yts:1'), isNotNull);
-    });
+    test(
+      'import into kids profile is rejected (fail-closed isolation)',
+      () async {
+        final raw = await source.exportLibrary('standard');
+        await expectLater(
+          () => target.importLibrary('kids', raw),
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => e.message,
+              'message',
+              contains('детском профиле'),
+            ),
+          ),
+        );
+        expect(await target.listBookmarks('standard'), isEmpty);
+        expect(await target.listBookmarks('kids'), isEmpty);
+        expect(await target.getProgress('standard', 'yts:1'), isNull);
+        expect(await target.getProgress('kids', 'yts:1'), isNull);
+      },
+    );
   });
 
   group('LibraryScreen UI', () {

@@ -359,22 +359,33 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   Future<void> _save() async {
     if (_saving) return;
     setState(() => _saving = true);
-    await _store.save(
-      PlaybackPreferences(
-        preferredStudio: _studioController.text.trim(),
-        preferredQuality: _quality,
-        autoSkipIntro: _autoSkipIntro,
-        stillWatchingEnabled: _stillWatchingEnabled,
-        stillWatchingMinutes: _stillWatchingMinutes,
-        stillWatchingEpisodes: _stillWatchingEpisodes,
-        afrEnabled: _afrEnabled,
-        audioPassthrough: _audioPassthrough,
-      ),
-    );
+    var saved = true;
+    try {
+      await _store.save(
+        PlaybackPreferences(
+          preferredStudio: _studioController.text.trim(),
+          preferredQuality: _quality,
+          autoSkipIntro: _autoSkipIntro,
+          stillWatchingEnabled: _stillWatchingEnabled,
+          stillWatchingMinutes: _stillWatchingMinutes,
+          stillWatchingEpisodes: _stillWatchingEpisodes,
+          afrEnabled: _afrEnabled,
+          audioPassthrough: _audioPassthrough,
+        ),
+      );
+    } catch (_) {
+      saved = false;
+    }
     if (!mounted) return;
     setState(() => _saving = false);
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('Настройки воспроизведения сохранены')),
+      SnackBar(
+        content: Text(
+          saved
+              ? 'Настройки воспроизведения сохранены'
+              : 'Не удалось сохранить настройки воспроизведения',
+        ),
+      ),
     );
   }
 

@@ -75,13 +75,17 @@ func NewHDVB(baseURL, iframeReferer, playlistHostPrefix, token, id string, httpC
 	if prefix == "" {
 		prefix = hdvbDefaultPlaylistHostPrefix
 	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if httpClient == nil {
+		httpClient = &http.Client{}
+	}
 	return &HDVB{
 		id:                 id,
-		baseURL:            strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		baseURL:            base,
 		iframeReferer:      referer,
 		playlistHostPrefix: prefix,
 		token:              strings.TrimSpace(token),
-		http:               httpClient,
+		http:               newRedirectValidatingClient(httpClient, base),
 	}
 }
 
@@ -821,6 +825,9 @@ func (h *HDVB) buildOption(
 }
 
 func (h *HDVB) probeMasterPlaylist(ctx context.Context, playURL string, headers map[string]string) (string, string, error) {
+	if _, err := validateEmbedURL(playURL, h.baseURL); err != nil {
+		return "", "", fmt.Errorf("hdvb: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playURL, nil)
 	if err != nil {
 		return "", "", errors.New("hdvb: некорректная ссылка на плейлист")
@@ -833,17 +840,17 @@ func (h *HDVB) probeMasterPlaylist(ctx context.Context, playURL string, headers 
 		return "", "", fmt.Errorf("hdvb: плейлист недоступен: %w", safeNetworkError(err))
 	}
 	defer resp.Body.Close()
+	if resp.Request != nil && resp.Request.URL != nil {
+		if _, validateErr := validateEmbedURL(resp.Request.URL.String(), h.baseURL); validateErr != nil {
+			return "", "", fmt.Errorf("hdvb: %w", validateErr)
+		}
+	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if readErr != nil {
 		return "", "", fmt.Errorf("hdvb: чтение плейлиста: %w", readErr)
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return "", "", fmt.Errorf("hdvb: плейлист HTTP %d", resp.StatusCode)
-	}
-	if resp.Request != nil && resp.Request.URL != nil {
-		if _, validateErr := validateEmbedURL(resp.Request.URL.String(), h.baseURL); validateErr != nil {
-			return "", "", fmt.Errorf("hdvb: %w", validateErr)
-		}
 	}
 	text := strings.TrimSpace(strings.TrimPrefix(string(body), "\ufeff"))
 	if !strings.HasPrefix(text, "#EXTM3U") {
@@ -886,6 +893,9 @@ func hdvbQualityFromMaster(playlist string) string {
 }
 
 func (h *HDVB) getText(ctx context.Context, method, rawURL string, headers map[string]string) (string, error) {
+	if _, err := validateEmbedURL(rawURL, h.baseURL); err != nil {
+		return "", fmt.Errorf("hdvb: %w", err)
+	}
 	var bodyReader io.Reader
 	if method == http.MethodPost {
 		bodyReader = strings.NewReader("")
@@ -904,6 +914,11 @@ func (h *HDVB) getText(ctx context.Context, method, rawURL string, headers map[s
 		return "", fmt.Errorf("hdvb: запрос не выполнен: %w", safeNetworkError(err))
 	}
 	defer resp.Body.Close()
+	if resp.Request != nil && resp.Request.URL != nil {
+		if _, validateErr := validateEmbedURL(resp.Request.URL.String(), h.baseURL); validateErr != nil {
+			return "", fmt.Errorf("hdvb: %w", validateErr)
+		}
+	}
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, hdvbMaxResponseBytes))
 	if readErr != nil {
 		return "", fmt.Errorf("hdvb: чтение ответа: %w", readErr)

@@ -77,11 +77,14 @@ class _IptvScreenState extends State<IptvScreen> {
 
   void _checkDueReminders() {
     if (!mounted) return;
+    // Do not pop reminders over a pushed player/other route or consume them
+    // when no ScaffoldMessenger is available.
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
     final now = _readNow();
     final due = _c.takeDueReminders(now);
     if (due.isEmpty) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
     for (final reminder in due) {
       final startsIn = reminder.start.difference(now);
       final live = !reminder.start.isAfter(now);

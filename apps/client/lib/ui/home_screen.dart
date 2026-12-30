@@ -256,12 +256,25 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  int _libraryLoadSeq = 0;
+
   Future<void> _reloadLibrary() async {
     final library = widget.library;
     final profile = widget.catalogController?.profileType ?? _libraryProfile;
     _libraryProfile = profile;
+    final seq = ++_libraryLoadSeq;
     if (library == null) return;
-    if (mounted) setState(() => _libraryLoading = true);
+    if (mounted) {
+      setState(() {
+        _libraryLoading = true;
+        // Never keep rows of a previous profile (e.g. standard) visible while
+        // the new profile loads or if its query fails.
+        _continueWatching = const [];
+        _bookmarks = const [];
+        _watchlist = const [];
+        _searchHistory = const [];
+      });
+    }
     try {
       final progress = await library.recentProgress(
         profile,
@@ -279,7 +292,7 @@ class _HomeScreenState extends State<HomeScreen> {
         listType: LibraryRepository.listWatchlist,
       );
       final searches = await library.recentSearches(profile, limit: 8);
-      if (!mounted) return;
+      if (!mounted || seq != _libraryLoadSeq) return;
       if (profile != _libraryProfile) return;
       setState(() {
         _continueWatching = progress;
@@ -289,7 +302,9 @@ class _HomeScreenState extends State<HomeScreen> {
         _libraryLoading = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _libraryLoading = false);
+      if (mounted && seq == _libraryLoadSeq) {
+        setState(() => _libraryLoading = false);
+      }
     }
   }
 
@@ -603,6 +618,7 @@ class _HomeScreenState extends State<HomeScreen> {
           card: card,
           sources: const [],
           localFilePath: task.filePath,
+          profileType: widget.catalogController?.profileType ?? _libraryProfile,
           saveHistory: false,
           autoLocalize: false,
         ),

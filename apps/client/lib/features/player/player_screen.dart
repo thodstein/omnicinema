@@ -172,6 +172,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
     final key = event.logicalKey;
     final c = _c;
+    if (c.stillWatchingPromptVisible) {
+      // The modal "Вы всё ещё смотрите?" overlay owns focus; global shortcuts
+      // (play/seek) must not bypass it or play video underneath.
+      return KeyEventResult.ignored;
+    }
     if (key == LogicalKeyboardKey.space ||
         key == LogicalKeyboardKey.mediaPlayPause) {
       unawaited(_togglePlay());
@@ -281,31 +286,46 @@ class _PlayerScreenState extends State<PlayerScreen> {
             builder: (context, _) => LayoutBuilder(
               builder: (context, constraints) {
                 final size = Size(constraints.maxWidth, constraints.maxHeight);
+                final promptVisible = _c.stillWatchingPromptVisible;
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    _buildVideoLayer(context, size),
-                    _buildDimLayer(),
-                    if (!_controlsLocked) _buildGesturesLayer(size),
-                    _buildFeedbackLayer(),
-                    if (!_controlsLocked &&
-                        _c.notice != null &&
-                        _c.notice!.isNotEmpty)
-                      _buildNoticeBanner(context),
-                    if (!_controlsLocked && _c.autoNextCountdown >= 0)
-                      _buildAutoNextBanner(context),
-                    if (!_controlsLocked &&
-                        (_c.activeIntro != null || _c.activeCredits != null))
-                      _buildSkipButtons(context),
-                    if (!_controlsLocked &&
-                        _controlsVisible &&
-                        _c.fatalError == null)
-                      _buildControls(context),
-                    if (_c.fatalError != null) _buildFatalError(context),
-                    if (_controlsLocked && _c.fatalError == null)
-                      _buildLockedOverlay(context),
-                    if (_c.stillWatchingPromptVisible)
-                      _buildStillWatchingOverlay(context),
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        ignoring: promptVisible,
+                        child: ExcludeFocus(
+                          excluding: promptVisible,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              _buildVideoLayer(context, size),
+                              _buildDimLayer(),
+                              if (!_controlsLocked) _buildGesturesLayer(size),
+                              _buildFeedbackLayer(),
+                              if (!_controlsLocked &&
+                                  _c.notice != null &&
+                                  _c.notice!.isNotEmpty)
+                                _buildNoticeBanner(context),
+                              if (!_controlsLocked && _c.autoNextCountdown >= 0)
+                                _buildAutoNextBanner(context),
+                              if (!_controlsLocked &&
+                                  (_c.activeIntro != null ||
+                                      _c.activeCredits != null))
+                                _buildSkipButtons(context),
+                              if (!_controlsLocked &&
+                                  _controlsVisible &&
+                                  _c.fatalError == null)
+                                _buildControls(context),
+                              if (_c.fatalError != null)
+                                _buildFatalError(context),
+                              if (_controlsLocked && _c.fatalError == null)
+                                _buildLockedOverlay(context),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (promptVisible) _buildStillWatchingOverlay(context),
                   ],
                 );
               },
@@ -714,76 +734,82 @@ class _PlayerScreenState extends State<PlayerScreen> {
           child: SafeArea(
             child: Center(
               child: FocusTraversalGroup(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 520),
-                  child: Card(
-                    color: const Color(0xF2000000),
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.hourglass_bottom,
-                            color: theme.colorScheme.primary,
-                            size: 40,
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Вы всё ещё смотрите?',
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w800,
+                child: FocusScope(
+                  autofocus: true,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: Card(
+                      color: const Color(0xF2000000),
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.hourglass_bottom,
+                              color: theme.colorScheme.primary,
+                              size: 40,
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            pendingNext
-                                ? '${_c.stillWatchingSummary} Подтвердите '
-                                      'просмотр, чтобы перейти к следующей '
-                                      'серии.'
-                                : '${_c.stillWatchingSummary} Воспроизведение '
-                                      'поставлено на паузу.',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(color: Colors.white70),
-                          ),
-                          const SizedBox(height: 16),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.center,
-                            children: [
-                              FilledButton.icon(
-                                key: const ValueKey(
-                                  'still-watching-continue-button',
-                                ),
-                                onPressed: () =>
-                                    unawaited(_c.continueStillWatching()),
-                                icon: const Icon(Icons.play_arrow),
-                                label: Text(
-                                  pendingNext
-                                      ? 'Продолжить просмотр'
-                                      : 'Продолжить',
-                                ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Вы всё ещё смотрите?',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
                               ),
-                              OutlinedButton(
-                                key: const ValueKey(
-                                  'still-watching-stop-button',
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              pendingNext
+                                  ? '${_c.stillWatchingSummary} Подтвердите '
+                                        'просмотр, чтобы перейти к следующей '
+                                        'серии.'
+                                  : '${_c.stillWatchingSummary} Воспроизведение '
+                                        'поставлено на паузу.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 16),
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                FilledButton.icon(
+                                  key: const ValueKey(
+                                    'still-watching-continue-button',
+                                  ),
+                                  autofocus: true,
+                                  onPressed: () =>
+                                      unawaited(_c.continueStillWatching()),
+                                  icon: const Icon(Icons.play_arrow),
+                                  label: Text(
+                                    pendingNext
+                                        ? 'Продолжить просмотр'
+                                        : 'Продолжить',
+                                  ),
                                 ),
-                                onPressed: () =>
-                                    unawaited(_c.stopStillWatching()),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: Colors.white,
-                                  side: const BorderSide(color: Colors.white38),
+                                OutlinedButton(
+                                  key: const ValueKey(
+                                    'still-watching-stop-button',
+                                  ),
+                                  onPressed: () =>
+                                      unawaited(_c.stopStillWatching()),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    side: const BorderSide(
+                                      color: Colors.white38,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    pendingNext ? 'Остановить' : 'Завершить',
+                                  ),
                                 ),
-                                child: Text(
-                                  pendingNext ? 'Остановить' : 'Завершить',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -1066,11 +1092,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             label: 'RU-локализация',
                             onPressed: () => _openLocalizationSheet(context),
                           ),
-                          _controlButton(
-                            icon: Icons.content_cut,
-                            label: 'Метки',
-                            onPressed: () => _openSkipMarkersSheet(context),
-                          ),
+                          if (c.request?.profileType != 'vault')
+                            _controlButton(
+                              icon: Icons.content_cut,
+                              label: 'Метки',
+                              onPressed: () => _openSkipMarkersSheet(context),
+                            ),
                           _controlButton(
                             icon: Icons.speed,
                             label: c.playbackRate == 1.0

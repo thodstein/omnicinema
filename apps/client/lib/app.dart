@@ -14,7 +14,7 @@ import 'features/settings/playback_preferences.dart';
 import 'features/updates/update_controller.dart';
 import 'features/vault/vault_controller.dart';
 import 'features/vpn/vpn_controller.dart';
-import 'ui/app_shell.dart';
+import 'ui/app_shell.dart' show AppShell, omniRouteObserver;
 import 'ui/theme.dart';
 import 'ui/theme_controller.dart';
 
@@ -97,6 +97,7 @@ class _OmniCinemaAppState extends State<OmniCinemaApp> {
         theme: OmniTheme.light(),
         darkTheme: OmniTheme.dark(),
         themeMode: _theme.themeMode,
+        navigatorObservers: [omniRouteObserver],
         home: AppShell(
           updateController: widget.updateController,
           vpnController: widget.vpnController,

@@ -66,10 +66,11 @@ func NewRutube(baseURL, id string, httpClient *http.Client) *Rutube {
 	if httpClient == nil {
 		httpClient = &http.Client{}
 	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	return &Rutube{
 		id:      id,
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		http:    httpClient,
+		baseURL: base,
+		http:    newRedirectValidatingClient(httpClient, base),
 	}
 }
 
@@ -728,17 +729,17 @@ func (r *Rutube) probeManifest(ctx context.Context, rawURL string, headers map[s
 		return 0, fmt.Errorf("rutube: плейлист недоступен: %w", safeNetworkError(err))
 	}
 	defer resp.Body.Close()
+	if resp.Request != nil && resp.Request.URL != nil {
+		if _, validateErr := validateEmbedURL(resp.Request.URL.String(), r.baseURL); validateErr != nil {
+			return 0, fmt.Errorf("rutube: %w", validateErr)
+		}
+	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if readErr != nil {
 		return 0, fmt.Errorf("rutube: чтение плейлиста: %w", readErr)
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return 0, fmt.Errorf("rutube: плейлист HTTP %d", resp.StatusCode)
-	}
-	if resp.Request != nil && resp.Request.URL != nil {
-		if _, validateErr := validateEmbedURL(resp.Request.URL.String(), r.baseURL); validateErr != nil {
-			return 0, fmt.Errorf("rutube: %w", validateErr)
-		}
 	}
 	text := strings.TrimSpace(strings.TrimPrefix(string(body), "\ufeff"))
 	if !strings.HasPrefix(text, "#EXTM3U") {
