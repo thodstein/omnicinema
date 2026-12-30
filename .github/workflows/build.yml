@@ -392,38 +392,63 @@ jobs:
           set -euo pipefail
           SHORT="${GITHUB_SHA::7}"
           REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
+          retry() {
+            local n=1 max=5
+            until "$@"; do
+              if (( n >= max )); then
+                echo "Command failed after $n attempts: $*"
+                return 1
+              fi
+              echo "Attempt $n failed: $* — retrying…"
+              sleep $((n * 3))
+              n=$((n + 1))
+            done
+          }
+          upload_release_assets() {
+            local tag="$1"
+            local release_id
+            release_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq .id 2>/dev/null || true)
+            if [[ -n "$release_id" ]]; then
+              # Remove old assets before uploading: --clobber occasionally returns
+              # HTTP 500 while deleting an existing asset (seen on auto-latest).
+              for asset_id in $(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" --jq '.[].id' 2>/dev/null || true); do
+                retry gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >/dev/null || true
+              done
+            fi
+            retry gh release upload "$tag" dist/* --clobber
+          }
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="$GITHUB_REF_NAME"
             TITLE="OmniCinema $TAG"
             BODY=$(printf 'OmniCinema %s (сборка %s), коммит %s.\n\nАртефакты: Android Mobile APK (arm64-v8a, armeabi-v7a, universal), Android TV APK (Leanback), Windows x64, Web/PWA, omnicinema_update.json и SHA256SUMS.txt.\n\nАвтообновление в приложении: Настройки → Обновления → «Проверить обновления».' "$APP_VERSION" "$APP_BUILD" "$SHORT")
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release edit "$TAG" --title "$TITLE" --notes "$BODY" --latest
-              gh release upload "$TAG" dist/* --clobber
+              retry gh release edit "$TAG" --title "$TITLE" --notes "$BODY" --latest
             else
-              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TITLE" --notes "$BODY" --latest
+              retry gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes "$BODY" --latest
             fi
+            upload_release_assets "$TAG"
             echo "Published stable release $TAG (latest)"
           else
             TAG="$RELEASE_TAG"
             TITLE="OmniCinema $APP_VERSION (сборка $APP_BUILD)"
             BODY=$(printf 'Новая сборка OmniCinema %s (сборка %s, канал beta).\nКоммит: %s, запуск: %s.\n\nАртефакты: Android Mobile APK (arm64-v8a, armeabi-v7a, universal), Android TV APK (Leanback), Windows x64, Web/PWA, omnicinema_update.json и SHA256SUMS.txt.\n\nАвтообновление в приложении: Настройки → Обновления → «Проверить обновления». Постоянная ссылка на последнюю сборку: %s/releases/tag/auto-latest' "$APP_VERSION" "$APP_BUILD" "$SHORT" "$GITHUB_RUN_ID" "$REPO_URL")
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release edit "$TAG" --title "$TITLE" --notes "$BODY" --latest
-              gh release upload "$TAG" dist/* --clobber
+              retry gh release edit "$TAG" --title "$TITLE" --notes "$BODY" --latest
             else
-              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TITLE" --notes "$BODY" --latest
+              retry gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes "$BODY" --latest
             fi
+            upload_release_assets "$TAG"
             echo "Published build release $TAG (latest)"
 
             # Rolling alias kept for backward-compatible permanent links and the
             # `releases/download/auto-latest/omnicinema_update.json` fallback.
             ALIAS_BODY=$(printf 'Роллинг-указатель на последнюю сборку main: build-%s (версия %s, коммит %s, запуск %s).\n\nОсновной релиз этой сборки: %s/releases/tag/%s\nАртефакты и подписанный манифест продублированы здесь для совместимости.' "$APP_BUILD" "$APP_VERSION" "$SHORT" "$GITHUB_RUN_ID" "$REPO_URL" "$TAG")
             if gh release view auto-latest >/dev/null 2>&1; then
-              gh release edit auto-latest --title "OmniCinema auto-build (main) — сборка $APP_BUILD" --notes "$ALIAS_BODY" --prerelease
-              gh release upload auto-latest dist/* --clobber
+              retry gh release edit auto-latest --title "OmniCinema auto-build (main) — сборка $APP_BUILD" --notes "$ALIAS_BODY" --prerelease
             else
-              gh release create auto-latest dist/* --target "$GITHUB_SHA" --title "OmniCinema auto-build (main) — сборка $APP_BUILD" --notes "$ALIAS_BODY" --prerelease
+              retry gh release create auto-latest --target "$GITHUB_SHA" --title "OmniCinema auto-build (main) — сборка $APP_BUILD" --notes "$ALIAS_BODY" --prerelease
             fi
+            upload_release_assets auto-latest
             echo "Updated rolling alias auto-latest"
           fi
       - name: Publish update manifest to mirror branch (updates)

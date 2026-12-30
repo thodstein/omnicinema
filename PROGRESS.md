@@ -1145,6 +1145,24 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
   - `cd apps/client; dart format --output=none --set-exit-if-changed lib test` — 0 изменений; `flutter analyze --no-pub`
     — 0 issues; `flutter test --no-pub --concurrency=2` — **264/264 PASS**.
   - `node scripts/oc-guard.mjs all` — 7/7 OK; prettier/plugin-syntax — PASS; `cmp` манифеста backend/asset — OK.
+- **Харденинг по ревью (`f1568bc`):** watchdog запуска считается только по реальному прогрессу `position > 0`
+  (`playing=true` от media_kit не снимает таймер), Still Watching игнорирует паузы таймера > 10 мин (сон/фон), оверлей
+  модален (`ExcludeFocus`/`IgnorePointer` под ним, автoфокус на «Продолжить»), `dispose` инвалидирует
+  `_openGeneration`; AFR игнорирует транзиентный 0 fps; TV-заставка подавляется на pushed-маршрутах
+  (`RouteObserver` + `omniRouteObserver`) и блокирует фокус подложки; Kids: импорт библиотеки отклоняется
+  (`ArgumentError`), кнопки экспорта/импорта скрыты, stale-ряды очищаются при смене профиля; `replace`-импорт
+  сохраняет device-scopes `sync`/`downloads`; SSRF-защита новых адаптеров валидирует каждый redirect-hop и
+  trailing-dot хосты (`localhost.`), проверяет финальный URL до чтения тела; `docker-compose.yml` получил
+  `HDVB_TOKEN`; Android AFR выбирает режим с сохранением разрешения; экспорт библиотеки показывает превью (4k
+  символов) и ловит ошибки буфера; медиа-постеры используют `cacheWidth`; `settings_screen` не зависает в
+  `_saving` при ошибке; IPTV-сохранения сериализованы, `init()` ждёт загрузку prefs, напоминания не показываются
+  поверх других маршрутов и не теряются без messenger. Новые тесты: watchdog при `playing=true` без прогресса,
+  фоновая пауза Still Watching, Kids import reject, replace+sync/downloads, SSRF redirect/trailing dot.
+- **Сборки и CI:** локально `flutter build web --release --no-web-resources-cdn --no-pub` — PASS; `flutter build apk
+--debug --no-pub --target-platform android-x64` — PASS. CI run `52854696084` (`ec77ec5`) выявил ошибки Web
+  (`NativePlayer.setProperty` на web) и Android (`Display` import) — исправлено в `e5e7ab3`; run `52857489464`
+  (`e5e7ab3`) собрал все артефакты, но publish упал на HTTP 500 GitHub API при обновлении `auto-latest`; в workflow
+  добавлены retry и очистка старых ассетов перед загрузкой.
 - **Остаточные внешние ограничения:** Rezka (`REZKA_COOKIE`/CIS-выход), Collaps/Dailymotion/YouTube без VPN/прокси,
   локальный Docker/arm64-устройство/ATL Windows — без изменений (см. `docs/10_BACKLOG.md`).
 
