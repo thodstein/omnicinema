@@ -1113,6 +1113,10 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
 - **Проверки доработки `abf0534` (локально):** `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS
   (37 пакетов); Flutter `dart format` 0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub`
   **201/201 PASS**; `node scripts/oc-guard.mjs all` 7/7 OK; prettier/plugin-syntax PASS.
+- **CI/релиз `de55ca9` (доработка по ревью):** run `52701880989` — все job'ы `success`; опубликован **build-54**
+  (Latest, `release_tag=build-54`, `auto-latest` обновлён; manifest `build: 54`, `release_tag: build-54`, подпись
+  `omnicinema-1`). Размеры ассетов: universal APK 221 060 331 Б, arm64 APK 83 649 759 Б, armeabi-v7a APK
+  69 848 856 Б, TV APK 220 904 351 Б, Windows x64 zip 85 553 383 Б, Web/PWA 15 203 474 Б.
 
 ## Шаблон записи о закрытии этапа
 
