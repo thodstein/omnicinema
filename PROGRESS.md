@@ -965,8 +965,13 @@ go build ./...` PASS; Flutter `dart format` 0 изменений, `flutter analy
 - **Проверки (локально):** `prettier --check .github/workflows/build.yml` PASS, синтаксис bash-шагов workflow проверен
   `bash -n` (кроме PowerShell-шага Windows), `dart format`/`flutter analyze --no-pub`/`flutter test --no-pub` PASS,
   `node scripts/oc-guard.mjs all` PASS, `prettier --check` docs/skills PASS.
-- **Проверка после push:** см. следующий CI-прогон — создан релиз `build-<N>` с меткой Latest, `auto-latest` обновлён,
-  манифест в ветке `updates` ссылается на `build-<N>`.
+- **CI (`50b19f4`, run `52658158942`):** все 8 job'ов `success`, включая шаги `Publish GitHub Release`, `Prune old
+build releases`. Создан **новый релиз `build-49`** «OmniCinema 0.1.0 (сборка 49)» (`prerelease=false`,
+  `created_at=2026-12-30T01:52:48Z`, `published_at=2026-12-30T02:02:35Z`, 8 ассетов); `releases/latest` → `build-49`.
+  `auto-latest` остался prerelease-алиасом (тело «сборка 49», 8 ассетов). Манифест в ветке `updates`: `build=49`,
+  `release_tag=build-49`, `channel=beta`, `key_id=omnicinema-1`, URL ассетов →
+  `.../releases/download/build-49/...`; `releases/latest/download/omnicinema_update.json` (HTTP 200) и
+  `releases/download/auto-latest/omnicinema_update.json` отдают тот же манифест, APK `HEAD` → HTTP 200.
 
 ## Шаблон записи о закрытии этапа
 
