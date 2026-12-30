@@ -7,6 +7,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'mpv_chapters.dart';
 import 'mpv_chapters_observer.dart';
 import 'mpv_fps.dart';
+import 'mpv_property.dart';
 import 'playback_backend.dart';
 
 /// Real playback engine backed by media_kit (libmpv on native, `<video>` on web).
@@ -251,16 +252,11 @@ class MediaKitBackend extends PlaybackBackend {
 
   Future<void> _applyAudioPassthrough() async {
     if (!_videoEnabled) return;
-    final platform = _player.platform;
-    if (platform is! NativePlayer) return;
-    try {
-      await platform.setProperty(
-        'audio-spdif',
-        _audioPassthrough ? 'ac3,eac3,dts,dts-hd,truehd' : '',
-      );
-    } catch (_) {
-      // Property is unavailable on this mpv build/platform — ignore.
-    }
+    await setMpvProperty(
+      _player,
+      'audio-spdif',
+      _audioPassthrough ? 'ac3,eac3,dts,dts-hd,truehd' : '',
+    );
   }
 
   @override

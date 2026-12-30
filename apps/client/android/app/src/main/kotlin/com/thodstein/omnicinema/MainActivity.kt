@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Rational
+import android.view.Display
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import com.thodstein.omnicinema.hub.EmbeddedHubBridge
