@@ -75,6 +75,37 @@ D:\OmniCinema
 └─ .opencode/                    # агенты, команды, плагины, навыки, конфиг OpenCode
 ```
 
+### 1.3 Автономный режим: встроенный полный Go Hub в приложении
+
+На Android и Windows приложение запускается **без ручной настройки и без отдельного сервера**: полный Go Hub
+(`backend/cmd/hub`, все провайдеры, балансеры, IPTV, RU-локализация, Vault, healthcheck) встроен в поставку и
+стартует автоматически при открытии клиента.
+
+- **Android:** полный Hub собран под каждую ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) как
+  `libomnicinema_hub.so` (`CGO_ENABLED=1`, NDK clang API 29 — нужен libc-DNS Android) и упакован в `jniLibs`
+  (`useLegacyPackaging=true`, `keepDebugSymbols`); `EmbeddedHubBridge.kt` запускает его из `nativeLibraryDir` на
+  `127.0.0.1:<свободный порт>` со случайным `HUB_API_TOKEN`, извлечённым из APK манифестом и каталогами
+  `filesDir/embedded_hub` (`LOCALIZATION_DIR`, `MANIFEST_PATH`). На Android из-за seccomp-ограничения ModernC SQLite
+  (`SIGSYS` на legacy syscall) персистентный SQLite-кэш отключён флагом `OMNICINEMA_DISABLE_SQLITE=1`; работают
+  in-memory TTL-кэши, все API и функции Hub доступны без сокращений.
+- **Windows/Linux/macOS:** рядом с приложением поставляется `omnicinema-hub.exe` (Windows x64; полный бинарник,
+  `-trimpath -ldflags "-s -w"`). Dart-лаунчер `core/embedded_hub_io.dart` выбирает свободный loopback-порт, генерирует
+  токен, извлекает ассет `assets/hub/sources.manifest.json` в app-support, запускает sidecar с `HUB_BIND_HOST=127.0.0.1`
+  и ждёт `/api/v1/health`.
+- **Автоподключение:** `main.dart` при первом запуске (или если сохранён loopback-адрес прошлого запуска) стартует
+  встроенный Hub и сохраняет `baseUrl`/`token` в `SharedPreferencesHubSettingsStore` + `flutter_secure_storage`;
+  внешний Hub (LAN/VPS) сохраняется, если пользователь ранее указал не-loopback адрес. Манифест-ассет синхронизирован с
+  `backend/config/sources.manifest.json` (проверка `cmp` в CI guards).
+- **Lifecycle:** `OMNICINEMA_EMBEDDED=1` включает в Hub watchdog по stdin: при завершении/падении родителя pipe
+  закрывается, Hub корректно завершает работу и закрывает ресурсы; `MainActivity.onDestroy`/`AppLifecycleListener`
+  дополнительно останавливают процесс.
+- **Секреты источников:** токены провайдеров (`TMDB_API_KEY`, `KODIK_TOKEN`, `COLLAPS_TOKEN`, `ALLOHA_TOKEN`,
+  `VAULT_TOKEN`) передаются в сборку Android/Windows из GitHub Secrets через `--dart-define=OMNI_*` → env встроенного
+  Hub; в репозиторий и `.env.example` значения не попадают. Без секретов работают key-free источники (YTS, AniLibria,
+  Internet Archive, AniList, Kitsu, Shikimori, MyDramaList, TVMaze, Dailymotion, AI-фиды, IPTV, субтитры).
+- **Web/PWA:** браузер не может запустить Go-процесс — для Web используется внешний Hub (как раньше); Android и
+  Windows-релизы полностью автономны.
+
 ## 2. Слой 1 — Каталог и метаданные
 
 - **Агрегация:** Hub опрашивает TMDB и Kinopoisk Unofficial, объединяя ID контента в кросс-референсную таблицу
@@ -85,7 +116,8 @@ D:\OmniCinema
   4K HDR», «Онгоинги с новыми сериями» и др.
 - **Кэширование:** ответы витрин кэшируются in-memory/Redis с TTL **1 час** для каталога и **5 минут** для
   динамических серий. Долговременный кэш/индексы/результаты healthcheck — в SQLite (`CACHE_DB_PATH=/app/data/cache.db`,
-  драйвер ModernC, без CGO).
+  драйвер ModernC, без CGO); в автономном Android-режиме персистентный SQLite-кэш отключается
+  (`OMNICINEMA_DISABLE_SQLITE=1`) и используются in-memory TTL-кэши (см. §1.3).
 - **Контракт:** `/api/v1/catalog/home`, `/api/v1/catalog/search` (см. `backend/api/openapi.yaml`, схемы `MediaCard`).
 
 ## 3. Слой 2 — Мульти-источники (Go Hub)

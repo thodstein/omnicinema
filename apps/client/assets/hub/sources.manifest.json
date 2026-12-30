@@ -1,0 +1,665 @@
+{
+  "manifest_version": "1.1.0",
+  "auto_update_interval_hours": 12,
+  "failover_policy": {
+    "healthcheck_interval_minutes": 15,
+    "timeout_ms": 4500,
+    "max_consecutive_failures_before_demote": 3,
+    "use_proxy_for_parsers_only": true,
+    "direct_stream_bypass_proxy": true
+  },
+  "metadata_providers": {
+    "movies_and_series": [
+      {
+        "id": "tmdb",
+        "priority": 1,
+        "base_url": "https://api.themoviedb.org/3",
+        "language": "ru-RU",
+        "enabled": true
+      },
+      {
+        "id": "kinopoisk_unofficial",
+        "priority": 2,
+        "base_url": "https://kinopoiskapiunofficial.tech/api",
+        "enabled": true
+      },
+      {
+        "id": "trakt",
+        "priority": 3,
+        "base_url": "https://api.trakt.tv",
+        "enabled": true
+      },
+      {
+        "id": "itunes_fallback",
+        "priority": 4,
+        "base_url": "https://itunes.apple.com",
+        "language": "ru_ru",
+        "enabled": true
+      },
+      {
+        "id": "tvmaze",
+        "priority": 5,
+        "base_url": "https://api.tvmaze.com",
+        "enabled": true
+      },
+      {
+        "id": "yts",
+        "type": "yts",
+        "priority": 6,
+        "base_url": "https://movies-api.accel.li/api/v2",
+        "enabled": true
+      },
+      {
+        "id": "internetarchive",
+        "type": "internetarchive",
+        "priority": 7,
+        "base_url": "https://archive.org",
+        "shelf_title": "Классика и архив",
+        "collections": [
+          "feature_films",
+          "moviesandfilms",
+          "animationandcartoons"
+        ],
+        "enabled": true
+      }
+    ],
+    "doramas": [
+      {
+        "id": "tmdb_asia",
+        "priority": 1,
+        "origin_countries": ["KR", "JP", "CN", "TW", "TH"],
+        "enabled": true
+      },
+      {
+        "id": "mydramalist_adapter",
+        "priority": 2,
+        "base_url": "https://mydramalist.com",
+        "enabled": true
+      },
+      {
+        "id": "shikimori",
+        "priority": 3,
+        "base_url": "https://shikimori.one/api",
+        "enabled": true
+      },
+      {
+        "id": "jikan",
+        "priority": 4,
+        "base_url": "https://api.jikan.moe/v4",
+        "enabled": true
+      },
+      {
+        "id": "anilibria",
+        "type": "anilibria",
+        "priority": 5,
+        "base_url": "https://anilibria.top",
+        "enabled": true
+      },
+      {
+        "id": "kitsu",
+        "type": "kitsu",
+        "priority": 6,
+        "base_url": "https://kitsu.io/api/edge",
+        "enabled": true
+      },
+      {
+        "id": "anilist",
+        "type": "anilist",
+        "priority": 7,
+        "base_url": "https://graphql.anilist.co",
+        "enabled": true
+      }
+    ],
+    "ai_series": [
+      {
+        "id": "curated_ai_catalog",
+        "priority": 1,
+        "mode": "rss_and_json_feeds",
+        "enabled": true
+      }
+    ],
+    "kids": [
+      {
+        "id": "tmdb_kids",
+        "priority": 1,
+        "base_url": "https://api.themoviedb.org/3",
+        "language": "ru-RU",
+        "certifications_allowlist": [
+          "0+",
+          "6+",
+          "G",
+          "PG",
+          "TV-Y",
+          "TV-Y7",
+          "TV-G"
+        ],
+        "genres_include": [16, 10751],
+        "enabled": true
+      },
+      {
+        "id": "yts_kids",
+        "type": "yts",
+        "priority": 2,
+        "base_url": "https://movies-api.accel.li/api/v2",
+        "genre": "animation",
+        "shelf_title": "Детям: анимация YTS",
+        "certifications_allowlist": [
+          "0+",
+          "6+",
+          "G",
+          "PG",
+          "TV-Y",
+          "TV-Y7",
+          "TV-G"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "kitsu_kids",
+        "type": "kitsu",
+        "priority": 3,
+        "base_url": "https://kitsu.io/api/edge",
+        "shelf_title": "Детям: аниме Kitsu",
+        "certifications_allowlist": [
+          "0+",
+          "6+",
+          "G",
+          "PG",
+          "TV-Y",
+          "TV-Y7",
+          "TV-G"
+        ],
+        "enabled": true
+      }
+    ],
+    "concerts": [
+      {
+        "id": "dailymotion_concerts",
+        "type": "dailymotion",
+        "priority": 1,
+        "base_url": "https://api.dailymotion.com",
+        "player_base_url": "https://www.dailymotion.com",
+        "query": "live concert",
+        "enabled": true
+      }
+    ],
+    "clips": [
+      {
+        "id": "dailymotion_clips",
+        "type": "dailymotion",
+        "priority": 1,
+        "base_url": "https://api.dailymotion.com",
+        "player_base_url": "https://www.dailymotion.com",
+        "query": "music video",
+        "enabled": true
+      }
+    ]
+  },
+  "torrent_providers": {
+    "aggregators": [
+      {
+        "id": "jacred_local",
+        "type": "jacred",
+        "priority": 1,
+        "enabled": true,
+        "categories": ["movies", "series", "doramas", "kids"]
+      },
+      {
+        "id": "prowlarr_local",
+        "type": "prowlarr",
+        "priority": 2,
+        "enabled": true,
+        "categories": ["movies", "series", "doramas", "kids", "adult"]
+      }
+    ],
+    "preconfigured_indexers": [
+      {
+        "id": "rutracker",
+        "categories": ["movies", "series", "doramas", "kids"],
+        "lang": "ru",
+        "priority": 1,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "rutor",
+        "categories": ["movies", "series", "kids"],
+        "lang": "ru",
+        "priority": 1,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "kinozal",
+        "categories": ["movies", "series", "doramas", "kids"],
+        "lang": "ru",
+        "priority": 2,
+        "needs_auth": true,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "nnmclub",
+        "categories": ["movies", "series", "kids"],
+        "lang": "ru",
+        "priority": 2,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "megapeer",
+        "categories": ["movies", "series"],
+        "lang": "ru",
+        "priority": 3,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "nyaa",
+        "categories": ["doramas", "anime"],
+        "lang": "multi",
+        "priority": 1,
+        "needs_auth": false,
+        "mirror_strategy": "direct"
+      },
+      {
+        "id": "1337x",
+        "categories": ["movies", "series"],
+        "lang": "en",
+        "priority": 3,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "yts",
+        "categories": ["movies"],
+        "lang": "en",
+        "priority": 4,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "torrentgalaxy",
+        "categories": ["movies", "series"],
+        "lang": "en",
+        "priority": 4,
+        "needs_auth": false,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "pornolab",
+        "categories": ["adult"],
+        "lang": "ru",
+        "priority": 1,
+        "isolated_vault": true,
+        "needs_auth": true,
+        "mirror_strategy": "auto"
+      },
+      {
+        "id": "sukebei_nyaa",
+        "categories": ["adult"],
+        "lang": "multi",
+        "priority": 2,
+        "isolated_vault": true,
+        "needs_auth": false,
+        "mirror_strategy": "direct"
+      }
+    ]
+  },
+  "http_balancers": [
+    {
+      "id": "kodik",
+      "priority": 1,
+      "categories": ["doramas", "series", "movies", "kids"],
+      "supports_dub_selection": true,
+      "supports_subtitles": true,
+      "base_url": "https://kodik-api.com",
+      "player_host": "https://kodikplayer.com",
+      "token_env": "KODIK_TOKEN",
+      "enabled": true
+    },
+    {
+      "id": "rezka_adapter",
+      "priority": 2,
+      "categories": ["movies", "series", "doramas", "kids"],
+      "supports_dub_selection": true,
+      "mirror_auto_resolve": true,
+      "base_url": "https://rezka.ag",
+      "mirrors": ["https://hdrezka.ag", "https://hdrezka-home.tv"],
+      "cookie_env": "REZKA_COOKIE",
+      "enabled": true
+    },
+    {
+      "id": "collaps_adapter",
+      "priority": 3,
+      "categories": ["movies", "series", "kids"],
+      "supports_hls": true,
+      "base_url": "https://api.bhcesh.me",
+      "embed_host": "https://api.luxembd.ws",
+      "origin": "https://kinokrad.my",
+      "token_env": "COLLAPS_TOKEN",
+      "enabled": true
+    },
+    {
+      "id": "alloha_adapter",
+      "priority": 4,
+      "categories": ["movies", "series"],
+      "supports_hls": true,
+      "base_url": "https://apbugall.org/v2",
+      "link_host": "https://torso-as.stloadi.live",
+      "token_env": "ALLOHA_TOKEN",
+      "secret_token_env": "ALLOHA_SECRET_TOKEN",
+      "enabled": true
+    }
+  ],
+  "ai_series_sources": {
+    "adapter": "native_rss_and_oembed_extractor",
+    "ai_subtitle_translation": {
+      "enabled": true,
+      "target_language": "ru",
+      "provider_mode": "configurable_llm_or_local_endpoint"
+    },
+    "feeds": [
+      {
+        "id": "ai_cinema_rss_1",
+        "name": "Curious Refuge — AI Cinema & Short Films",
+        "type": "youtube_channel_rss",
+        "tags": ["AI Film", "AI Cinema"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UClnFtyUEaxQOCd1s5NKYGFA"
+      },
+      {
+        "id": "ai_series_playlist_1",
+        "name": "AI Short Films | AISTLabs — Episodic AI Series",
+        "type": "youtube_playlist_rss",
+        "tags": ["AI-Series", "Episodes"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?playlist_id=PLeoqn3D1xO4M"
+      },
+      {
+        "id": "ai_independent_json",
+        "name": "Independent AI Cinema — Curated JSON Feed",
+        "type": "json_feed",
+        "tags": ["Independent", "4K"],
+        "enabled": true,
+        "url": "https://raw.githubusercontent.com/thodstein/omnicinema/main/backend/config/feeds/ai_independent.json"
+      }
+    ]
+  },
+  "iptv_sources": {
+    "auto_refresh_hours": 6,
+    "failover_by_channel_name": true,
+    "epg_xmltv_urls": [
+      "https://iptvx.one/epg/epg.xml.gz",
+      "https://epg.it999.ru/edem.xml.gz"
+    ],
+    "playlists": [
+      {
+        "id": "iptv_primary_ru",
+        "name": "Primary RU/CIS Free M3U8",
+        "priority": 1,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/countries/ru.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_world_movies_sport",
+        "name": "International Cinema & Sports",
+        "priority": 2,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/categories/movies.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_backup_general",
+        "name": "Backup General Channels (iptv-org)",
+        "priority": 3,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/categories/general.m3u",
+        "enabled": true
+      }
+    ],
+    "acestream_engine": {
+      "enabled": false,
+      "endpoint": "http://acestream:6878"
+    }
+  },
+  "media_feeds": {
+    "concerts": [
+      {
+        "id": "yt_npr_music",
+        "name": "NPR Music — Tiny Desk Concerts",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC4eYXhJI4-7wSWc8UNRwD4A",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_kexp",
+        "name": "KEXP — Live Sessions",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC3I2GFN_F8WudD_2jUZbojA",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_audiotree",
+        "name": "Audiotree — Live Sessions",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCWjmAUHmajb1-eo5WKk_22A",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_cercle",
+        "name": "Cercle — Live DJ Sets",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "DJ"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCPKT_csvP72boVX0XrMtagQ",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_colors",
+        "name": "COLORS — Live Sessions",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC2Qw1dzXDBAZPwS7zm37g8g",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_boiler_room",
+        "name": "Boiler Room — Live Sets",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "DJ"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCGBpxWJr9FNOcFYA5GkKrMg",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_arte_concert",
+        "name": "ARTE Concert — Live Performances",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Live"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC-smeLB9AnOTeypr1YyjJ3A",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_domino",
+        "name": "Domino Recording Co. — Sessions",
+        "type": "youtube_channel_rss",
+        "tags": ["Концерты", "Indie"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCA8xMhX1DfxA8UKsfjn9vQg",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      }
+    ],
+    "clips": [
+      {
+        "id": "yt_postmodern_jukebox",
+        "name": "Postmodern Jukebox — Music Clips",
+        "type": "youtube_channel_rss",
+        "tags": ["Клипы", "Music"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCORIeT1hk6tYBuntEXsguLg",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_pomplamoose",
+        "name": "Pomplamoose — Music Clips",
+        "type": "youtube_channel_rss",
+        "tags": ["Клипы", "Music"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCSiPjfAJBgbFlIUsxOWpK0w",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      },
+      {
+        "id": "yt_vevo",
+        "name": "Vevo — Official Music Videos",
+        "type": "youtube_channel_rss",
+        "tags": ["Клипы", "Music"],
+        "enabled": true,
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC2pmfLm7iq6Ov1UwYrWYkZA",
+        "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
+      }
+    ]
+  },
+  "subtitle_sources": [
+    {
+      "id": "opensubtitles_v3",
+      "type": "stremio_addons",
+      "base_url": "https://opensubtitles-v3.strem.io",
+      "priority": 1,
+      "enabled": true
+    }
+  ],
+  "localization": {
+    "enabled": true,
+    "target_language": "ru",
+    "default_source_language": "en",
+    "translation": {
+      "engine": "bergamot",
+      "allow_download": false,
+      "fallback_to_bergamot": true,
+      "llm": {
+        "enabled": false,
+        "base_url": "https://api.openai.com/v1",
+        "base_url_env": "LLM_TRANSLATION_BASE_URL",
+        "api_key_env": "LLM_TRANSLATION_API_KEY",
+        "model": "",
+        "timeout_ms": 45000,
+        "max_batch": 16,
+        "max_batch_chars": 6000,
+        "max_retries": 1
+      },
+      "models": [
+        {
+          "from": "en",
+          "to": "ru"
+        }
+      ]
+    },
+    "tts": {
+      "engine": "piper",
+      "default_voice": "ru-irinia-medium",
+      "allow_download": true,
+      "binaries": [
+        {
+          "os": "windows",
+          "version": "1.9.2",
+          "url": "https://github.com/thodstein/omnicinema/releases/download/piper-engine-1.9.2/piper-1.9.2-windows-amd64.zip",
+          "sha256": "f444bed22143188a72eb4cbdeafc94270f5eb5f57f98a0c5fca2f5e60c82912b",
+          "archive": "zip",
+          "exe": "piper_exe.exe",
+          "espeak_data": "espeak-ng-data",
+          "max_archive_bytes": 67108864,
+          "max_extracted_bytes": 268435456
+        },
+        {
+          "os": "linux",
+          "version": "1.9.2",
+          "url": "https://github.com/thodstein/omnicinema/releases/download/piper-engine-1.9.2/piper-1.9.2-linux-amd64.tar.gz",
+          "sha256": "82c3abae8d69d33df42bfd7a941c150ace575c849a4b865a26aa05ecf2cc128c",
+          "archive": "tar.gz",
+          "exe": "piper_exe",
+          "espeak_data": "espeak-ng-data",
+          "max_archive_bytes": 67108864,
+          "max_extracted_bytes": 268435456
+        }
+      ],
+      "voices": [
+        {
+          "id": "ru-irinia-medium",
+          "language": "ru",
+          "archive_url": "https://github.com/rhasspy/piper/releases/download/v0.0.2/voice-ru-irinia-medium.tar.gz",
+          "sha256": "897b62f170faee38f21d0bc36411164166ae351977e898b6cf33f6206890b55f",
+          "binary": "external"
+        },
+        {
+          "id": "ru_RU-denis-medium",
+          "language": "ru",
+          "model_url": "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/ru/ru_RU/denis/medium/ru_RU-denis-medium.onnx",
+          "config_url": "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/ru/ru_RU/denis/medium/ru_RU-denis-medium.onnx.json",
+          "model_sha256": "879bc365cb14d1380e3f5ed6044162ccf54c99f6161871569b7f830aec3ce841",
+          "config_sha256": "5891b94580ae739a8cdc5d17591db6800333f85164d13599aca893883d99b9eb",
+          "binary": "external"
+        },
+        {
+          "id": "ru_RU-dmitri-medium",
+          "language": "ru",
+          "model_url": "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx",
+          "config_url": "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json",
+          "model_sha256": "9ed9941bac7373f2ec1be36627e0e71a349a59ca5522d4363fd50701db05193a",
+          "config_sha256": "c3741c9c1558fc38e902fd80d39155c32a7d019d7d17e3a43eac66b7bd3fbe09",
+          "binary": "external"
+        },
+        {
+          "id": "ru_RU-natasha-medium",
+          "language": "ru",
+          "model_url": "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/ru/ru_RU/natasha/medium/ru_RU-natasha-medium.onnx",
+          "config_url": "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/ru/ru_RU/natasha/medium/ru_RU-natasha-medium.onnx.json",
+          "model_sha256": "e8b6fda373e043e0e45d806c92eb782aec3b92e7c04633f44eecde6cd9538b7e",
+          "config_sha256": "f3d579337ceba34873c7ef473c522eb83d00587e09863b7991afdc886846e64c",
+          "binary": "external"
+        }
+      ]
+    },
+    "limits": {
+      "max_cues": 3000,
+      "max_subtitle_bytes": 1048576,
+      "max_jobs": 2,
+      "job_ttl_hours": 24,
+      "tts_workers": 2,
+      "tts_concurrency": 2,
+      "max_clip_seconds": 30,
+      "max_audio_bytes": 268435456
+    }
+  },
+  "intro_markers": {
+    "enabled": true,
+    "provider": "theintrodb",
+    "base_url": "https://api.theintrodb.org/v2",
+    "timeout_ms": 4500,
+    "cache_ttl_minutes": 720
+  },
+  "adult_vault_sources": {
+    "isolated": true,
+    "require_vault_token": true,
+    "disable_disk_thumbnail_cache": true,
+    "disable_global_history": true,
+    "torrent_indexers": ["pornolab", "sukebei_nyaa"],
+    "http_adapters": ["eporner_tube"],
+    "tube_adapters": [
+      {
+        "id": "eporner_tube",
+        "type": "eporner",
+        "base_url": "https://www.eporner.com/api/v2",
+        "enabled": true
+      }
+    ]
+  }
+}

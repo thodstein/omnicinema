@@ -973,6 +973,46 @@ build releases`. Создан **новый релиз `build-49`** «OmniCinema 
   `.../releases/download/build-49/...`; `releases/latest/download/omnicinema_update.json` (HTTP 200) и
   `releases/download/auto-latest/omnicinema_update.json` отдают тот же манифест, APK `HEAD` → HTTP 200.
 
+### 2026-12-30 — автономный режим: встроенный полный Go Hub (Android + Windows), без ручной настройки
+
+- **Проблема:** первый запуск APK/Windows открывал онбординг «Подключите Go Hub» и оставался пустым без отдельного
+  сервера; донорское оформление/каталог/функции не были видны без ручного URL/токена.
+- **Backend:** `HUB_BIND_HOST` (loopback-привязка для sidecar, `Config.Addr` через `net.JoinHostPort`),
+  `OMNICINEMA_DISABLE_SQLITE=1` (на Android ModernC SQLite вызывает заблокированный seccomp syscall `lstat` → SIGSYS;
+  отключается только персистентный SQLite, все API/провайдеры/функции работают на in-memory TTL-кэшах),
+  `OMNICINEMA_EMBEDDED=1` — stdin-watchdog: EOF stdin (родитель закрыт/упал) инициирует graceful shutdown.
+- **Flutter:** `core/embedded_hub.dart` + `embedded_hub_io.dart`/`stub`; `assets/hub/sources.manifest.json`;
+  `main.dart` при первом запуске/loopback-адресе сам стартует встроенный Hub, сохраняет `baseUrl`/`token` в
+  `SharedPreferencesHubSettingsStore` + secure storage, ждёт `/api/v1/health`; `AppLifecycleListener`/`dispose`
+  останавливают sidecar. Токены провайдеров передаются `--dart-define=OMNI_TMDB_API_KEY/OMNI_KODIK_TOKEN/
+OMNI_COLLAPS_TOKEN/OMNI_ALLOHA_TOKEN/OMNI_VAULT_TOKEN` (GitHub Secrets; значения `TMDB_API_KEY`, `KODIK_TOKEN`,
+  `COLLAPS_TOKEN`, `ALLOHA_TOKEN`, `VAULT_TOKEN` заданы в secrets репозитория), затем в env дочернего Hub.
+- **Android:** `EmbeddedHubBridge.kt` в `MainActivity` (MethodChannel `.../embedded_hub`): свободный loopback-порт,
+  запуск `nativeLibraryDir/libomnicinema_hub.so` с `HUB_BIND_HOST=127.0.0.1`, `OMNICINEMA_DISABLE_SQLITE=1`,
+  `OMNICINEMA_EMBEDDED=1`; `onDestroy`/stop закрывают stdin и ждут процесс. `build.gradle.kts`:
+  `keepDebugSymbols` для `libomnicinema_hub.so`. CI Android-джоба ставит Go + NDK и собирает полный Hub под
+  `arm64-v8a`, `armeabi-v7a`, `x86_64` с `CGO_ENABLED=1` NDK clang API 29 (нужен libc DNS); `jniLibs/` в `.gitignore`.
+- **Windows:** CI Windows-джоба ставит Go и кладёт `omnicinema-hub.exe` (полный `cmd/hub`, `-trimpath -ldflags "-s -w"`)
+  в `Release/` рядом с `OmniCinema.exe`; Dart запускает его с loopback-портом/токеном/манифестом и закрывает по EOF
+  stdin. Web/PWA, как и раньше, использует внешний Hub (браузер не может запустить Go-процесс).
+- **Документация/обвязка:** `docs/02_ARCHITECTURE.md` §1.3, `README.md`, `AGENTS.md`, `docs/10_BACKLOG.md`,
+  `docs/04_UI_UX_AND_PROFILES.md`, skill `omnicinema-release`, `embedded_hub_test.dart`; CI guards проверяет
+  `cmp backend/config/sources.manifest.json apps/client/assets/hub/sources.manifest.json`.
+- **Проверки (локально):** Go `gofmt`/`go vet`/`go test ./... -count=1` PASS (37 пакетов); Flutter `dart format` 0,
+  `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **191/191 PASS** (новый `embedded_hub_test.dart`);
+  `node scripts/oc-guard.mjs all` 7/7; prettier/plugin syntax PASS.
+- **LIVE QA Android (эмулятор `lansync36`, x86_64 debug APK с `libomnicinema_hub.so` x86_64):** после `pm clear`
+  приложение без настройки запускает встроенный Hub (лог: manifest 1.1.0, 20 провайдеров, Kodik/Collaps/Alloha/Rezka
+  балансеры зарегистрированы, TMDB-ключ подхвачен), UI сразу показывает витрины: ИИ-сериалы 8, Концерты 38, Клипы 38,
+  Фильмы YTS 48, Аниме 64, Детям 25 (всего 221 карточка), без онбординга; `am force-stop` завершает и дочерний
+  `libomnicinema_hub.so` (watchdog stdin). На локальном эмуляторе TMDB не резолвится из-за отравленного DNS хоста
+  (`api.themoviedb.org → ::1`), поэтому витрины собраны key-free провайдерами.
+- **LIVE QA Windows sidecar:** `omnicinema-hub.exe` с env встроенного режима (`127.0.0.1:18096`, SQLite включён):
+  `/health` — 15/18 `ok`, `/localization/config` — enabled, 4 голоса; `/catalog/home` — 6 витрин / 204 карточки;
+  закрытие stdin → процесс завершился (graceful).
+- **CI/релиз:** после push — новый `build-<N>` с встроенным Hub в APK (все ABI) и Windows zip; результат фиксируется
+  ниже в журнале.
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

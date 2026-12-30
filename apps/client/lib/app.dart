@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:ui' show AppExitResponse;
+
 import 'package:material_ui/material_ui.dart';
 
+import 'core/embedded_hub.dart';
 import 'data/library_repository.dart';
 import 'features/account/account_controller.dart';
 import 'features/catalog/catalog_controller.dart';
@@ -29,6 +33,7 @@ class OmniCinemaApp extends StatefulWidget {
     this.isTvOverride,
     this.themeController,
     this.playbackPreferencesStore,
+    this.embeddedHub,
   });
 
   final UpdateController updateController;
@@ -43,6 +48,7 @@ class OmniCinemaApp extends StatefulWidget {
   final bool? isTvOverride;
   final ThemeController? themeController;
   final PlaybackPreferencesStore? playbackPreferencesStore;
+  final EmbeddedHubLauncher? embeddedHub;
 
   @override
   State<OmniCinemaApp> createState() => _OmniCinemaAppState();
@@ -51,10 +57,18 @@ class OmniCinemaApp extends StatefulWidget {
 class _OmniCinemaAppState extends State<OmniCinemaApp> {
   late ThemeController _theme;
   late bool _ownsTheme;
+  AppLifecycleListener? _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(
+      onExitRequested: () async {
+        await widget.embeddedHub?.stop();
+        return AppExitResponse.exit;
+      },
+      onDetach: () => unawaited(widget.embeddedHub?.stop()),
+    );
     final injected = widget.themeController;
     if (injected != null) {
       _theme = injected;
@@ -67,7 +81,9 @@ class _OmniCinemaAppState extends State<OmniCinemaApp> {
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     if (_ownsTheme) _theme.dispose();
+    unawaited(widget.embeddedHub?.stop());
     super.dispose();
   }
 

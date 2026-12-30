@@ -39,6 +39,8 @@ apps/client/android/local.properties
 apps/client/android/key.properties
 apps/client/android/app/*.jks
 apps/client/android/app/*.keystore
+# Generated in CI: embedded Go Hub binaries per Android ABI
+apps/client/android/app/src/main/jniLibs/
 apps/client/ios/Pods/
 apps/client/ios/.symlinks/
 apps/client/macos/Pods/

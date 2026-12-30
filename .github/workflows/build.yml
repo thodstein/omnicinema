@@ -62,6 +62,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Repository guards (Rust CLI)
         run: node scripts/oc-guard.mjs all
+      - name: Embedded manifest asset is in sync
+        run: cmp backend/config/sources.manifest.json apps/client/assets/hub/sources.manifest.json
       - name: OpenCode plugin syntax
         run: node .opencode/plugin-syntax-check.cjs .opencode/plugins/*.ts
       - name: Docs & harness formatting
@@ -114,8 +116,17 @@ jobs:
     env:
       APP_VERSION: ${{ needs.meta.outputs.version }}
       APP_BUILD: ${{ needs.meta.outputs.build }}
+      OMNI_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
+      OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
+      OMNI_ALLOHA_TOKEN: ${{ secrets.ALLOHA_TOKEN }}
+      OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -142,27 +153,59 @@ jobs:
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 is not configured; release APKs use the runner debug key and in-app updates will require reinstalling."
           fi
+      - name: Build embedded Go Hub (Android ABIs)
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          NDK_DIR="$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$NDK_DIR" ]; then
+            SDKMANAGER="$(ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n1 || true)"
+            if [ -z "$SDKMANAGER" ]; then echo "Android NDK and sdkmanager not found"; exit 1; fi
+            yes | "$SDKMANAGER" "ndk;28.2.13676358" >/dev/null || true
+            NDK_DIR="$SDK_ROOT/ndk/28.2.13676358"
+          fi
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          OUT="../apps/client/android/app/src/main/jniLibs"
+          mkdir -p "$OUT/arm64-v8a" "$OUT/armeabi-v7a" "$OUT/x86_64"
+          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$TOOLCHAIN/aarch64-linux-android29-clang" \
+            go build -trimpath -ldflags "-s -w" -o "$OUT/arm64-v8a/libomnicinema_hub.so" ./cmd/hub
+          CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 CC="$TOOLCHAIN/armv7a-linux-androideabi29-clang" \
+            go build -trimpath -ldflags "-s -w" -o "$OUT/armeabi-v7a/libomnicinema_hub.so" ./cmd/hub
+          CGO_ENABLED=1 GOOS=android GOARCH=amd64 CC="$TOOLCHAIN/x86_64-linux-android29-clang" \
+            go build -trimpath -ldflags "-s -w" -o "$OUT/x86_64/libomnicinema_hub.so" ./cmd/hub
+          ls -lh "$OUT"/*/libomnicinema_hub.so
       - name: Build Android APKs
         working-directory: apps/client
         run: |
           set -euo pipefail
           flutter pub get
+          COMMON_DEFINES=()
+          add_define() { if [ -n "${2:-}" ]; then COMMON_DEFINES+=("--dart-define=$1=$2"); fi; }
+          add_define OMNI_TMDB_API_KEY "${OMNI_TMDB_API_KEY:-}"
+          add_define OMNI_KODIK_TOKEN "${OMNI_KODIK_TOKEN:-}"
+          add_define OMNI_COLLAPS_TOKEN "${OMNI_COLLAPS_TOKEN:-}"
+          add_define OMNI_ALLOHA_TOKEN "${OMNI_ALLOHA_TOKEN:-}"
+          add_define OMNI_VAULT_TOKEN "${OMNI_VAULT_TOKEN:-}"
 
           # Mobile split APKs (TZ M6: armeabi-v7a + arm64-v8a)
           flutter build apk --release --split-per-abi \
-            --build-name="$APP_VERSION" --build-number="$APP_BUILD" --dart-define=OMNI_VARIANT=mobile
+            --build-name="$APP_VERSION" --build-number="$APP_BUILD" \
+            "${COMMON_DEFINES[@]}" --dart-define=OMNI_VARIANT=mobile
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/OmniCinema-android-arm64-v8a.apk
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/OmniCinema-android-armeabi-v7a.apk
 
           # Universal mobile APK — the asset used by the in-app updater
           flutter build apk --release \
-            --build-name="$APP_VERSION" --build-number="$APP_BUILD" --dart-define=OMNI_VARIANT=mobile
+            --build-name="$APP_VERSION" --build-number="$APP_BUILD" \
+            "${COMMON_DEFINES[@]}" --dart-define=OMNI_VARIANT=mobile
           cp build/app/outputs/flutter-apk/app-release.apk dist/OmniCinema-android-universal.apk
 
           # Android TV (Leanback) APK — same manifest, TV variant defines leanback UI
           flutter build apk --release \
-            --build-name="$APP_VERSION" --build-number="$APP_BUILD" --dart-define=OMNI_VARIANT=tv
+            --build-name="$APP_VERSION" --build-number="$APP_BUILD" \
+            "${COMMON_DEFINES[@]}" --dart-define=OMNI_VARIANT=tv
           cp build/app/outputs/flutter-apk/app-release.apk dist/OmniCinema-android-tv.apk
 
           ls -lh dist
@@ -180,8 +223,17 @@ jobs:
     env:
       APP_VERSION: ${{ needs.meta.outputs.version }}
       APP_BUILD: ${{ needs.meta.outputs.build }}
+      OMNI_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
+      OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
+      OMNI_ALLOHA_TOKEN: ${{ secrets.ALLOHA_TOKEN }}
+      OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -191,7 +243,17 @@ jobs:
         working-directory: apps/client
         run: |
           flutter pub get
-          flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD"
+          $defines = @()
+          if ($env:OMNI_TMDB_API_KEY) { $defines += "--dart-define=OMNI_TMDB_API_KEY=$env:OMNI_TMDB_API_KEY" }
+          if ($env:OMNI_KODIK_TOKEN) { $defines += "--dart-define=OMNI_KODIK_TOKEN=$env:OMNI_KODIK_TOKEN" }
+          if ($env:OMNI_COLLAPS_TOKEN) { $defines += "--dart-define=OMNI_COLLAPS_TOKEN=$env:OMNI_COLLAPS_TOKEN" }
+          if ($env:OMNI_ALLOHA_TOKEN) { $defines += "--dart-define=OMNI_ALLOHA_TOKEN=$env:OMNI_ALLOHA_TOKEN" }
+          if ($env:OMNI_VAULT_TOKEN) { $defines += "--dart-define=OMNI_VAULT_TOKEN=$env:OMNI_VAULT_TOKEN" }
+          flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD" @defines
+      - name: Build embedded Go Hub sidecar
+        working-directory: backend
+        run: |
+          go build -trimpath -ldflags "-s -w" -o ../apps/client/build/windows/x64/runner/Release/omnicinema-hub.exe ./cmd/hub
       - name: Package Windows x64 zip
         shell: pwsh
         run: |

@@ -689,9 +689,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      _kidsMode
-                          ? 'Только безопасный контент для детей.'
-                          : 'Каталог, поиск и потоки из вашего Go Hub.',
+                      _kidsMode ? 'Только безопасный контент для детей.' : 'Каталог, поиск, источники и плеер — всё в одном приложении.',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),

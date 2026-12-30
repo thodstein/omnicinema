@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -102,6 +103,15 @@ func run() error {
 
 	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Embedded sidecar life-cycle: the mobile/desktop client keeps the child's
+	// stdin pipe open; EOF means the parent exited (even on a crash), so the
+	// local Hub shuts down gracefully and releases its port/SQLite handles.
+	if strings.TrimSpace(os.Getenv("OMNICINEMA_EMBEDDED")) == "1" {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			stop()
+		}()
+	}
 
 	// Health tracker + background checker (interval from the manifest, Q1).
 	tracker := health.NewTracker(policy.MaxConsecutiveFailuresBeforeDemote, health.DefaultCooldown)
@@ -163,25 +173,34 @@ func run() error {
 	}
 	resolver := streams.NewResolver(searchers, tracker, probeTimeout)
 	// Persistent SQLite cache (ModernC, no CGO): resolve results survive restarts.
-	cacheStore, cacheErr := cache.Open(cfg.CacheDBPath)
-	if cacheErr != nil {
-		logger.Warn("SQLite-кэш недоступен, используется только in-memory кэш", zap.Error(cacheErr))
+	// Embedded Android disables it explicitly: Android seccomp blocks legacy
+	// syscalls used by modernc's musl libc, while all API features keep working
+	// with the in-memory TTL caches.
+	var cacheStore *cache.Store
+	if cfg.DisableSQLiteCache {
+		logger.Info("SQLite-кэш отключён (OMNICINEMA_DISABLE_SQLITE=1), используется in-memory кэш")
 	} else {
-		resolver.WithCacheStore(cacheStore)
-		catalogService.WithCacheStore(cacheStore)
-		go func() {
-			ticker := time.NewTicker(time.Hour)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-rootCtx.Done():
-					_ = cacheStore.Close()
-					return
-				case <-ticker.C:
-					_, _ = cacheStore.DeleteExpired(rootCtx)
+		var cacheErr error
+		cacheStore, cacheErr = cache.Open(cfg.CacheDBPath)
+		if cacheErr != nil {
+			logger.Warn("SQLite-кэш недоступен, используется только in-memory кэш", zap.Error(cacheErr))
+		} else {
+			resolver.WithCacheStore(cacheStore)
+			catalogService.WithCacheStore(cacheStore)
+			go func() {
+				ticker := time.NewTicker(time.Hour)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-rootCtx.Done():
+						_ = cacheStore.Close()
+						return
+					case <-ticker.C:
+						_, _ = cacheStore.DeleteExpired(rootCtx)
+					}
 				}
-			}
-		}()
+			}()
+		}
 	}
 	// Key-free HTTP/MP4 fallback balancer + declarative HTTP/HLS balancers
 	// (Kodik, Rezka, Collaps, Alloha) from the manifest.

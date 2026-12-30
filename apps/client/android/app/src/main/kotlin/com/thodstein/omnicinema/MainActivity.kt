@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
 import androidx.core.content.FileProvider
+import com.thodstein.omnicinema.hub.EmbeddedHubBridge
 import com.thodstein.omnicinema.vpn.VpnBridge
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -18,11 +19,20 @@ import java.io.File
 class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val UPDATER_CHANNEL = "com.thodstein.omnicinema/updater"
+        private const val EMBEDDED_HUB_CHANNEL = "com.thodstein.omnicinema/embedded_hub"
     }
+
+    private var embeddedHub: EmbeddedHubBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        val hubBridge = EmbeddedHubBridge(applicationContext)
+        embeddedHub = hubBridge
+        MethodChannel(messenger, EMBEDDED_HUB_CHANNEL).setMethodCallHandler { call, result ->
+            hubBridge.handle(call, result)
+        }
 
         VpnBridge.attach(this, messenger) { intent ->
             startActivityForResult(intent, VpnBridge.CONSENT_REQUEST_CODE)
@@ -139,6 +149,11 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (error: Exception) {
             result.error("INSTALL_FAILED", "Не удалось запустить установщик: ${error.message}", null)
         }
+    }
+
+    override fun onDestroy() {
+        embeddedHub?.stop()
+        super.onDestroy()
     }
 
     // FlutterActivity receives the VpnService consent dialog result here.

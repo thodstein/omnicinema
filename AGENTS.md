@@ -68,6 +68,12 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
 - Подпись Android: секреты репозитория `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
   `ANDROID_KEY_PASSWORD` (локальный бэкап ключа — `C:\Users\thods\.config\omnicinema\`, вне репозитория; не терять —
   без него обновления APK поверх установленного приложения не подпишутся).
+- Автономный режим: Android APK и Windows zip несут полный встроенный Go Hub (`android/.../jniLibs/<abi>/libomnicinema_hub.so`
+  собирается в CI и игнорируется git; `windows/.../Release/omnicinema-hub.exe`), клиент сам запускает его на
+  `127.0.0.1` и автосохраняет подключение; манифест-ассет `apps/client/assets/hub/sources.manifest.json` синхронизирован
+  с `backend/config/sources.manifest.json` (проверка `cmp` в CI). Токены встроенного Hub — GitHub Secrets
+  `TMDB_API_KEY`, `KODIK_TOKEN`, `COLLAPS_TOKEN`, `ALLOHA_TOKEN`, `VAULT_TOKEN` → `--dart-define=OMNI_*` → env sidecar;
+  в репозиторий не попадают.
 - Обновления в приложении: «Настройки → Обновления → Проверить обновления» (только по кнопке); манифест и файлы
   доступны через зеркала (jsDelivr → raw → GitHub Releases, gh-proxy-зеркала), проверка SHA-256.
 - Встроенный VPN: движок **sing-box libbox** (v1.15 + AmneziaWG/MASQUE/XHTTP, `libbox.aar` + `libgojni.so` arm64-v8a)

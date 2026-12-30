@@ -10,6 +10,7 @@ import 'api/omni_hub_client.dart';
 import 'app.dart';
 import 'core/app_version.dart';
 import 'core/biometric_verifier.dart';
+import 'core/embedded_hub.dart';
 import 'core/secret_store.dart';
 import 'data/app_database_opener.dart';
 import 'data/library_repository.dart';
@@ -69,9 +70,26 @@ Future<void> main() async {
   );
   await accountController.init();
 
+  final hubStore = SharedPreferencesHubSettingsStore(preferences: preferences);
+  final savedHubSettings = await hubStore.load();
+  final embeddedHub = createEmbeddedHubLauncher();
+  if (shouldAutoStartEmbeddedHub(
+    hasConnection: savedHubSettings.hasConnection,
+    baseUrl: savedHubSettings.baseUrl,
+  )) {
+    final embeddedInfo = await embeddedHub.start();
+    if (embeddedInfo != null) {
+      await hubStore.save(
+        savedHubSettings.copyWith(
+          baseUrl: embeddedInfo.baseUrl,
+          token: embeddedInfo.token,
+        ),
+      );
+    }
+  }
   final localizationController = LocalizationController(
     api: LocalizationApi(client: http.Client()),
-    store: SharedPreferencesHubSettingsStore(preferences: preferences),
+    store: hubStore,
   );
   await localizationController.init();
   final vpnController = VpnController(
@@ -121,6 +139,7 @@ Future<void> main() async {
       vaultController: vaultController,
       themeController: themeController,
       playbackPreferencesStore: playbackPreferencesStore,
+      embeddedHub: embeddedHub,
     ),
   );
 }

@@ -37,9 +37,14 @@ description: "Релиз и CI/CD OmniCinema: версионирование, а
   - `hub` — `gofmt -l .`, `go vet ./...`, `go test ./...`, `docker build -t omnicinema-hub:ci backend`;
   - `client-test` — `dart format --set-exit-if-changed`, `flutter analyze --no-pub`, `flutter test --no-pub`;
   - `android` — подпись из секретов (`ANDROID_KEYSTORE_BASE64` → `android/app/upload-keystore.jks` +
-    `android/key.properties`), сборка split APK (`arm64-v8a`, `armeabi-v7a`), universal APK, Android TV APK
-    (`--dart-define=OMNI_VARIANT=tv`);
-  - `windows` — `flutter build windows --release` → `OmniCinema-windows-x64.zip`;
+    `android/key.properties`), сборка встроенного полного Go Hub под `arm64-v8a`/`armeabi-v7a`/`x86_64`
+    (`CGO_ENABLED=1`, NDK API 29 clang → `jniLibs/<abi>/libomnicinema_hub.so`), сборка split APK
+    (`arm64-v8a`, `armeabi-v7a`), universal APK, Android TV APK (`--dart-define=OMNI_VARIANT=tv`); токены источников
+    передаются `--dart-define=OMNI_*` из GitHub Secrets (`TMDB_API_KEY`, `KODIK_TOKEN`, `COLLAPS_TOKEN`,
+    `ALLOHA_TOKEN`, `VAULT_TOKEN`);
+  - `windows` — Go sidecar `omnicinema-hub.exe` в `Release/`, `flutter build windows --release` с теми же
+    `--dart-define=OMNI_*` → `OmniCinema-windows-x64.zip`; приложение автоматически запускает встроенный Hub на
+    `127.0.0.1` (без ручной настройки);
   - `web` — `flutter build web --release --no-web-resources-cdn` → `OmniCinema-web-pwa.zip`;
   - `publish` — `scripts/generate_update_manifest.mjs` → `omnicinema_update.json` + `SHA256SUMS.txt`; для main/кнопки
     создаётся **новый релиз** `build-<N>` (заголовок с номером сборки, `--latest`, манифест ссылается на его тег) и
@@ -48,8 +53,9 @@ description: "Релиз и CI/CD OmniCinema: версионирование, а
     `build-*` чистятся (остаются 8 последних).
 - Секреты CI: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
   (заданы в репозитории; локальный бэкап — `C:\Users\thods\.config\omnicinema\`, вне git). Без стабильного ключа
-  обновления Android APK поверх установленного приложения не подпишутся. `UPDATE_MIRROR_TEMPLATES` (variable) —
-  переопределение списка зеркал (`{url}`).
+  обновления Android APK поверх установленного приложения не подпишутся. Для встроенного Hub заданы также
+  `TMDB_API_KEY`, `KODIK_TOKEN`, `COLLAPS_TOKEN`, `ALLOHA_TOKEN`, `VAULT_TOKEN` (→ `OMNI_*` dart-define).
+  `UPDATE_MIRROR_TEMPLATES` (variable) — переопределение списка зеркал (`{url}`).
 - Подробности формата манифеста, зеркал и клиентского апдейтера — `docs/08_UPDATES_AND_VPN.md`.
 - Проверка релиза: `gh api repos/thodstein/omnicinema/releases?per_page=5 --jq '.[]|{tag_name,published_at,prerelease}'`
   (новый `build-<N>` должен быть Latest; `auto-latest` — rolling-алиас), `gh release view build-<N> --json assets,body`

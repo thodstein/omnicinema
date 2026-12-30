@@ -30,6 +30,10 @@ PocketBase, `media_kit`, встроенный VPN и генератор проф
   релиз по тегу `vX.Y.Z`) с `omnicinema_update.json`.
 - Автообновление в приложении («Настройки → Обновления → Проверить обновления») работает через зеркала даже без VPN;
   встроенный VPN (Android libbox / desktop sidecar) и генератор профилей WARP/Worker/PAC — в «Настройках».
+- **Работает сразу после установки:** в Android APK и Windows zip встроен полный Go Hub (все источники, балансеры,
+  IPTV, RU-локализация, Vault) — приложение само запускает его локально на `127.0.0.1`, поэтому не нужно вручную
+  поднимать сервер и вводить URL/токен. Внешний Hub из Docker Compose остаётся опцией для Web/PWA и общей
+  медиасерверной конфигурации (TorrServer/Prowlarr/JacRed/PocketBase).
 
 ## Возможности клиента
 
@@ -63,7 +67,9 @@ cd backend; go vet ./...; go test ./...
 cd apps/client; flutter analyze --no-pub; flutter test --no-pub
 ```
 
-Сервисный контур (нужен Docker):
+Android APK и Windows x64 из релиза уже содержат встроенный Go Hub и работают автономно. Сервисный контур (нужен
+Docker) — опционально для TorrServer (торрент-стриминг), Prowlarr/JacRed, PocketBase-синхронизации и внешнего Hub
+для Web/PWA:
 
 ```powershell
 Copy-Item .env.example .env   # заполнить токены и ключи
