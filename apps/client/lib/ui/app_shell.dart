@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_config.dart';
@@ -11,12 +12,15 @@ import '../features/localization/localization_controller.dart';
 import '../features/profiles/profile_controller.dart';
 import '../features/settings/playback_preferences.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/settings/tv_preferences.dart';
 import '../features/updates/update_controller.dart';
 import '../features/vault/vault_controller.dart';
 import '../features/vpn/vpn_controller.dart';
 import 'home_screen.dart';
 import 'layout_detector.dart';
+import 'screensaver_controller.dart';
 import 'theme_controller.dart';
+import 'tv_screensaver_overlay.dart';
 
 /// Adaptive application shell: BottomNavigationBar (Mobile), NavigationRail
 /// (Desktop) and a large-focus Leanback layout for Android TV.
@@ -35,6 +39,8 @@ class AppShell extends StatefulWidget {
     this.isTvOverride,
     this.themeController,
     this.playbackPreferencesStore,
+    this.tvPreferencesController,
+    this.screensaverTimeoutOverride,
   });
 
   final UpdateController updateController;
@@ -50,12 +56,22 @@ class AppShell extends StatefulWidget {
   final ThemeController? themeController;
   final PlaybackPreferencesStore? playbackPreferencesStore;
 
+  /// Optional shared TV preferences controller; when omitted the shell owns a
+  /// SharedPreferences-backed one.
+  final TvPreferencesController? tvPreferencesController;
+
+  /// Test/embedded override of the screensaver idle timeout.
+  final Duration? screensaverTimeoutOverride;
+
   @override
   State<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends State<AppShell> {
   int _index = 0;
+  late TvPreferencesController _tvPrefs;
+  late bool _ownsTvPrefs;
+  late TvScreensaverController _screensaver;
 
   static const _destinations =
       <({String label, IconData icon, IconData selectedIcon})>[
@@ -75,6 +91,60 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     widget.profileController?.addListener(_onProfileChanged);
+    widget.vaultController?.addListener(_onVaultChanged);
+    _initTvPreferences();
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
+  }
+
+  void _initTvPreferences() {
+    final injected = widget.tvPreferencesController;
+    _ownsTvPrefs = injected == null;
+    _tvPrefs = injected ?? TvPreferencesController();
+    if (_ownsTvPrefs) unawaited(_tvPrefs.init());
+    _screensaver = TvScreensaverController(
+      preferences: _tvPrefs,
+      timeoutOverride: widget.screensaverTimeoutOverride,
+    )..start();
+    _screensaver.setSuppressed(_vaultActive);
+  }
+
+  bool get _vaultActive {
+    final vault = widget.vaultController;
+    return vault != null &&
+        (vault.unlocked || vault.pinVerified || vault.tokenRequired);
+  }
+
+  void _onVaultChanged() {
+    final active = _vaultActive;
+    _screensaver.setSuppressed(active);
+    if (!active) _screensaver.registerActivity();
+  }
+
+  bool _onHardwareKey(KeyEvent event) {
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      if (_screensaver.visible) {
+        _screensaver.registerActivity();
+        return true;
+      }
+      _screensaver.registerActivity();
+    }
+    return false;
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _screensaver.registerActivity();
+  }
+
+  String _screensaverBackdrop() {
+    if (widget.profileController?.isKids ?? false) return '';
+    final catalog = widget.catalogController;
+    if (catalog == null) return '';
+    for (final shelf in catalog.shelves) {
+      for (final card in shelf.items) {
+        if (card.hasBackdrop) return card.backdropUrl;
+      }
+    }
+    return '';
   }
 
   @override
@@ -84,11 +154,27 @@ class _AppShellState extends State<AppShell> {
       oldWidget.profileController?.removeListener(_onProfileChanged);
       widget.profileController?.addListener(_onProfileChanged);
     }
+    if (oldWidget.vaultController != widget.vaultController) {
+      oldWidget.vaultController?.removeListener(_onVaultChanged);
+      widget.vaultController?.addListener(_onVaultChanged);
+      _screensaver.setSuppressed(_vaultActive);
+    }
+    if (oldWidget.tvPreferencesController != widget.tvPreferencesController ||
+        oldWidget.screensaverTimeoutOverride !=
+            widget.screensaverTimeoutOverride) {
+      _screensaver.dispose();
+      if (_ownsTvPrefs) _tvPrefs.dispose();
+      _initTvPreferences();
+    }
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     widget.profileController?.removeListener(_onProfileChanged);
+    widget.vaultController?.removeListener(_onVaultChanged);
+    _screensaver.dispose();
+    if (_ownsTvPrefs) _tvPrefs.dispose();
     super.dispose();
   }
 
@@ -114,6 +200,34 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final isTv = widget.isTvOverride ?? AppConfig.isTvVariant;
     final kidsMode = widget.profileController?.isKids ?? false;
+    return AnimatedBuilder(
+      animation: _screensaver,
+      builder: (context, _) => TvPreferencesScope(
+        controller: _tvPrefs,
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _onPointerDown,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _buildShell(context, isTv: isTv, kidsMode: kidsMode),
+              if (_screensaver.visible)
+                TvScreensaverOverlay(
+                  backdropUrl: _screensaverBackdrop(),
+                  onDismiss: _screensaver.registerActivity,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildShell(
+    BuildContext context, {
+    required bool isTv,
+    required bool kidsMode,
+  }) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final device = LayoutDetector.detect(
@@ -132,6 +246,7 @@ class _AppShellState extends State<AppShell> {
               profiles: widget.profileController,
               vault: widget.vaultController,
               playbackPreferencesStore: widget.playbackPreferencesStore,
+              tvPreferences: _tvPrefs,
             ),
             SettingsScreen(
               updateController: widget.updateController,

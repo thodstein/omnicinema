@@ -104,8 +104,67 @@ class MainActivity : FlutterFragmentActivity() {
                     window.attributes = attributes
                     result.success(null)
                 }
+                "setPreferredDisplayMode" -> {
+                    val refreshRate = call.argument<Double>("refreshRate")
+                    if (refreshRate == null || refreshRate <= 0.0) {
+                        result.error("BAD_ARGS", "refreshRate required", null)
+                    } else {
+                        result.success(applyPreferredDisplayMode(refreshRate))
+                    }
+                }
+                "clearPreferredDisplayMode" -> {
+                    clearPreferredDisplayMode()
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplay(): Display? =
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                windowManager.defaultDisplay
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun applyPreferredDisplayMode(refreshRate: Double): Boolean {
+        return try {
+            val modes =
+                currentDisplay()?.supportedModes?.filter { it.refreshRate > 0f }
+                    ?: return false
+            if (modes.isEmpty()) return false
+            var best: Display.Mode? = null
+            var bestDelta = Double.MAX_VALUE
+            for (mode in modes) {
+                val delta = kotlin.math.abs(mode.refreshRate.toDouble() - refreshRate)
+                if (delta < bestDelta) {
+                    bestDelta = delta
+                    best = mode
+                }
+            }
+            val chosen = best ?: return false
+            val attributes = window.attributes
+            attributes.preferredDisplayModeId = chosen.modeId
+            window.attributes = attributes
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun clearPreferredDisplayMode() {
+        try {
+            val attributes = window.attributes
+            attributes.preferredDisplayModeId = 0
+            window.attributes = attributes
+        } catch (_: Exception) {
+            // Some TV devices reject mode resets — keep the system default.
         }
     }
 

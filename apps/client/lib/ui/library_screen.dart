@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
@@ -8,10 +9,11 @@ import '../data/library_repository.dart';
 import '../features/player/playback_backend.dart' show formatPlaybackTime;
 import 'media_widgets.dart';
 
-enum _LibraryMode { continueWatching, history, favorites, watchLater }
+enum _LibraryMode { continueWatching, history, favorites, watchLater, statuses }
 
-/// Full personal library: continue watching, watch history, favorites and
-/// "watch later" — profile-scoped, offline-first (Drift).
+/// Full personal library: continue watching, watch history, favorites,
+/// "watch later" and viewing statuses — profile-scoped, offline-first (Drift),
+/// with JSON export/import.
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
     super.key,
@@ -35,7 +37,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
   List<WatchProgressData> _history = const [];
   List<Bookmark> _favorites = const [];
   List<Bookmark> _watchlist = const [];
+  List<Bookmark> _statusEntries = const [];
+  String _statusFilter = LibraryRepository.statusNone;
   bool _loading = true;
+  bool _transferBusy = false;
   String? _error;
 
   @override
@@ -68,6 +73,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
           limit: 200,
           listType: LibraryRepository.listWatchlist,
         ),
+        widget.library.listBookmarks(
+          widget.profileType,
+          limit: 500,
+          withStatusOnly: true,
+        ),
       ]);
       if (!mounted) return;
       setState(() {
@@ -75,6 +85,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _history = results[1] as List<WatchProgressData>;
         _favorites = results[2] as List<Bookmark>;
         _watchlist = results[3] as List<Bookmark>;
+        _statusEntries = results[4] as List<Bookmark>;
         _loading = false;
         _error = null;
       });
@@ -85,6 +96,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _error = 'Не удалось загрузить библиотеку: $e';
       });
     }
+  }
+
+  void _showSnack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(text)));
   }
 
   static (int, int) _parseEpisodeKey(String key) {
@@ -140,6 +157,33 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (mounted) await _load();
   }
 
+  Future<void> _setStatus(Bookmark entry, String status) async {
+    final next = entry.status == status ? LibraryRepository.statusNone : status;
+    try {
+      await widget.library.setBookmarkStatus(
+        widget.profileType,
+        entry.mediaId,
+        next,
+        title: entry.title,
+        mediaType: entry.mediaType,
+        posterUrl: entry.posterUrl,
+        category: entry.category,
+        imdbId: entry.imdbId,
+        year: entry.year,
+        listType: entry.listType,
+      );
+      if (!mounted) return;
+      _showSnack(
+        next == LibraryRepository.statusNone
+            ? 'Статус сброшен'
+            : 'Статус: ${LibraryRepository.statusLabel(next)}',
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) _showSnack('Не удалось изменить статус: $e');
+    }
+  }
+
   Future<void> _clearHistory() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -166,6 +210,38 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (mounted) await _load();
   }
 
+  Future<void> _exportLibrary() async {
+    if (_transferBusy) return;
+    setState(() => _transferBusy = true);
+    try {
+      final json = await widget.library.exportLibrary(widget.profileType);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) =>
+            _ExportLibraryDialog(json: json, profile: widget.profileType),
+      );
+    } catch (e) {
+      if (mounted) _showSnack('Не удалось экспортировать библиотеку: $e');
+    } finally {
+      if (mounted) setState(() => _transferBusy = false);
+    }
+  }
+
+  Future<void> _importLibrary() async {
+    if (_transferBusy) return;
+    final result = await showDialog<LibraryImportResult>(
+      context: context,
+      builder: (_) => _ImportLibraryDialog(
+        library: widget.library,
+        profileType: widget.profileType,
+      ),
+    );
+    if (result == null || !mounted) return;
+    _showSnack(result.summaryRu());
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -179,6 +255,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
               onPressed: () => unawaited(_clearHistory()),
               child: const Text('Очистить'),
             ),
+          IconButton(
+            key: const ValueKey('library-export-button'),
+            tooltip: 'Экспорт',
+            onPressed: _transferBusy ? null : () => unawaited(_exportLibrary()),
+            icon: const Icon(Icons.file_upload_outlined),
+          ),
+          IconButton(
+            key: const ValueKey('library-import-button'),
+            tooltip: 'Импорт',
+            onPressed: _transferBusy ? null : () => unawaited(_importLibrary()),
+            icon: const Icon(Icons.file_download_outlined),
+          ),
           IconButton(
             tooltip: 'Обновить',
             onPressed: _loading ? null : () => unawaited(_load()),
@@ -199,25 +287,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 segments: [
                   ButtonSegment(
                     value: _LibraryMode.continueWatching,
-                    icon: const Icon(Icons.play_circle_outline),
                     label: Text('Продолжить (${_continue.length})'),
                   ),
                   ButtonSegment(
                     value: _LibraryMode.history,
-                    icon: const Icon(Icons.history),
                     label: Text('История (${_history.length})'),
                   ),
                   ButtonSegment(
                     value: _LibraryMode.favorites,
-                    icon: const Icon(Icons.bookmark_outline),
                     label: Text('Избранное (${_favorites.length})'),
                   ),
                   if (!isKids)
                     ButtonSegment(
                       value: _LibraryMode.watchLater,
-                      icon: const Icon(Icons.watch_later_outlined),
                       label: Text('Позже (${_watchlist.length})'),
                     ),
+                  ButtonSegment(
+                    value: _LibraryMode.statuses,
+                    label: Text('Статусы (${_statusEntries.length})'),
+                  ),
                 ],
                 selected: {_mode},
                 onSelectionChanged: (selection) =>
@@ -236,9 +324,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   color: theme.colorScheme.errorContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(
-                  _error!,
-                  style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: TextStyle(
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: const ValueKey('library-retry-button'),
+                      onPressed: () => unawaited(_load()),
+                      child: const Text('Повторить'),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -288,6 +389,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
           emptyTitle: 'Список «Смотреть позже» пуст',
           emptySubtitle: 'Отмечайте тайтлы на будущее — они не пропадут и синхронизируются.',
         );
+      case _LibraryMode.statuses:
+        return _buildStatuses(context);
     }
   }
 
@@ -437,6 +540,84 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  Widget _buildStatuses(BuildContext context) {
+    final theme = Theme.of(context);
+    if (_loading && _statusEntries.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    if (_statusEntries.isEmpty) {
+      return _empty(
+        context,
+        icon: Icons.flag_outlined,
+        title: 'Статусы не заданы',
+        subtitle:
+            'Отметьте фильмы и сериалы как «Смотрю», «В планах», '
+            '«Просмотрено» или «Брошено» — они появятся здесь.',
+      );
+    }
+    final filtered = _statusFilter.isEmpty
+        ? _statusEntries
+        : _statusEntries
+              .where((entry) => entry.status == _statusFilter)
+              .toList(growable: false);
+    final counts = <String, int>{
+      for (final status in LibraryRepository.statusValues)
+        status: _statusEntries.where((e) => e.status == status).length,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              ChoiceChip(
+                key: const ValueKey('library-status-filter-all'),
+                label: Text('Все (${_statusEntries.length})'),
+                selected: _statusFilter.isEmpty,
+                onSelected: (_) => setState(
+                  () => _statusFilter = LibraryRepository.statusNone,
+                ),
+              ),
+              for (final status in LibraryRepository.statusValues)
+                ChoiceChip(
+                  key: ValueKey('library-status-filter-$status'),
+                  label: Text(
+                    '${LibraryRepository.statusLabel(status)} (${counts[status] ?? 0})',
+                  ),
+                  selected: _statusFilter == status,
+                  onSelected: (_) => setState(() => _statusFilter = status),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: filtered.isEmpty
+              ? _empty(
+                  context,
+                  icon: Icons.filter_alt_off_outlined,
+                  title: 'Нет тайтлов с этим статусом',
+                  subtitle:
+                      'Выберите другой статус или измените статус на карточке.',
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) => _bookmarkCard(
+                    context,
+                    filtered[index],
+                    theme: theme,
+                    emptyHint: false,
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildBookmarkList(
     BuildContext context, {
     required List<Bookmark> entries,
@@ -455,73 +636,368 @@ class _LibraryScreenState extends State<LibraryScreen> {
         subtitle: emptySubtitle,
       );
     }
+    final theme = Theme.of(context);
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
       itemCount: entries.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final entry = entries[index];
-        final card = _cardFromBookmark(entry);
-        return Card(
-          key: ValueKey('library-bookmark-${entry.key}'),
-          child: InkWell(
-            onTap: () => unawaited(_openBookmark(entry)),
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
-                children: [
-                  PosterArtwork(
-                    card: card,
-                    width: 56,
-                    height: 84,
-                    radius: 10,
-                    showRating: false,
-                    showAgeBadge: false,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          entry.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          [
-                            if (entry.mediaType.isNotEmpty) card.typeLabel,
-                            if (entry.year > 0) '${entry.year}',
-                            if (entry.listType ==
-                                LibraryRepository.listWatchlist)
-                              'Смотреть позже'
-                            else
-                              'Избранное',
-                          ].join(' • '),
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                              ),
-                        ),
-                      ],
+      itemBuilder: (context, index) =>
+          _bookmarkCard(context, entries[index], theme: theme, emptyHint: true),
+    );
+  }
+
+  Widget _bookmarkCard(
+    BuildContext context,
+    Bookmark entry, {
+    required ThemeData theme,
+    required bool emptyHint,
+  }) {
+    final card = _cardFromBookmark(entry);
+    final statusLabel = LibraryRepository.statusLabel(entry.status);
+    return Card(
+      key: ValueKey('library-bookmark-${entry.key}'),
+      child: InkWell(
+        onTap: () => unawaited(_openBookmark(entry)),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            children: [
+              PosterArtwork(
+                card: card,
+                width: 56,
+                height: 84,
+                radius: 10,
+                showRating: false,
+                showAgeBadge: false,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      entry.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Убрать из списка',
-                    onPressed: () => unawaited(_removeBookmark(entry)),
-                    icon: const Icon(Icons.delete_outline),
-                  ),
-                  const Icon(Icons.chevron_right),
+                    const SizedBox(height: 4),
+                    Text(
+                      [
+                        if (entry.mediaType.isNotEmpty) card.typeLabel,
+                        if (entry.year > 0) '${entry.year}',
+                        if (entry.listType == LibraryRepository.listWatchlist)
+                          'Смотреть позже'
+                        else
+                          'Избранное',
+                      ].join(' • '),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    if (statusLabel.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      MetaBadge(
+                        key: ValueKey('library-status-badge-${entry.key}'),
+                        label: statusLabel,
+                        icon: Icons.flag,
+                        color: theme.colorScheme.tertiary,
+                        filled: true,
+                      ),
+                    ] else if (!emptyHint) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Без статуса',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              PopupMenuButton<String>(
+                key: ValueKey('library-status-menu-${entry.key}'),
+                tooltip: 'Статус просмотра',
+                icon: Icon(
+                  entry.status.isEmpty ? Icons.flag_outlined : Icons.flag,
+                  color: entry.status.isEmpty
+                      ? theme.colorScheme.onSurfaceVariant
+                      : theme.colorScheme.tertiary,
+                ),
+                onSelected: (value) => unawaited(_setStatus(entry, value)),
+                itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
+                  for (final status in LibraryRepository.statusValues)
+                    PopupMenuItem<String>(
+                      value: status,
+                      child: Row(
+                        children: [
+                          Icon(
+                            entry.status == status
+                                ? Icons.radio_button_checked
+                                : Icons.radio_button_unchecked,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(LibraryRepository.statusLabel(status)),
+                        ],
+                      ),
+                    ),
+                  if (entry.status.isNotEmpty) ...[
+                    const PopupMenuDivider(),
+                    const PopupMenuItem<String>(
+                      value: LibraryRepository.statusNone,
+                      child: Text('Убрать статус'),
+                    ),
+                  ],
                 ],
               ),
-            ),
+              IconButton(
+                tooltip: 'Убрать из списка',
+                onPressed: () => unawaited(_removeBookmark(entry)),
+                icon: const Icon(Icons.delete_outline),
+              ),
+              const Icon(Icons.chevron_right),
+            ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ExportLibraryDialog extends StatelessWidget {
+  const _ExportLibraryDialog({required this.json, required this.profile});
+
+  final String json;
+  final String profile;
+
+  Future<void> _copy(BuildContext context) async {
+    await Clipboard.setData(ClipboardData(text: json));
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('JSON скопирован в буфер обмена')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      key: const ValueKey('library-export-dialog'),
+      title: const Text('Экспорт библиотеки'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Профиль «$profile» • формат 1 • прогресс, закладки и настройки',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 320),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    json,
+                    key: const ValueKey('library-export-json'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton.icon(
+          key: const ValueKey('library-copy-json-button'),
+          onPressed: () => unawaited(_copy(context)),
+          icon: const Icon(Icons.copy_outlined),
+          label: const Text('Скопировать в буфер'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Закрыть'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ImportLibraryDialog extends StatefulWidget {
+  const _ImportLibraryDialog({
+    required this.library,
+    required this.profileType,
+  });
+
+  final LibraryRepository library;
+  final String profileType;
+
+  @override
+  State<_ImportLibraryDialog> createState() => _ImportLibraryDialogState();
+}
+
+class _ImportLibraryDialogState extends State<_ImportLibraryDialog> {
+  final _controller = TextEditingController();
+  String _mode = LibraryRepository.importModeMerge;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final raw = _controller.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _error = 'Вставьте JSON библиотеки');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await widget.library.importLibrary(
+        widget.profileType,
+        raw,
+        importMode: _mode,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(result);
+    } on FormatException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } on ArgumentError catch (e) {
+      if (mounted) {
+        setState(
+          () => _error =
+              e.message?.toString() ?? 'Некорректные параметры импорта',
         );
-      },
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Не удалось импортировать: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final replacing = _mode == LibraryRepository.importModeReplace;
+    return AlertDialog(
+      key: const ValueKey('library-import-dialog'),
+      title: const Text('Импорт библиотеки'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Вставьте JSON, полученный через «Экспорт библиотеки». '
+                'Импорт выполняется в профиль «${widget.profileType}».',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('library-import-field'),
+                controller: _controller,
+                minLines: 5,
+                maxLines: 8,
+                enabled: !_busy,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                decoration: const InputDecoration(
+                  labelText: 'Вставьте JSON',
+                  alignLabelWithHint: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SegmentedButton<String>(
+                key: const ValueKey('library-import-mode-segmented'),
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: LibraryRepository.importModeMerge,
+                    label: Text('Объединить'),
+                  ),
+                  ButtonSegment(
+                    value: LibraryRepository.importModeReplace,
+                    label: Text('Заменить'),
+                  ),
+                ],
+                selected: {_mode},
+                onSelectionChanged: _busy
+                    ? null
+                    : (selection) => setState(() => _mode = selection.first),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                replacing
+                    ? 'Режим «Заменить»: текущие прогресс, закладки и '
+                          'настройки профиля будут удалены и заменены данными '
+                          'из JSON. Загрузки не затрагиваются.'
+                    : 'Режим «Объединить»: записи из JSON добавляются к текущим; '
+                          'более старые данные не перезаписывают новые (LWW).',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: replacing
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _error!,
+                  key: const ValueKey('library-import-error'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          key: const ValueKey('library-import-submit'),
+          onPressed: _busy ? null : () => unawaited(_submit()),
+          child: _busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Импортировать'),
+        ),
+      ],
     );
   }
 }

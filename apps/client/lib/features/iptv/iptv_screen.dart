@@ -6,13 +6,26 @@ import '../player/player_controller.dart';
 import 'iptv_controller.dart';
 import 'iptv_models.dart';
 
-/// IPTV channel list + EPG grid (channel × time) with failover mirrors and
-/// catch-up markers. Works with touch, mouse and D-Pad (focusable tiles).
+/// IPTV channel list + EPG grid (channel × time) with failover mirrors,
+/// catch-up markers and EPG reminders. Works with touch, mouse and D-Pad
+/// (focusable tiles).
 class IptvScreen extends StatefulWidget {
-  const IptvScreen({super.key, required this.controller, required this.onPlay});
+  const IptvScreen({
+    super.key,
+    required this.controller,
+    required this.onPlay,
+    this.clock,
+    this.reminderCheckInterval = const Duration(seconds: 30),
+  });
 
   final IptvController controller;
   final Future<void> Function(PlaybackRequest request) onPlay;
+
+  /// Injectable clock for deterministic reminder tests.
+  final DateTime Function()? clock;
+
+  /// How often due reminders are checked (default 30 s).
+  final Duration reminderCheckInterval;
 
   @override
   State<IptvScreen> createState() => _IptvScreenState();
@@ -22,24 +35,121 @@ class _IptvScreenState extends State<IptvScreen> {
   final _searchController = TextEditingController();
   bool _gridMode = false;
   DateTime _now = DateTime.now();
+  Timer? _reminderTimer;
 
   IptvController get _c => widget.controller;
+
+  DateTime _readNow() => (widget.clock ?? DateTime.now)();
 
   @override
   void initState() {
     super.initState();
-    unawaited(_c.init());
+    _now = _readNow();
+    unawaited(_initController());
+    _reminderTimer = Timer.periodic(
+      widget.reminderCheckInterval,
+      (_) => _onReminderTick(),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkDueReminders();
+    });
+  }
+
+  Future<void> _initController() async {
+    await _c.init();
+    if (!mounted) return;
+    _checkDueReminders();
   }
 
   @override
   void dispose() {
+    _reminderTimer?.cancel();
+    _reminderTimer = null;
     _searchController.dispose();
     super.dispose();
   }
 
+  void _onReminderTick() {
+    if (!mounted) return;
+    setState(() => _now = _readNow());
+    _checkDueReminders();
+  }
+
+  void _checkDueReminders() {
+    if (!mounted) return;
+    final now = _readNow();
+    final due = _c.takeDueReminders(now);
+    if (due.isEmpty) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    for (final reminder in due) {
+      final startsIn = reminder.start.difference(now);
+      final live = !reminder.start.isAfter(now);
+      final message = live
+          ? 'Сейчас в эфире: ${reminder.programTitle} на ${reminder.channelName}'
+          : 'Через ${_minutesUntilLabel(startsIn)}: '
+                '${reminder.programTitle} на ${reminder.channelName}';
+      messenger.showSnackBar(
+        SnackBar(
+          key: ValueKey('iptv-reminder-banner-${reminder.key}'),
+          duration: const Duration(seconds: 8),
+          content: Text(
+            message,
+            key: ValueKey('iptv-reminder-banner-text-${reminder.key}'),
+          ),
+          action: SnackBarAction(
+            label: 'Смотреть',
+            onPressed: () => unawaited(_playReminder(reminder)),
+          ),
+        ),
+      );
+    }
+  }
+
+  static String _minutesUntilLabel(Duration remaining) {
+    final minutes = (remaining.inSeconds / 60).ceil().clamp(1, 5);
+    final word = minutes == 1
+        ? 'минуту'
+        : (minutes >= 2 && minutes <= 4 ? 'минуты' : 'минут');
+    return '$minutes $word';
+  }
+
+  Future<void> _playReminder(IptvReminder reminder) async {
+    final channel = _c.channelById(reminder.channelId);
+    if (channel == null) {
+      _snack('Канал «${reminder.channelName}» не найден в текущем плейлисте');
+      return;
+    }
+    await _playLive(channel);
+  }
+
+  Future<void> _toggleReminder(IptvChannel channel, IptvProgram program) async {
+    final wasSet = _c.hasReminderForProgram(channel, program);
+    final nowSet = await _c.toggleReminder(channel, program);
+    if (!mounted) return;
+    if (nowSet) {
+      _snack(
+        'Напоминание установлено: ${program.title} — ${channel.name} '
+        'в ${_hm(program.start)}',
+      );
+    } else if (wasSet) {
+      _snack('Напоминание удалено: ${program.title}');
+    }
+  }
+
+  Future<void> _openRemindersSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _IptvRemindersSheet(controller: _c, clock: widget.clock),
+    );
+  }
+
   Future<void> _refresh() async {
-    setState(() => _now = DateTime.now());
+    setState(() => _now = _readNow());
     await _c.load();
+    if (mounted) _checkDueReminders();
   }
 
   Future<void> _playLive(IptvChannel channel) async {
@@ -179,14 +289,29 @@ class _IptvScreenState extends State<IptvScreen> {
                           ),
                         ],
                       ),
-                      if (_c.groups.isNotEmpty ||
-                          _c.recentChannels.isNotEmpty) ...[
+                      if (_c.channels.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         SizedBox(
                           height: 38,
                           child: ListView(
                             scrollDirection: Axis.horizontal,
                             children: [
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ActionChip(
+                                  key: const ValueKey('iptv-reminders-chip'),
+                                  avatar: const Icon(
+                                    Icons.notifications_active_outlined,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    'Напоминания '
+                                    '(${_c.upcomingReminders(_now).length})',
+                                  ),
+                                  onPressed: () =>
+                                      unawaited(_openRemindersSheet()),
+                                ),
+                              ),
                               Padding(
                                 padding: const EdgeInsets.only(right: 8),
                                 child: FilterChip(
@@ -449,12 +574,40 @@ class _IptvScreenState extends State<IptvScreen> {
                                 : 'Архив',
                             highlight: true,
                           ),
+                        if ((current != null &&
+                                _c.hasReminderForProgram(channel, current)) ||
+                            (next != null &&
+                                _c.hasReminderForProgram(channel, next)))
+                          _tag(
+                            context,
+                            'Напоминание установлено',
+                            highlight: true,
+                          ),
                       ],
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 4),
+              if (next != null)
+                IconButton(
+                  key: ValueKey(
+                    'iptv-remind-${channel.id}-${next.start.millisecondsSinceEpoch}',
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: _c.hasReminderForProgram(channel, next)
+                      ? 'Убрать напоминание'
+                      : 'Напомнить',
+                  onPressed: () => unawaited(_toggleReminder(channel, next)),
+                  icon: Icon(
+                    _c.hasReminderForProgram(channel, next)
+                        ? Icons.notifications_active
+                        : Icons.notifications_none,
+                    color: _c.hasReminderForProgram(channel, next)
+                        ? theme.colorScheme.tertiary
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
               IconButton(
                 key: ValueKey('iptv-fav-${channel.id}'),
                 tooltip: _c.isFavorite(channel.id)
@@ -706,6 +859,8 @@ class _IptvScreenState extends State<IptvScreen> {
       final fg = current
           ? theme.colorScheme.onPrimaryContainer
           : theme.colorScheme.onSurface;
+      final hasReminder = _c.hasReminderForProgram(channel, program);
+      final showRemindButton = !past && width >= 64;
       blocks.add(
         Positioned(
           left: left,
@@ -719,29 +874,64 @@ class _IptvScreenState extends State<IptvScreen> {
               borderRadius: BorderRadius.circular(8),
               onTap: () => unawaited(_onProgramTap(channel, program)),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
+                padding: const EdgeInsets.fromLTRB(8, 2, 2, 2),
+                child: Row(
                   children: [
-                    Text(
-                      program.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: fg,
-                        fontWeight: current ? FontWeight.w800 : FontWeight.w600,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            program.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: fg,
+                              fontWeight: current
+                                  ? FontWeight.w800
+                                  : FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '${_hm(program.start)}–${_hm(program.stop)}'
+                            '${canCatchup ? ' • архив' : ''}'
+                            '${hasReminder ? ' • напоминание' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: fg.withValues(alpha: 0.75),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    Text(
-                      '${_hm(program.start)}–${_hm(program.stop)}'
-                      '${canCatchup ? ' • архив' : ''}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: fg.withValues(alpha: 0.75),
+                    if (showRemindButton)
+                      IconButton(
+                        key: ValueKey(
+                          'iptv-epg-remind-${channel.id}-'
+                          '${program.start.millisecondsSinceEpoch}',
+                        ),
+                        style: IconButton.styleFrom(
+                          minimumSize: const Size(28, 28),
+                          padding: EdgeInsets.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        iconSize: 17,
+                        tooltip: hasReminder
+                            ? 'Убрать напоминание'
+                            : 'Напомнить',
+                        onPressed: () =>
+                            unawaited(_toggleReminder(channel, program)),
+                        icon: Icon(
+                          hasReminder
+                              ? Icons.notifications_active
+                              : Icons.notifications_none,
+                          color: hasReminder
+                              ? theme.colorScheme.tertiary
+                              : fg.withValues(alpha: 0.75),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -778,4 +968,147 @@ class _IptvScreenState extends State<IptvScreen> {
 
   static String _hm(DateTime value) =>
       '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+}
+
+/// Bottom sheet listing saved EPG reminders with removal.
+class _IptvRemindersSheet extends StatelessWidget {
+  const _IptvRemindersSheet({required this.controller, this.clock});
+
+  final IptvController controller;
+  final DateTime Function()? clock;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final now = (clock ?? DateTime.now)();
+        final reminders = controller.upcomingReminders(now);
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.82,
+            ),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              children: [
+                Text(
+                  'Напоминания (${reminders.length})',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'За 5 минут до начала передачи появится уведомление с '
+                  'кнопкой «Смотреть».',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (reminders.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.notifications_off_outlined,
+                          size: 44,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Напоминаний нет',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Нажмите на колокольчик у передачи в списке каналов '
+                          'или в сетке EPG, чтобы напомнить о ней.',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  for (final reminder in reminders)
+                    Card(
+                      key: ValueKey('iptv-reminder-${reminder.key}'),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                        child: Row(
+                          children: [
+                            Icon(
+                              reminder.start.isAfter(now)
+                                  ? Icons.notifications_active_outlined
+                                  : Icons.live_tv_outlined,
+                              color: theme.colorScheme.tertiary,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    reminder.programTitle.isEmpty
+                                        ? 'Передача без названия'
+                                        : reminder.programTitle,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.titleSmall,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${reminder.channelName} • '
+                                    '${_IptvScreenState._hm(reminder.start)}–'
+                                    '${_IptvScreenState._hm(reminder.stop)}'
+                                    '${reminder.start.isAfter(now) ? '' : ' • сейчас в эфире'}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              key: ValueKey(
+                                'iptv-reminder-remove-${reminder.key}',
+                              ),
+                              tooltip: 'Удалить напоминание',
+                              onPressed: () => unawaited(
+                                controller.removeReminder(
+                                  reminder.channelId,
+                                  reminder.startEpochMs,
+                                ),
+                              ),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Закрыть'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

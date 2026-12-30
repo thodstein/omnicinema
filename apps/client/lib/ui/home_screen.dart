@@ -26,6 +26,7 @@ import '../features/player/player_screen.dart';
 import '../features/profiles/pin_dialogs.dart';
 import '../features/profiles/profile_controller.dart';
 import '../features/settings/playback_preferences.dart';
+import '../features/settings/tv_preferences.dart';
 import '../features/iptv/iptv_prefs_store.dart';
 import '../features/vault/vault_controller.dart';
 import '../features/vault/vault_screen.dart';
@@ -49,10 +50,15 @@ class HomeScreen extends StatefulWidget {
     this.clipCache,
     this.playerControllerBuilder,
     this.playbackPreferencesStore,
+    this.tvPreferences,
   });
 
   final VoidCallback onOpenSettings;
   final PlaybackPreferencesStore? playbackPreferencesStore;
+
+  /// Shared TV/10-foot preferences (home row order/visibility); when omitted
+  /// the screen uses an in-memory default controller.
+  final TvPreferencesController? tvPreferences;
   final CatalogController? catalogController;
   final LocalizationController? localizationController;
   final LibraryRepository? library;
@@ -84,6 +90,10 @@ class _HomeScreenState extends State<HomeScreen> {
   LocalizationClipCache? _clipCache;
   int _hiddenVaultTaps = 0;
   Timer? _hiddenVaultTimer;
+  TvPreferencesController? _ownedTvPrefs;
+
+  TvPreferencesController get _tvPrefs =>
+      widget.tvPreferences ?? _ownedTvPrefs!;
 
   static const _seriesTypes = {'series', 'dorama', 'anime', 'ai_series'};
   static const _kidsCategories = <(String, String)>[
@@ -117,7 +127,28 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     widget.catalogController?.addListener(_onCatalogChanged);
     _libraryProfile = widget.catalogController?.profileType ?? 'standard';
+    _bindTvPreferences();
     unawaited(_reloadLibrary());
+  }
+
+  void _bindTvPreferences() {
+    widget.tvPreferences?.removeListener(_onTvPrefsChanged);
+    _ownedTvPrefs?.removeListener(_onTvPrefsChanged);
+    _ownedTvPrefs?.dispose();
+    _ownedTvPrefs = null;
+    final injected = widget.tvPreferences;
+    if (injected != null) {
+      injected.addListener(_onTvPrefsChanged);
+      return;
+    }
+    final owned = TvPreferencesController(store: MemoryTvPreferencesStore());
+    unawaited(owned.init());
+    owned.addListener(_onTvPrefsChanged);
+    _ownedTvPrefs = owned;
+  }
+
+  void _onTvPrefsChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -133,11 +164,18 @@ class _HomeScreenState extends State<HomeScreen> {
       _clipCache = null;
       unawaited(_reloadLibrary());
     }
+    if (oldWidget.tvPreferences != widget.tvPreferences) {
+      oldWidget.tvPreferences?.removeListener(_onTvPrefsChanged);
+      _bindTvPreferences();
+    }
   }
 
   @override
   void dispose() {
     widget.catalogController?.removeListener(_onCatalogChanged);
+    widget.tvPreferences?.removeListener(_onTvPrefsChanged);
+    _ownedTvPrefs?.removeListener(_onTvPrefsChanged);
+    _ownedTvPrefs?.dispose();
     _hiddenVaultTimer?.cancel();
     _searchController.dispose();
     _searchFocus.dispose();
@@ -303,6 +341,15 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     if (mounted) await _reloadLibrary();
+  }
+
+  Future<void> _openHomeRowsSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _HomeRowsSheet(controller: _tvPrefs),
+    );
   }
 
   void _openBrowse(String title, List<MediaCard> items) {
@@ -721,6 +768,12 @@ class _HomeScreenState extends State<HomeScreen> {
                           onPressed: () => unawaited(_openLibrary()),
                           icon: const Icon(Icons.collections_bookmark_outlined),
                         ),
+                      IconButton.filledTonal(
+                        key: const ValueKey('home-customize-rows-button'),
+                        tooltip: 'Настроить ряды',
+                        onPressed: () => unawaited(_openHomeRowsSettings()),
+                        icon: const Icon(Icons.tune),
+                      ),
                       if (widget.downloads != null)
                         IconButton.filledTonal(
                           tooltip: 'Офлайн-загрузки',
@@ -776,8 +829,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       hero,
                       const SizedBox(height: 20),
                     ],
-                    _buildLibrarySections(context, c),
-                    _buildShelves(context, c),
+                    ..._buildHomeRows(context, c),
                   ],
                 ),
               ),
@@ -1316,158 +1368,155 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildLibrarySections(BuildContext context, CatalogController c) {
-    if (widget.library == null) return const SizedBox.shrink();
-    final sections = <Widget>[];
-    if (_libraryLoading &&
+  /// Builds the home rows in the order/visibility configured by
+  /// [TvPreferences] (continue watching, favorites, watch later, catalog
+  /// shelves). Empty library rows are skipped; loading shows a skeleton.
+  List<Widget> _buildHomeRows(BuildContext context, CatalogController c) {
+    final prefs = _tvPrefs.value;
+    final library = widget.library;
+    final libraryLoadingAndEmpty =
+        library != null &&
+        _libraryLoading &&
         _continueWatching.isEmpty &&
         _bookmarks.isEmpty &&
-        _watchlist.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.only(bottom: 18),
-        child: ShelfSkeleton(count: 4, cardWidth: 132, artworkHeight: 191),
-      );
+        _watchlist.isEmpty;
+    var skeletonShown = false;
+    final out = <Widget>[];
+    for (final row in prefs.rowOrder) {
+      if (!prefs.isRowVisible(row)) continue;
+      if (library != null &&
+          libraryLoadingAndEmpty &&
+          !skeletonShown &&
+          row != TvHomeRow.catalogShelves) {
+        skeletonShown = true;
+        out.add(
+          const Padding(
+            padding: EdgeInsets.only(bottom: 18),
+            child: ShelfSkeleton(count: 4, cardWidth: 132, artworkHeight: 191),
+          ),
+        );
+      }
+      switch (row) {
+        case TvHomeRow.continueWatching:
+          if (library != null && _continueWatching.isNotEmpty) {
+            out.add(_buildContinueSection(context));
+          }
+        case TvHomeRow.favorites:
+          if (library != null && _bookmarks.isNotEmpty) {
+            out.add(_buildBookmarkSection(context, bookmarks: _bookmarks));
+          }
+        case TvHomeRow.watchlist:
+          if (library != null && _watchlist.isNotEmpty) {
+            out.add(_buildBookmarkSection(context, bookmarks: _watchlist));
+          }
+        case TvHomeRow.catalogShelves:
+          out.add(_buildShelves(context, c));
+      }
     }
+    return out;
+  }
+
+  Widget _buildContinueSection(BuildContext context) {
     const cardWidth = 138.0;
     const artworkHeight = 200.0;
     const railHeight = artworkHeight + 82;
-    if (_continueWatching.isNotEmpty) {
-      sections.add(
-        Padding(
-          padding: const EdgeInsets.only(bottom: 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SectionHeader(
-                title: 'Продолжить просмотр',
-                actionLabel: 'Вся библиотека',
-                onAction: () => unawaited(_openLibrary()),
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
-                height: railHeight,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _continueWatching.length,
-                  separatorBuilder: (_, _) =>
-                      const SizedBox(width: OmniTheme.shelfGap),
-                  itemBuilder: (context, index) {
-                    final entry = _continueWatching[index];
-                    final card = _cardFromProgress(entry);
-                    final progress = entry.durationMs > 0
-                        ? (entry.positionMs / entry.durationMs).clamp(0.0, 1.0)
-                        : 0.0;
-                    final remaining = entry.durationMs > entry.positionMs
-                        ? Duration(
-                            milliseconds: entry.durationMs - entry.positionMs,
-                          )
-                        : Duration.zero;
-                    final (season, episode) = _parseEpisodeKey(
-                      entry.episodeKey,
-                    );
-                    return MediaPosterCard(
-                      key: ValueKey('continue-${entry.key}'),
-                      card: card,
-                      width: cardWidth,
-                      artworkHeight: artworkHeight,
-                      progress: progress,
-                      meta: progress > 0
-                          ? 'Осталось ${formatPlaybackTime(remaining)}'
-                          : 'Продолжить',
-                      onTap: () => unawaited(
-                        _openCard(card, season: season, episode: episode),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeader(
+            title: 'Продолжить просмотр',
+            actionLabel: 'Вся библиотека',
+            onAction: () => unawaited(_openLibrary()),
           ),
-        ),
-      );
-    }
-    if (_bookmarks.isNotEmpty) {
-      sections.add(
-        Padding(
-          padding: const EdgeInsets.only(bottom: 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SectionHeader(
-                title: 'Избранное',
-                actionLabel: 'Открыть',
-                onAction: () => unawaited(_openLibrary()),
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
-                height: railHeight,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _bookmarks.length,
-                  separatorBuilder: (_, _) =>
-                      const SizedBox(width: OmniTheme.shelfGap),
-                  itemBuilder: (context, index) {
-                    final entry = _bookmarks[index];
-                    final card = _cardFromBookmark(entry);
-                    return MediaPosterCard(
-                      key: ValueKey('favorite-${entry.key}'),
-                      card: card,
-                      width: cardWidth,
-                      artworkHeight: artworkHeight,
-                      meta: _cardMeta(card),
-                      onTap: () => unawaited(_openCard(card)),
-                    );
-                  },
-                ),
-              ),
-            ],
+          const SizedBox(height: 10),
+          SizedBox(
+            height: railHeight,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _continueWatching.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: OmniTheme.shelfGap),
+              itemBuilder: (context, index) {
+                final entry = _continueWatching[index];
+                final card = _cardFromProgress(entry);
+                final progress = entry.durationMs > 0
+                    ? (entry.positionMs / entry.durationMs).clamp(0.0, 1.0)
+                    : 0.0;
+                final remaining = entry.durationMs > entry.positionMs
+                    ? Duration(
+                        milliseconds: entry.durationMs - entry.positionMs,
+                      )
+                    : Duration.zero;
+                final (season, episode) = _parseEpisodeKey(entry.episodeKey);
+                return MediaPosterCard(
+                  key: ValueKey('continue-${entry.key}'),
+                  card: card,
+                  width: cardWidth,
+                  artworkHeight: artworkHeight,
+                  progress: progress,
+                  meta: progress > 0
+                      ? 'Осталось ${formatPlaybackTime(remaining)}'
+                      : 'Продолжить',
+                  onTap: () => unawaited(
+                    _openCard(card, season: season, episode: episode),
+                  ),
+                );
+              },
+            ),
           ),
-        ),
-      );
-    }
-    if (_watchlist.isNotEmpty) {
-      sections.add(
-        Padding(
-          padding: const EdgeInsets.only(bottom: 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SectionHeader(
-                title: 'Смотреть позже',
-                actionLabel: 'Открыть',
-                onAction: () => unawaited(_openLibrary()),
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
-                height: railHeight,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _watchlist.length,
-                  separatorBuilder: (_, _) =>
-                      const SizedBox(width: OmniTheme.shelfGap),
-                  itemBuilder: (context, index) {
-                    final entry = _watchlist[index];
-                    final card = _cardFromBookmark(entry);
-                    return MediaPosterCard(
-                      key: ValueKey('watchlist-${entry.key}'),
-                      card: card,
-                      width: cardWidth,
-                      artworkHeight: artworkHeight,
-                      meta: _cardMeta(card),
-                      onTap: () => unawaited(_openCard(card)),
-                    );
-                  },
-                ),
-              ),
-            ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBookmarkSection(
+    BuildContext context, {
+    required List<Bookmark> bookmarks,
+  }) {
+    const cardWidth = 138.0;
+    const artworkHeight = 200.0;
+    const railHeight = artworkHeight + 82;
+    final isWatchlist =
+        bookmarks.isNotEmpty &&
+        bookmarks.first.listType == LibraryRepository.listWatchlist;
+    final title = isWatchlist ? 'Смотреть позже' : 'Избранное';
+    final keyPrefix = isWatchlist ? 'watchlist' : 'favorite';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeader(
+            title: title,
+            actionLabel: 'Открыть',
+            onAction: () => unawaited(_openLibrary()),
           ),
-        ),
-      );
-    }
-    if (sections.isEmpty) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: sections,
+          const SizedBox(height: 10),
+          SizedBox(
+            height: railHeight,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: bookmarks.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: OmniTheme.shelfGap),
+              itemBuilder: (context, index) {
+                final entry = bookmarks[index];
+                final card = _cardFromBookmark(entry);
+                return MediaPosterCard(
+                  key: ValueKey('$keyPrefix-${entry.key}'),
+                  card: card,
+                  width: cardWidth,
+                  artworkHeight: artworkHeight,
+                  meta: _cardMeta(card),
+                  onTap: () => unawaited(_openCard(card)),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1475,7 +1524,12 @@ class _HomeScreenState extends State<HomeScreen> {
     if (c.loading && c.shelves.isEmpty) {
       return const Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [ShelfSkeleton(), SizedBox(height: 24), ShelfSkeleton()],
+        children: [
+          ShelfSkeleton(),
+          SizedBox(height: 24),
+          ShelfSkeleton(),
+          SizedBox(height: 20),
+        ],
       );
     }
     if (c.shelves.isEmpty) {
@@ -1722,6 +1776,7 @@ class _CardSheetState extends State<_CardSheet> {
   bool _bookmarkBusy = false;
   int _progressPositionMs = 0;
   String _streamFilter = 'all';
+  String _status = LibraryRepository.statusNone;
 
   static const _seriesTypes = {'series', 'dorama', 'anime', 'ai_series'};
 
@@ -1768,14 +1823,60 @@ class _CardSheetState extends State<_CardSheet> {
         card.id,
         episodeKey: episodeKey,
       );
+      final bookmark = await library.getBookmark(widget.profileType, card.id);
       if (!mounted) return;
       setState(() {
         _bookmarked = favorite;
         _inWatchlist = watchlist;
         _progressPositionMs = progress?.positionMs ?? 0;
+        _status = bookmark?.status ?? LibraryRepository.statusNone;
       });
     } catch (_) {
       // local storage errors do not block the card
+    }
+  }
+
+  Future<void> _setStatus(MediaCard card, String status) async {
+    final library = widget.library;
+    if (library == null || _bookmarkBusy) return;
+    final next = _status == status ? LibraryRepository.statusNone : status;
+    setState(() => _bookmarkBusy = true);
+    try {
+      await library.setBookmarkStatus(
+        widget.profileType,
+        card.id,
+        next,
+        title: card.title,
+        mediaType: card.mediaType,
+        posterUrl: card.posterUrl,
+        category: card.category,
+        imdbId: card.imdbId,
+        year: card.year,
+      );
+      if (!mounted) return;
+      final bookmark = await library.getBookmark(widget.profileType, card.id);
+      if (!mounted) return;
+      setState(() {
+        _status = bookmark?.status ?? next;
+        if (bookmark != null) {
+          _bookmarked = bookmark.listType == LibraryRepository.listFavorite;
+          _inWatchlist = bookmark.listType == LibraryRepository.listWatchlist;
+        }
+      });
+      widget.onLibraryChanged?.call();
+      final label = next == LibraryRepository.statusNone
+          ? 'Статус сброшен'
+          : 'Статус: ${LibraryRepository.statusLabel(next)}';
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(label)));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('Не удалось изменить статус: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _bookmarkBusy = false);
     }
   }
 
@@ -2047,6 +2148,46 @@ class _CardSheetState extends State<_CardSheet> {
                       ],
                     ),
                   ),
+                if (widget.library != null) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.flag_outlined,
+                        size: 18,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'В библиотеке: ${_status.isEmpty ? 'без статуса' : LibraryRepository.statusLabel(_status)}',
+                          key: const ValueKey('card-status-label'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final status in LibraryRepository.statusValues)
+                        ChoiceChip(
+                          key: ValueKey('card-status-$status'),
+                          label: Text(LibraryRepository.statusLabel(status)),
+                          selected: _status == status,
+                          onSelected: _bookmarkBusy
+                              ? null
+                              : (_) => unawaited(_setStatus(card, status)),
+                        ),
+                    ],
+                  ),
+                ],
                 if (card.genres.isNotEmpty && !card.hasBackdrop) ...[
                   const SizedBox(height: 8),
                   Wrap(
@@ -2387,5 +2528,121 @@ class _CardSheetState extends State<_CardSheet> {
     const mb = 1024 * 1024;
     if (bytes >= gb) return '${(bytes / gb).toStringAsFixed(2)} ГБ';
     return '${(bytes / mb).toStringAsFixed(0)} МБ';
+  }
+}
+
+/// Bottom sheet for reordering and hiding home rows (D-Pad friendly).
+class _HomeRowsSheet extends StatelessWidget {
+  const _HomeRowsSheet({required this.controller});
+
+  final TvPreferencesController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final prefs = controller.value;
+        final rows = prefs.rowOrder;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.85,
+            ),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              children: [
+                Text(
+                  'Ряды главного экрана',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Скрывайте и меняйте порядок рядов. Изменения сохраняются '
+                  'сразу и действуют на всех форм-факторах.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                for (var index = 0; index < rows.length; index++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Card(
+                      key: ValueKey('home-row-${rows[index].id}'),
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                rows[index].label,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              key: ValueKey('home-row-up-${rows[index].id}'),
+                              tooltip: 'Переместить выше',
+                              onPressed: index == 0
+                                  ? null
+                                  : () => unawaited(
+                                      controller.moveRow(rows[index], -1),
+                                    ),
+                              icon: const Icon(Icons.arrow_upward),
+                            ),
+                            IconButton(
+                              key: ValueKey('home-row-down-${rows[index].id}'),
+                              tooltip: 'Переместить ниже',
+                              onPressed: index == rows.length - 1
+                                  ? null
+                                  : () => unawaited(
+                                      controller.moveRow(rows[index], 1),
+                                    ),
+                              icon: const Icon(Icons.arrow_downward),
+                            ),
+                            Switch(
+                              key: ValueKey(
+                                'home-row-switch-${rows[index].id}',
+                              ),
+                              value: prefs.isRowVisible(rows[index]),
+                              onChanged: (value) => unawaited(
+                                controller.setRowVisible(rows[index], value),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      key: const ValueKey('home-rows-reset'),
+                      onPressed: () => unawaited(controller.resetRows()),
+                      icon: const Icon(Icons.restore),
+                      label: const Text('Сбросить'),
+                    ),
+                    const Spacer(),
+                    FilledButton(
+                      key: const ValueKey('home-rows-done'),
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Готово'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 }

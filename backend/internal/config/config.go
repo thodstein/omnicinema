@@ -34,6 +34,7 @@ type Config struct {
 	AllohaToken        string
 	AllohaSecretToken  string
 	AllohaPublicIP     string
+	HDVBToken          string
 }
 
 // Load reads configuration from the process environment and applies defaults
@@ -70,6 +71,7 @@ func FromLookup(get func(string) string) Config {
 		AllohaToken:        strings.TrimSpace(get("ALLOHA_TOKEN")),
 		AllohaSecretToken:  strings.TrimSpace(get("ALLOHA_SECRET_TOKEN")),
 		AllohaPublicIP:     strings.TrimSpace(get("ALLOHA_PUBLIC_IP")),
+		HDVBToken:          strings.TrimSpace(get("HDVB_TOKEN")),
 	}
 }
 

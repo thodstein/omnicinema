@@ -1,11 +1,16 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
+import 'design_tokens.dart';
 import 'theme.dart';
 
-/// Poster artwork with gradient scrim, rating/age badges and optional
-/// resume-progress bar. Used across home, browse, library and related rails.
-class PosterArtwork extends StatelessWidget {
+/// Poster artwork with a layered gradient placeholder, shimmer skeleton while
+/// the network poster loads, fade-in image, rating/age badges, optional
+/// resume-progress bar and a subtle glass frame. Used across home, browse,
+/// library and related rails.
+class PosterArtwork extends StatefulWidget {
   const PosterArtwork({
     super.key,
     required this.card,
@@ -28,54 +33,116 @@ class PosterArtwork extends StatelessWidget {
   final bool showScrim;
 
   @override
+  State<PosterArtwork> createState() => _PosterArtworkState();
+}
+
+class _PosterArtworkState extends State<PosterArtwork> {
+  bool _imageSettled = false;
+
+  @override
+  void didUpdateWidget(covariant PosterArtwork oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.card.posterUrl != widget.card.posterUrl) {
+      _imageSettled = false;
+    }
+  }
+
+  /// Drops the loading shimmer once the poster frame arrived or failed.
+  /// Called from [Image.frameBuilder]/[Image.errorBuilder] during build, so
+  /// the state update is deferred to the end of the frame.
+  void _markSettled() {
+    if (_imageSettled) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _imageSettled) return;
+      setState(() => _imageSettled = true);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final placeholder = Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            theme.colorScheme.primaryContainer.withValues(alpha: 0.7),
-            theme.colorScheme.surfaceContainerHighest,
-          ],
-        ),
-      ),
-      alignment: Alignment.center,
-      child: Icon(
-        card.mediaType == 'concert' || card.mediaType == 'clip'
-            ? Icons.music_video_outlined
-            : card.mediaType == 'iptv'
-            ? Icons.live_tv_outlined
-            : Icons.movie_outlined,
-        color: theme.colorScheme.onSurfaceVariant,
-        size: 34,
-      ),
-    );
-    final image = card.hasPoster
+    final palette = OmniTheme.paletteOf(context);
+    final card = widget.card;
+    final width = widget.width;
+    final height = widget.height;
+    final radius = widget.radius;
+    final progress = widget.progress;
+    final showRating = widget.showRating;
+    final showAgeBadge = widget.showAgeBadge;
+    final showScrim = widget.showScrim;
+    final rating = card.displayRating;
+    final borderRadius = BorderRadius.circular(radius);
+    final hasPoster = card.hasPoster;
+    final showLoading = hasPoster && !_imageSettled;
+    final image = hasPoster
         ? Image.network(
             card.posterUrl,
             width: width,
             height: height,
             fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => placeholder,
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+              if (frame != null || wasSynchronouslyLoaded) _markSettled();
+              if (wasSynchronouslyLoaded) return child;
+              return AnimatedOpacity(
+                opacity: frame == null ? 0 : 1,
+                duration: OmniMotion.medium,
+                curve: OmniMotion.standard,
+                child: child,
+              );
+            },
+            errorBuilder: (_, _, _) {
+              _markSettled();
+              return _PosterPlaceholder(
+                card: card,
+                palette: palette,
+                width: width,
+                height: height,
+                failed: true,
+              );
+            },
           )
-        : placeholder;
-    final rating = card.displayRating;
+        : null;
+    final ageLabel = card.ageRating.trim();
     return Semantics(
       label:
           '${card.title}${card.year > 0 ? ', ${card.year}' : ''}'
           '${rating > 0 ? ', рейтинг ${rating.toStringAsFixed(1)}' : ''}',
       image: true,
+      excludeSemantics: true,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: borderRadius,
         child: SizedBox(
           width: width,
           height: height,
           child: Stack(
             fit: StackFit.expand,
             children: [
-              image,
+              if (showLoading)
+                OmniShimmer(
+                  baseColor: palette.skeletonBase,
+                  highlightColor: palette.skeletonHighlight,
+                  child: _PosterPlaceholder(
+                    card: card,
+                    palette: palette,
+                    width: width,
+                    height: height,
+                  ),
+                )
+              else if (hasPoster)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: OmniTheme.posterPlaceholderGradient(palette),
+                  ),
+                )
+              else
+                _PosterPlaceholder(
+                  card: card,
+                  palette: palette,
+                  width: width,
+                  height: height,
+                ),
+              ?image,
               if (showScrim)
                 const DecoratedBox(
                   decoration: BoxDecoration(
@@ -91,55 +158,55 @@ class PosterArtwork extends StatelessWidget {
                 Positioned(
                   top: 6,
                   left: 6,
-                  child: Container(
+                  child: _ArtworkBadge(
+                    palette: palette,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 6,
                       vertical: 3,
                     ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.68),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
+                    radius: OmniRadii.badge,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.star_rounded,
                           size: 13,
-                          color: OmniTheme.amber,
+                          color: palette.ratingStar,
                         ),
                         const SizedBox(width: 2),
                         Text(
                           rating.toStringAsFixed(1),
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: palette.badgeForeground,
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
+                            height: 1.0,
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ],
                     ),
                   ),
                 ),
-              if (showAgeBadge && card.ageRating.trim().isNotEmpty)
+              if (showAgeBadge && ageLabel.isNotEmpty)
                 Positioned(
                   top: 6,
                   right: 6,
-                  child: Container(
+                  child: _ArtworkBadge(
+                    palette: palette,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 5,
                       vertical: 2,
                     ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.58),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
+                    radius: 6,
                     child: Text(
-                      card.ageRating.trim(),
-                      style: const TextStyle(
-                        color: Colors.white70,
+                      ageLabel,
+                      style: TextStyle(
+                        color: palette.badgeForeground.withValues(alpha: 0.88),
                         fontSize: 10,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
+                        height: 1.0,
+                        letterSpacing: 0.2,
                       ),
                     ),
                   ),
@@ -150,17 +217,40 @@ class PosterArtwork extends StatelessWidget {
                   right: 0,
                   bottom: 0,
                   child: ClipRRect(
-                    borderRadius: const BorderRadius.vertical(
-                      bottom: Radius.circular(OmniTheme.posterRadius),
+                    borderRadius: BorderRadius.vertical(
+                      bottom: Radius.circular(radius),
                     ),
                     child: LinearProgressIndicator(
-                      value: progress!.clamp(0.0, 1.0),
+                      value: progress.clamp(0.0, 1.0),
                       minHeight: 4,
                       backgroundColor: Colors.black45,
                       color: theme.colorScheme.secondary,
                     ),
                   ),
                 ),
+              // Glass frame and top sheen painted over the artwork.
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: borderRadius,
+                      border: Border.all(
+                        color: palette.posterBorder,
+                        width: 0.8,
+                      ),
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [0.0, 0.34],
+                        colors: [
+                          palette.posterSheen,
+                          palette.posterSheen.withValues(alpha: 0),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -169,8 +259,165 @@ class PosterArtwork extends StatelessWidget {
   }
 }
 
-/// Vertical poster card with title and optional meta line.
-class MediaPosterCard extends StatelessWidget {
+/// Layered gradient placeholder with media glyph and title initials.
+class _PosterPlaceholder extends StatelessWidget {
+  const _PosterPlaceholder({
+    required this.card,
+    required this.palette,
+    required this.width,
+    required this.height,
+    this.failed = false,
+  });
+
+  final MediaCard card;
+  final OmniPalette palette;
+  final double width;
+  final double height;
+  final bool failed;
+
+  @override
+  Widget build(BuildContext context) {
+    final glyph = palette.posterPlaceholderGlyph;
+    final initials = _posterInitials(card.title);
+    final shortest = math.min(width, height);
+    final icon = failed
+        ? Icons.hide_image_outlined
+        : _mediaTypeIcon(card.mediaType);
+    return ExcludeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: OmniTheme.posterPlaceholderGradient(palette),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(-0.7, -0.85),
+                  radius: 1.15,
+                  colors: [
+                    glyph.withValues(alpha: 0.20),
+                    glyph.withValues(alpha: 0),
+                  ],
+                ),
+              ),
+            ),
+            Center(
+              child: Padding(
+                padding: EdgeInsets.all(shortest * 0.12),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        icon,
+                        color: glyph,
+                        size: math.max(14, math.min(width * 0.30, 40)),
+                      ),
+                      if (initials.isNotEmpty) ...[
+                        SizedBox(height: shortest * 0.06),
+                        Text(
+                          initials,
+                          style: TextStyle(
+                            color: glyph,
+                            fontSize: math.max(11, math.min(width * 0.26, 44)),
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.0,
+                            height: 1.0,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Small translucent badge drawn over artwork (rating, age rating).
+class _ArtworkBadge extends StatelessWidget {
+  const _ArtworkBadge({
+    required this.palette,
+    required this.padding,
+    required this.radius,
+    required this.child,
+  });
+
+  final OmniPalette palette;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: palette.badgeBackground,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: palette.badgeBorder, width: 0.8),
+      ),
+      child: child,
+    );
+  }
+}
+
+IconData _mediaTypeIcon(String mediaType) {
+  switch (mediaType) {
+    case 'concert':
+    case 'clip':
+      return Icons.music_video_outlined;
+    case 'iptv':
+      return Icons.live_tv_outlined;
+    default:
+      return Icons.movie_outlined;
+  }
+}
+
+bool _isTitleGlyph(int rune) {
+  if (rune >= 0x30 && rune <= 0x39) return true;
+  if (rune >= 0x41 && rune <= 0x5A) return true;
+  if (rune >= 0x61 && rune <= 0x7A) return true;
+  // Cyrillic block (А-я, Ё, ё).
+  if (rune >= 0x0400 && rune <= 0x04FF) return true;
+  return false;
+}
+
+/// Up to two title initials shown inside poster placeholders
+/// ("Тестовый тайтл" → "ТТ", "Матрица" → "М").
+String _posterInitials(String title) {
+  final words = title
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((word) => word.isNotEmpty)
+      .toList(growable: false);
+  if (words.isEmpty) return '';
+  String firstGlyph(String word) {
+    for (final rune in word.runes) {
+      if (_isTitleGlyph(rune)) {
+        return String.fromCharCode(rune).toUpperCase();
+      }
+    }
+    return '';
+  }
+
+  final first = firstGlyph(words.first);
+  if (first.isEmpty) return '';
+  if (words.length == 1) return first;
+  final second = firstGlyph(words[1]);
+  return second.isEmpty ? first : '$first$second';
+}
+
+/// Vertical poster card with title, optional meta line, hover/focus
+/// animation and a visible D-Pad focus ring for TV/keyboard navigation.
+class MediaPosterCard extends StatefulWidget {
   const MediaPosterCard({
     super.key,
     required this.card,
@@ -193,57 +440,108 @@ class MediaPosterCard extends StatelessWidget {
   final bool highlight;
 
   @override
+  State<MediaPosterCard> createState() => _MediaPosterCardState();
+}
+
+class _MediaPosterCardState extends State<MediaPosterCard> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final height = artworkHeight ?? width * 1.45;
+    final palette = OmniTheme.paletteOf(context);
+    final height = widget.artworkHeight ?? widget.width * 1.45;
+    final hoveredInteractive = _hovered && widget.onTap != null;
+    final ringColor = _focused
+        ? palette.focusRing
+        : hoveredInteractive
+        ? theme.colorScheme.primary.withValues(alpha: 0.55)
+        : Colors.transparent;
+    final displayGlow = _focused
+        ? OmniTheme.focusGlow(palette)
+        : (hoveredInteractive || widget.highlight)
+        ? <BoxShadow>[
+            BoxShadow(
+              color: theme.colorScheme.primary.withValues(
+                alpha: widget.highlight ? 0.38 : 0.26,
+              ),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ]
+        : null;
     return SizedBox(
-      width: width,
+      width: widget.width,
       child: InkWell(
-        borderRadius: BorderRadius.circular(OmniTheme.posterRadius),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(OmniTheme.posterRadius),
-            boxShadow: highlight
-                ? [
-                    BoxShadow(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.35),
-                      blurRadius: 18,
-                      offset: const Offset(0, 6),
-                    ),
-                  ]
-                : null,
-          ),
+        borderRadius: BorderRadius.circular(OmniTheme.posterRadius + 2),
+        onTap: widget.onTap,
+        onHover: (value) {
+          if (_hovered != value) setState(() => _hovered = value);
+        },
+        onFocusChange: (value) {
+          if (_focused != value) setState(() => _focused = value);
+        },
+        child: AnimatedScale(
+          scale: _focused ? 1.035 : (hoveredInteractive ? 1.02 : 1.0),
+          duration: OmniMotion.fast,
+          curve: OmniMotion.standard,
+          alignment: Alignment.center,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              PosterArtwork(
-                card: card,
-                width: width,
-                height: height,
-                progress: progress,
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  PosterArtwork(
+                    card: widget.card,
+                    width: widget.width,
+                    height: height,
+                    progress: widget.progress,
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: AnimatedContainer(
+                        key: ValueKey('media-card-ring-${widget.card.id}'),
+                        duration: OmniMotion.fast,
+                        curve: OmniMotion.standard,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(
+                            OmniTheme.posterRadius,
+                          ),
+                          border: Border.all(
+                            color: ringColor,
+                            width: _focused
+                                ? OmniSizes.focusRingWidthStrong
+                                : OmniSizes.focusRingWidth,
+                          ),
+                          boxShadow: displayGlow,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
               Text(
-                card.title,
-                maxLines: titleMaxLines,
+                widget.card.title,
+                maxLines: widget.titleMaxLines,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontWeight: FontWeight.w700,
-                  height: 1.2,
+                  height: 1.25,
                 ),
               ),
-              if (meta != null && meta!.trim().isNotEmpty) ...[
-                const SizedBox(height: 2),
+              if (widget.meta != null && widget.meta!.trim().isNotEmpty) ...[
+                const SizedBox(height: 3),
                 Text(
-                  meta!,
+                  widget.meta!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
+                    height: 1.3,
                   ),
                 ),
               ],
@@ -255,7 +553,8 @@ class MediaPosterCard extends StatelessWidget {
   }
 }
 
-/// Section title row with an optional action button ("Все", "Открыть").
+/// Section title row with an accent hairline and an optional action button
+/// ("Все", "Открыть").
 class SectionHeader extends StatelessWidget {
   const SectionHeader({
     super.key,
@@ -276,23 +575,47 @@ class SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
+        Container(
+          width: 4,
+          height: 18,
+          margin: const EdgeInsets.only(right: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(OmniRadii.pill),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [theme.colorScheme.secondary, theme.colorScheme.primary],
+            ),
+          ),
+        ),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                title,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
+              Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               if (subtitle != null && subtitle!.trim().isNotEmpty)
-                Text(
-                  subtitle!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
             ],
@@ -321,7 +644,6 @@ class ShelfSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.surfaceContainerHigh;
     return SizedBox(
       height: artworkHeight + 44,
       child: ListView.separated(
@@ -329,38 +651,140 @@ class ShelfSkeleton extends StatelessWidget {
         physics: const NeverScrollableScrollPhysics(),
         itemCount: count,
         separatorBuilder: (_, _) => const SizedBox(width: OmniTheme.shelfGap),
-        itemBuilder: (_, index) => Column(
+        itemBuilder: (_, index) =>
+            PosterCardSkeleton(width: cardWidth, artworkHeight: artworkHeight),
+      ),
+    );
+  }
+}
+
+/// Shimmering placeholder of a single poster card (artwork + two text lines).
+class PosterCardSkeleton extends StatelessWidget {
+  const PosterCardSkeleton({
+    super.key,
+    required this.width,
+    required this.artworkHeight,
+    this.radius = OmniTheme.posterRadius,
+  });
+
+  final double width;
+  final double artworkHeight;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = OmniTheme.paletteOf(context);
+    final base = palette.skeletonBase;
+    return SizedBox(
+      width: width,
+      child: OmniShimmer(
+        baseColor: base,
+        highlightColor: palette.skeletonHighlight,
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: cardWidth,
+              width: width,
               height: artworkHeight,
               decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(OmniTheme.posterRadius),
+                color: base,
+                borderRadius: BorderRadius.circular(radius),
               ),
             ),
             const SizedBox(height: 8),
             Container(
-              width: cardWidth * 0.78,
+              width: width * 0.78,
               height: 11,
               decoration: BoxDecoration(
-                color: color,
+                color: base,
                 borderRadius: BorderRadius.circular(6),
               ),
             ),
             const SizedBox(height: 6),
             Container(
-              width: cardWidth * 0.48,
+              width: width * 0.48,
               height: 9,
               decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.7),
+                color: base,
                 borderRadius: BorderRadius.circular(6),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Sweeping highlight used by skeleton blocks. Runs only while mounted on
+/// loading surfaces, so settled content never keeps a ticker alive.
+class OmniShimmer extends StatefulWidget {
+  const OmniShimmer({
+    super.key,
+    required this.child,
+    this.baseColor,
+    this.highlightColor,
+    this.duration = OmniMotion.shimmer,
+  });
+
+  final Widget child;
+  final Color? baseColor;
+  final Color? highlightColor;
+  final Duration duration;
+
+  @override
+  State<OmniShimmer> createState() => _OmniShimmerState();
+}
+
+class _OmniShimmerState extends State<OmniShimmer>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: widget.duration)
+      ..repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant OmniShimmer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.duration != widget.duration) {
+      _controller.duration = widget.duration;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = OmniTheme.paletteOf(context);
+    final base = widget.baseColor ?? palette.skeletonBase;
+    final highlight = widget.highlightColor ?? palette.skeletonHighlight;
+    return AnimatedBuilder(
+      animation: _controller,
+      child: widget.child,
+      builder: (context, child) {
+        final shift = _controller.value * 3.0 - 1.5;
+        return ShaderMask(
+          blendMode: BlendMode.srcATop,
+          shaderCallback: (bounds) {
+            return LinearGradient(
+              begin: Alignment(shift - 0.9, 0),
+              end: Alignment(shift + 0.9, 0),
+              colors: [base, highlight, base],
+              stops: const [0.15, 0.5, 0.85],
+            ).createShader(bounds);
+          },
+          child: child,
+        );
+      },
     );
   }
 }
@@ -390,8 +814,13 @@ class MetaBadge extends StatelessWidget {
         color: filled
             ? fg.withValues(alpha: 0.18)
             : theme.colorScheme.surfaceContainerHigh.withValues(alpha: 0.82),
-        borderRadius: BorderRadius.circular(8),
-        border: filled ? Border.all(color: fg.withValues(alpha: 0.4)) : null,
+        borderRadius: BorderRadius.circular(OmniRadii.badge),
+        border: Border.all(
+          color: filled
+              ? fg.withValues(alpha: 0.4)
+              : theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+          width: 0.8,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -405,6 +834,7 @@ class MetaBadge extends StatelessWidget {
             style: theme.textTheme.labelSmall?.copyWith(
               color: filled ? fg : theme.colorScheme.onSurface,
               fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],

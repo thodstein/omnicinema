@@ -306,3 +306,16 @@ IP-литералы идут системным резолвером; систе
   │  (деградация/сиды<5)  │                                                │               │
   │ переключение на StreamOption.source_type ∈ {hls, mp4} из уже полученного списка или повторный resolve
 ```
+
+## 11. Обновление 2026-12-31: ключи в embedded Hub, плеер и клиентские данные
+
+- **Встроенный Hub и CI:** `embeddedProviderEnvironment()` прокидывает `TMDB_API_KEY`, `KODIK_TOKEN`, `COLLAPS_TOKEN`,
+  `ALLOHA_TOKEN`, `ALLOHA_SECRET_TOKEN`, `ALLOHA_PUBLIC_IP`, `KP_API_KEY`, `TRAKT_CLIENT_ID`, `REZKA_COOKIE`,
+  `HDVB_TOKEN`, `VAULT_TOKEN`, `PARSER_PROXY_URL` через `--dart-define=OMNI_*` → env дочернего процесса Hub; workflow
+  `.github/workflows/build.yml` передаёт соответствующие GitHub Secrets в Android и Windows сборки.
+- **Источники:** к `kodik`, `rezka_adapter`, `collaps_adapter`, `alloha_adapter` добавлены `hdvb_adapter` (apivb.com)
+  и `rutube_adapter` (rutube.ru) в `http_balancers` манифеста; оба с SSRF-валидацией, `ErrNoMatch`, категориями и
+  тестами; см. `docs/03_SOURCES_AND_PARSERS.md` §16.
+- **Клиент:** Drift schema v5 (`Bookmarks.status`), TV-заставка/ряды (`TvPreferencesScope` в `AppShell`), EPG-напоминания
+  в `IptvPrefsStore`, плеер (Still Watching, локальные skip-метки, watchdog, AFR/passthrough), обновлённая дизайн-система
+  (`theme.dart`, `media_widgets.dart`, `catalog_browse_screen.dart`).

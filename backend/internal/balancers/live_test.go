@@ -2,8 +2,11 @@ package balancers
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,10 +72,18 @@ func TestLiveKodik(t *testing.T) {
 	if token == "" || baseURL == "" {
 		t.Skip("KODIK_TOKEN/OMNICINEMA_LIVE_KODIK_BASE не заданы")
 	}
+	title := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_KODIK_TITLE"))
+	if title == "" {
+		title = "Иван Васильевич меняет профессию"
+	}
+	year, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_KODIK_YEAR")))
+	if year == 0 && title == "Иван Васильевич меняет профессию" {
+		year = 1973
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	adapter := NewKodik(baseURL, os.Getenv("OMNICINEMA_LIVE_KODIK_PLAYER"), token, "kodik", liveClient(15*time.Second))
-	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: "Мастер и Маргарита"})
+	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: title, Year: year})
 	if err != nil {
 		t.Fatalf("Kodik live: %v", err)
 	}
@@ -80,6 +91,7 @@ func TestLiveKodik(t *testing.T) {
 		t.Fatal("Kodik live: no options")
 	}
 	t.Logf("Kodik live OK: %d options, first=%s %s", len(options), options[0].Quality, options[0].SourceType)
+	probeLiveStream(ctx, t, options[0])
 }
 
 func TestLiveCollaps(t *testing.T) {
@@ -88,10 +100,18 @@ func TestLiveCollaps(t *testing.T) {
 	if token == "" || baseURL == "" {
 		t.Skip("COLLAPS_TOKEN/OMNICINEMA_LIVE_COLLAPS_BASE не заданы")
 	}
+	title := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_COLLAPS_TITLE"))
+	if title == "" {
+		title = "Дюна"
+	}
+	year, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_COLLAPS_YEAR")))
+	if year == 0 && title == "Дюна" {
+		year = 2021
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	adapter := NewCollaps(baseURL, os.Getenv("OMNICINEMA_LIVE_COLLAPS_EMBED"), "https://kinokrad.my", token, "collaps_adapter", liveClient(15*time.Second))
-	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: "Дюна", Year: 2021})
+	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: title, Year: year})
 	if err != nil {
 		t.Fatalf("Collaps live: %v", err)
 	}
@@ -99,6 +119,7 @@ func TestLiveCollaps(t *testing.T) {
 		t.Fatal("Collaps live: no options")
 	}
 	t.Logf("Collaps live OK: %d options, first=%s %s", len(options), options[0].Quality, options[0].SourceType)
+	probeLiveStream(ctx, t, options[0])
 }
 
 func TestLiveAllohaSearch(t *testing.T) {
@@ -126,10 +147,18 @@ func TestLiveAlloha(t *testing.T) {
 	if token == "" || baseURL == "" {
 		t.Skip("ALLOHA_TOKEN/OMNICINEMA_LIVE_ALLOHA_BASE не заданы")
 	}
+	title := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_ALLOHA_TITLE"))
+	if title == "" {
+		title = "Дюна"
+	}
+	year, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_ALLOHA_YEAR")))
+	if year == 0 && title == "Дюна" {
+		year = 2021
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	adapter := NewAlloha(baseURL, os.Getenv("OMNICINEMA_LIVE_ALLOHA_LINK"), token, os.Getenv("ALLOHA_SECRET_TOKEN"), os.Getenv("ALLOHA_PUBLIC_IP"), "alloha_adapter", liveClient(15*time.Second))
-	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: "Дюна", Year: 2021})
+	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: title, Year: year})
 	if err != nil {
 		t.Fatalf("Alloha live: %v", err)
 	}
@@ -137,4 +166,183 @@ func TestLiveAlloha(t *testing.T) {
 		t.Fatal("Alloha live: no options")
 	}
 	t.Logf("Alloha live OK: %d options", len(options))
+	probeLiveStream(ctx, t, options[0])
+}
+
+func TestLiveInternetArchive(t *testing.T) {
+	baseURL := os.Getenv("OMNICINEMA_LIVE_ARCHIVE_BASE")
+	if baseURL == "" {
+		t.Skip("OMNICINEMA_LIVE_ARCHIVE_BASE не задан")
+	}
+	itemID := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_ARCHIVE_ITEM"))
+	if itemID == "" {
+		itemID = "ninja-connection"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	adapter := NewInternetArchive(baseURL, "internetarchive", []string{"feature_films"}, liveClient(20*time.Second))
+	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{MediaID: "ia:" + itemID, Title: itemID})
+	if err != nil {
+		t.Fatalf("Internet Archive live: %v", err)
+	}
+	if len(options) == 0 {
+		t.Fatal("Internet Archive live: no options")
+	}
+	t.Logf("Internet Archive live OK: %d options, first=%s %s", len(options), options[0].Quality, options[0].SourceType)
+	probeLiveStream(ctx, t, options[0])
+}
+
+func TestLiveHDVB(t *testing.T) {
+	baseURL := os.Getenv("OMNICINEMA_LIVE_HDVB_BASE")
+	token := os.Getenv("HDVB_TOKEN")
+	if baseURL == "" || token == "" {
+		t.Skip("OMNICINEMA_LIVE_HDVB_BASE/HDVB_TOKEN не заданы")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	adapter := NewHDVB(
+		baseURL,
+		os.Getenv("OMNICINEMA_LIVE_HDVB_REFERER"),
+		os.Getenv("OMNICINEMA_LIVE_HDVB_PLAYLIST_HOST"),
+		token,
+		"hdvb_adapter",
+		liveClient(20*time.Second),
+	)
+	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{
+		Title: "Матрица", OriginalTitle: "The Matrix", Year: 1999, Category: "movies",
+	})
+	if err != nil {
+		t.Fatalf("HDVB live movie: %v", err)
+	}
+	if len(options) == 0 {
+		t.Fatal("HDVB live movie: no options")
+	}
+	voice := ""
+	if options[0].VoiceStudio != nil {
+		voice = *options[0].VoiceStudio
+	}
+	t.Logf("HDVB live movie OK: %d options, first=%s %s voice=%q", len(options), options[0].Quality, options[0].SourceType, voice)
+	probeLiveStream(ctx, t, options[0])
+
+	serialCtx, serialCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer serialCancel()
+	serialOptions, err := adapter.SearchRequest(serialCtx, streams.ResolveRequest{
+		Title: "Игра престолов", Year: 2011, Category: "series", Season: 1, Episode: 1,
+	})
+	if err != nil {
+		t.Fatalf("HDVB live serial: %v", err)
+	}
+	if len(serialOptions) == 0 {
+		t.Fatal("HDVB live serial: no options")
+	}
+	serialVoice := ""
+	if serialOptions[0].VoiceStudio != nil {
+		serialVoice = *serialOptions[0].VoiceStudio
+	}
+	t.Logf("HDVB live serial OK: %d options, first=%s %s voice=%q title=%q", len(serialOptions), serialOptions[0].Quality, serialOptions[0].SourceType, serialVoice, serialOptions[0].Title)
+	probeLiveStream(serialCtx, t, serialOptions[0])
+}
+
+func TestLiveRutube(t *testing.T) {
+	baseURL := os.Getenv("OMNICINEMA_LIVE_RUTUBE_BASE")
+	if baseURL == "" {
+		t.Skip("OMNICINEMA_LIVE_RUTUBE_BASE не задан")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	adapter := NewRutube(baseURL, "rutube_adapter", liveClient(20*time.Second))
+	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{
+		Title: "Дюна", OriginalTitle: "Dune", Year: 2021, Category: "movies",
+	})
+	if err != nil {
+		t.Fatalf("Rutube live movie: %v", err)
+	}
+	if len(options) == 0 {
+		t.Fatal("Rutube live movie: no options")
+	}
+	t.Logf("Rutube live movie OK: %d options, first=%s %s", len(options), options[0].Quality, options[0].SourceType)
+	probeLiveStream(ctx, t, options[0])
+
+	seriesCtx, seriesCancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer seriesCancel()
+	seriesOptions, err := adapter.SearchRequest(seriesCtx, streams.ResolveRequest{
+		Title: "Древние", Year: 2013, Category: "series", Season: 1, Episode: 1,
+	})
+	if err != nil {
+		t.Fatalf("Rutube live series: %v", err)
+	}
+	if len(seriesOptions) == 0 {
+		t.Fatal("Rutube live series: no options")
+	}
+	t.Logf("Rutube live series OK: %d options, first=%s %s title=%q", len(seriesOptions), seriesOptions[0].Quality, seriesOptions[0].SourceType, seriesOptions[0].Title)
+	probeLiveStream(seriesCtx, t, seriesOptions[0])
+}
+
+// probeLiveStream verifies that a resolved stream URL is actually playable by
+// the client: a short ranged GET with the returned playback headers must
+// answer 200/206 (HLS manifests and direct MP4 segments alike).
+func probeLiveStream(ctx context.Context, t *testing.T, opt streams.StreamOption) {
+	t.Helper()
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var lastErr error
+	for _, rawURL := range append([]string{opt.PlayURL}, opt.FallbackURLs...) {
+		if strings.TrimSpace(rawURL) == "" {
+			continue
+		}
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		for key, value := range opt.Headers {
+			req.Header.Set(key, value)
+		}
+		// HLS manifests are small text playlists; several CDNs (notably HDVB)
+		// answer a ranged manifest request with an HTML stub, so Range is only
+		// used for media files/segments.
+		isManifest := strings.Contains(strings.ToLower(rawURL), ".m3u8")
+		if !isManifest {
+			req.Header.Set("Range", "bytes=0-2047")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		preview, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		host := ""
+		if parsed, parseErr := url.Parse(rawURL); parseErr == nil {
+			host = parsed.Host
+		}
+		contentType := resp.Header.Get("Content-Type")
+		bodyOK := true
+		if isManifest {
+			trimmed := strings.TrimSpace(strings.TrimPrefix(string(preview), "\ufeff"))
+			bodyOK = strings.HasPrefix(trimmed, "#EXTM3U")
+		}
+		t.Logf("stream probe %s: HTTP %d content-type=%q bytes=%d manifest=%t", host, resp.StatusCode, contentType, len(preview), isManifest)
+		if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) && bodyOK {
+			return
+		}
+		if resp.StatusCode == http.StatusOK && !bodyOK {
+			lastErr = &liveHTTPError{status: http.StatusBadGateway, host: host}
+			continue
+		}
+		lastErr = &liveHTTPError{status: resp.StatusCode, host: host}
+	}
+	if lastErr != nil {
+		t.Fatalf("stream probe failed: %v", lastErr)
+	}
+	t.Fatal("stream probe failed: no playable URL")
+}
+
+type liveHTTPError struct {
+	status int
+	host   string
+}
+
+func (e *liveHTTPError) Error() string {
+	return "HTTP " + strconv.Itoa(e.status) + " from " + e.host
 }

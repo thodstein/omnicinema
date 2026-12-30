@@ -91,6 +91,7 @@ class PlaybackSnapshot {
     this.chapters = const [],
     this.error = '',
     this.ready = false,
+    this.videoFps = 0,
   });
 
   final bool playing;
@@ -110,6 +111,9 @@ class PlaybackSnapshot {
   final String error;
   final bool ready;
 
+  /// Detected video frame rate (fps); 0 when unknown/unavailable.
+  final double videoFps;
+
   PlaybackSnapshot copyWith({
     bool? playing,
     bool? buffering,
@@ -125,6 +129,7 @@ class PlaybackSnapshot {
     List<PlaybackChapter>? chapters,
     String? error,
     bool? ready,
+    double? videoFps,
   }) {
     return PlaybackSnapshot(
       playing: playing ?? this.playing,
@@ -141,6 +146,7 @@ class PlaybackSnapshot {
       chapters: chapters ?? this.chapters,
       error: error ?? this.error,
       ready: ready ?? this.ready,
+      videoFps: videoFps ?? this.videoFps,
     );
   }
 }
@@ -180,6 +186,10 @@ abstract class PlaybackBackend extends ChangeNotifier {
     String language = '',
     bool select = true,
   });
+
+  /// Enables/disables compressed audio passthrough (Dolby/DTS bitstream).
+  /// Backends without support keep the default no-op behavior.
+  Future<void> setAudioPassthrough(bool enabled) async {}
 
   Future<void> close();
 }

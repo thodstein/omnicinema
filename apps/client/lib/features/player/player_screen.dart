@@ -99,6 +99,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (c.preparing ||
         c.fatalError != null ||
         c.autoNextCountdown >= 0 ||
+        c.stillWatchingPromptVisible ||
         c.localizationPhase == LocalizationPhase.running) {
       _hideTimer?.cancel();
       if (!_controlsVisible) setState(() => _controlsVisible = true);
@@ -112,6 +113,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (_c.playing &&
           !_c.preparing &&
           _c.autoNextCountdown < 0 &&
+          !_c.stillWatchingPromptVisible &&
           _c.localizationPhase != LocalizationPhase.running &&
           _dragPosition == null) {
         setState(() => _controlsVisible = false);
@@ -302,6 +304,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     if (_c.fatalError != null) _buildFatalError(context),
                     if (_controlsLocked && _c.fatalError == null)
                       _buildLockedOverlay(context),
+                    if (_c.stillWatchingPromptVisible)
+                      _buildStillWatchingOverlay(context),
                   ],
                 );
               },
@@ -697,6 +701,101 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
+  Widget _buildStillWatchingOverlay(BuildContext context) {
+    final theme = Theme.of(context);
+    final pendingNext = _c.stillWatchingPendingNextEpisode;
+    return Positioned.fill(
+      key: const ValueKey('still-watching-overlay'),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {},
+        child: ColoredBox(
+          color: Colors.black.withValues(alpha: 0.72),
+          child: SafeArea(
+            child: Center(
+              child: FocusTraversalGroup(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: Card(
+                    color: const Color(0xF2000000),
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.hourglass_bottom,
+                            color: theme.colorScheme.primary,
+                            size: 40,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Вы всё ещё смотрите?',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            pendingNext
+                                ? '${_c.stillWatchingSummary} Подтвердите '
+                                      'просмотр, чтобы перейти к следующей '
+                                      'серии.'
+                                : '${_c.stillWatchingSummary} Воспроизведение '
+                                      'поставлено на паузу.',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.white70),
+                          ),
+                          const SizedBox(height: 16),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.center,
+                            children: [
+                              FilledButton.icon(
+                                key: const ValueKey(
+                                  'still-watching-continue-button',
+                                ),
+                                onPressed: () =>
+                                    unawaited(_c.continueStillWatching()),
+                                icon: const Icon(Icons.play_arrow),
+                                label: Text(
+                                  pendingNext
+                                      ? 'Продолжить просмотр'
+                                      : 'Продолжить',
+                                ),
+                              ),
+                              OutlinedButton(
+                                key: const ValueKey(
+                                  'still-watching-stop-button',
+                                ),
+                                onPressed: () =>
+                                    unawaited(_c.stopStillWatching()),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.white,
+                                  side: const BorderSide(color: Colors.white38),
+                                ),
+                                child: Text(
+                                  pendingNext ? 'Остановить' : 'Завершить',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFatalError(BuildContext context) {
     final theme = Theme.of(context);
     return Center(
@@ -966,6 +1065,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             icon: Icons.translate,
                             label: 'RU-локализация',
                             onPressed: () => _openLocalizationSheet(context),
+                          ),
+                          _controlButton(
+                            icon: Icons.content_cut,
+                            label: 'Метки',
+                            onPressed: () => _openSkipMarkersSheet(context),
                           ),
                           _controlButton(
                             icon: Icons.speed,
@@ -1346,6 +1450,167 @@ class _PlayerScreenState extends State<PlayerScreen> {
         .toStringAsFixed(2)
         .replaceFirst(RegExp(r'0+$'), '')
         .replaceFirst(RegExp(r'\.$'), '');
+  }
+
+  Future<void> _runSkipMarkerAction(
+    Future<bool> Function() action,
+    String successMessage,
+  ) async {
+    final ok = await action();
+    if (!mounted) return;
+    if (ok) {
+      _showSnack(successMessage);
+    } else {
+      final error = _c.notice;
+      _showSnack(
+        error != null && error.trim().isNotEmpty
+            ? error
+            : 'Не удалось сохранить метки пропуска',
+      );
+    }
+  }
+
+  Future<void> _openSkipMarkersSheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          final c = _c;
+          final local = c.localSkipMarkers;
+          String interval(Duration start, Duration? end) {
+            final from = formatPlaybackTime(start);
+            if (end == null) return 'с $from';
+            return '$from — ${formatPlaybackTime(end)}';
+          }
+
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.8,
+              ),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                children: [
+                  Text(
+                    'Метки пропуска',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Поставьте видео на нужный момент и отметьте начало или '
+                    'конец интро либо начало титров. Локальные метки '
+                    'сохраняются для этого тайтла и имеют приоритет над '
+                    'маркерами Hub.',
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Текущая позиция: ${formatPlaybackTime(c.position)}',
+                    key: const ValueKey('skip-markers-position'),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            local.introStart == null
+                                ? 'Интро: не отмечено'
+                                : 'Интро: ${interval(local.introStart!, local.introEnd)}',
+                            key: const ValueKey('skip-markers-intro-summary'),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            local.creditsStart == null
+                                ? 'Титры: не отмечены'
+                                : 'Титры: ${interval(local.creditsStart!, null)}',
+                            key: const ValueKey('skip-markers-credits-summary'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('skip-markers-intro-start-button'),
+                        onPressed: () => unawaited(
+                          _runSkipMarkerAction(
+                            c.saveIntroStartHere,
+                            'Начало интро отмечено',
+                          ),
+                        ),
+                        icon: const Icon(Icons.flag_outlined),
+                        label: const Text('Начало интро'),
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('skip-markers-intro-end-button'),
+                        onPressed: () => unawaited(
+                          _runSkipMarkerAction(
+                            c.saveIntroEndHere,
+                            'Конец интро отмечен',
+                          ),
+                        ),
+                        icon: const Icon(Icons.outlined_flag),
+                        label: const Text('Конец интро'),
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('skip-markers-credits-button'),
+                        onPressed: () => unawaited(
+                          _runSkipMarkerAction(
+                            c.saveCreditsStartHere,
+                            'Начало титров отмечено',
+                          ),
+                        ),
+                        icon: const Icon(Icons.flag),
+                        label: const Text('Начало титров'),
+                      ),
+                      OutlinedButton.icon(
+                        key: const ValueKey('skip-markers-clear-button'),
+                        onPressed: () => unawaited(
+                          _runSkipMarkerAction(
+                            c.clearLocalSkipMarkers,
+                            'Локальные метки очищены',
+                          ),
+                        ),
+                        icon: const Icon(Icons.delete_outline),
+                        label: const Text('Очистить метки'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Совет: чтобы пропускать заставку, отметьте её начало и '
+                    'конец — кнопка «Пропустить интро» появится при просмотре '
+                    'этого отрезка.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    _showControls();
   }
 
   Future<void> _openLocalizationSheet(BuildContext context) async {

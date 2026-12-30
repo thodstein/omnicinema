@@ -6,6 +6,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'mpv_chapters.dart';
 import 'mpv_chapters_observer.dart';
+import 'mpv_fps.dart';
 import 'playback_backend.dart';
 
 /// Real playback engine backed by media_kit (libmpv on native, `<video>` on web).
@@ -31,6 +32,10 @@ class MediaKitBackend extends PlaybackBackend {
   String? _selectedSubtitleId;
   bool _closed = false;
   bool _chaptersObserving = false;
+  bool _fpsObserving = false;
+  double _estimatedFps = 0;
+  double _containerFps = 0;
+  bool _audioPassthrough = false;
 
   @override
   PlaybackSnapshot get snapshot => _snapshot;
@@ -179,17 +184,27 @@ class MediaKitBackend extends PlaybackBackend {
   }) async {
     _externalSubtitles.clear();
     _selectedSubtitleId = null;
+    _estimatedFps = 0;
+    _containerFps = 0;
     _snapshot = _snapshot.copyWith(
       error: '',
       completed: false,
       ready: false,
+      playing: false,
+      buffering: false,
+      position: Duration.zero,
+      duration: Duration.zero,
       audioTracks: const [],
       subtitleTracks: const [],
       audioTrackId: 'auto',
       subtitleTrackId: 'auto',
       chapters: const [],
+      videoFps: 0,
     );
     notifyListeners();
+    if (_audioPassthrough) {
+      await _applyAudioPassthrough();
+    }
     final media = Media(
       url,
       httpHeaders: headers,
@@ -200,6 +215,7 @@ class MediaKitBackend extends PlaybackBackend {
     await _player.open(media, play: autoPlay);
     _emit();
     unawaited(_observeChapters());
+    unawaited(_observeFps());
   }
 
   Future<void> _observeChapters() async {
@@ -209,6 +225,42 @@ class MediaKitBackend extends PlaybackBackend {
       _snapshot = _snapshot.copyWith(chapters: parseMpvChapters(raw));
       notifyListeners();
     });
+  }
+
+  Future<void> _observeFps() async {
+    if (_fpsObserving) return;
+    _fpsObserving = await observeMpvFps(_player, (property, fps) {
+      if (_closed) return;
+      if (property == 'estimated-vf-fps') {
+        _estimatedFps = fps;
+      } else if (property == 'container-fps') {
+        _containerFps = fps;
+      }
+      final effective = _estimatedFps > 0 ? _estimatedFps : _containerFps;
+      if (effective == _snapshot.videoFps) return;
+      _snapshot = _snapshot.copyWith(videoFps: effective);
+      notifyListeners();
+    });
+  }
+
+  @override
+  Future<void> setAudioPassthrough(bool enabled) async {
+    _audioPassthrough = enabled;
+    await _applyAudioPassthrough();
+  }
+
+  Future<void> _applyAudioPassthrough() async {
+    if (!_videoEnabled) return;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.setProperty(
+        'audio-spdif',
+        _audioPassthrough ? 'ac3,eac3,dts,dts-hd,truehd' : '',
+      );
+    } catch (_) {
+      // Property is unavailable on this mpv build/platform — ignore.
+    }
   }
 
   @override

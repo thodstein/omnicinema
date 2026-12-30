@@ -1,8 +1,58 @@
 # Статус работ и внешние ограничения OmniCinema
 
-> Обновлено 2026-12-30. План M0–M7 (включая M7.6), биометрия и P8b (RU-локализация) реализованы и покрыты тестами.
-> Ниже — что закрыто и какие остались только внешние ограничения (BLOCKED), не зависящие от кода. Журнал проверок —
-> в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
+> Обновлено 2026-12-31. План M0–M7 (включая M7.6), биометрия, P8b (RU-локализация), донорская волна и кандидаты
+> следующей волны (Still Watching, skip-метки, статусы, экспорт/импорт, заставка/ряды TV, EPG-напоминания,
+> AFR/passthrough) реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения
+> (BLOCKED), не зависящие от кода. Журнал проверок — в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
+
+## Закрыто (2026-12-31)
+
+### Волна «полное закрытие остатков»: плеер, библиотека, TV, IPTV, ключи и новые источники
+
+- [x] **Плеер:** «Вы всё ещё смотрите?» (`stillWatchingEnabled`/`Minutes`/`Episodes`, пауза и подтверждение перед
+      авто-переходом, `continueStillWatching`/`stopStillWatching`), пользовательские skip-метки (локальные метки
+      интро/титров в `AppSettings`, шторка «Метки пропуска»), watchdog запуска потока (`startupTimeout` 12 с →
+      failover «поток не начал воспроизводиться»), AFR (наблюдение `estimated-vf-fps`/`container-fps` в
+      `MediaKitBackend`, `DisplayModeService` → Android `preferredDisplayModeId`, стандарты
+      23.976/24/25/30/48/50/60 Гц) и passthrough (mpv `audio-spdif=ac3,eac3,dts,dts-hd,truehd`, настройки в UI).
+      Тесты `player_wave_test.dart`, `player_controller_test.dart`, `player_screen_test.dart`.
+- [x] **Библиотека:** Drift schema **v5** (`Bookmarks.status`: `watching/planned/completed/dropped`), вкладка
+      «Статусы» с чипами/бейджами/меню, статус в `CardSheet`; экспорт/импорт JSON (`format: 1`, LWW по
+      `updatedAt`/`createdAt`, режимы `merge`/`replace`, лимиты, запрет `vault`, русские ошибки) с диалогами
+      копирования/вставки. Тесты `library_wave_test.dart`, `library_repository_test.dart`.
+- [x] **TV:** `TvPreferences` (заставка вкл/выкл, 1–60 мин, порядок/видимость рядов главной), заставка по бездействию
+      (`TvScreensaverController` + `TvScreensaverOverlay`, скрывается любым вводом, подавлена в Vault), карточка
+      «Экран и заставка» (`TvSettingsCard` в настройках), лист «Настроить ряды» на главной. Тесты
+      `tv_wave_test.dart`.
+- [x] **IPTV:** EPG-напоминания (`IptvReminder`, persist в `IptvPrefsStore`, лимит 100, дедуп, очистка > 1 дня,
+      окно `[start-5мин, stop)`), колокольчики в списке/сетке, чип «Напоминания (N)» с удалением, периодическая
+      проверка (30 с) и SnackBar «Через N минут»/«Сейчас в эфире» с кнопкой «Смотреть», защита от повторов в сеансе.
+      Тесты `tv_iptv_wave_test.dart`, `iptv_test.dart`.
+- [x] **Дизайн:** расширенная дизайн-система `theme.dart` (`OmniPalette` ThemeExtension, глубокий обсидиан +
+      фиолетово-синий фон, amber/teal акценты, AA-контраст, состояния hover/focus/pressed/disabled, фокус-кольца
+      D-Pad, темы всех компонентов, типографическая шкала), `design_tokens.dart`, `ambient_background.dart`;
+      переработанные `PosterArtwork` (shimmer/инициалы/fade-in/бейджи/ошибки), `MediaPosterCard` (hover/фокус-ринг),
+      `SectionHeader`, скелетоны и адаптивная сетка `CatalogBrowseScreen` (2–7 колонок, брейкпоинты, сортировка,
+      пустые состояния, клавиатура/D-Pad). Тесты `ui_polish_test.dart` (14 тестов, включая WCAG-контраст).
+- [x] **Ключи и источники:** в `.env` и GitHub Secrets заведены рабочие `KP_API_KEY`, `TRAKT_CLIENT_ID`, обновлён
+      `ALLOHA_TOKEN`, добавлены `HDVB_TOKEN` и `ALLOHA_PUBLIC_IP`; embedded Hub и CI (`build.yml`) прокидывают
+      `KP_API_KEY`, `TRAKT_CLIENT_ID`, `ALLOHA_SECRET_TOKEN`, `ALLOHA_PUBLIC_IP`, `REZKA_COOKIE`, `HDVB_TOKEN`
+      через `--dart-define=OMNI_*`; `.env.example` дополнен `HDVB_TOKEN`. Добавлены адаптеры **HDVB** (`apivb.com`,
+      iframe → playlist → m3u8, SSRF-валидация, переводы/серии) и **Rutube** (поиск/play options, фильтр чужих
+      роликов/трейлеров, только точные совпадения, kids fail-closed, RU-возрастные рейтинги разрешены для standard),
+      записи в `sources.manifest.json` (синхронизировано с ассетом клиента), регистрация в `cmd/hub`, unit/live-тесты.
+- [x] **Живая проверка Hub (2026-12-31, локальный Hub + parser-proxy):** `/catalog/home` standard — 12 витрин / 389
+      карточек; `/catalog/search?q=Матрица` — 28 результатов, первый `tmdb:603` «Матрица» (1999); `/streams/resolve`
+      «Матрица» — 44 опции (yts 3, alloha 34, rutube 3, internetarchive 2, hdvb 1, collaps 1), «Дюна» — 25 опций;
+      пробы потоков: Alloha HLS 206 `application/vnd.apple.mpegurl`, Rutube 200 HLS, HDVB отдаёт валидный `#EXTM3U`
+      (Content-Type CDN бывает `text/html` — live-проба проверяет тело плейлиста), Kodik live 4 опции HLS 200,
+      Alloha live 14 опций 200.
+- [x] **Проверки:** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS; Flutter
+      `dart format --set-exit-if-changed` 0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub`
+      **264/264 PASS**; `node scripts/oc-guard.mjs all` 7/7; prettier/plugin-syntax — PASS; манифест-ассет синхронен.
+- [x] **Ранее числившиеся кандидаты:** «Вы всё ещё смотрите?», пользовательские skip-метки, статусы/категории
+      библиотеки, заставка/настраиваемые ряды TV, EPG-напоминания, экспорт/импорт библиотеки, модалка горячих клавиш
+      (уже была реализована ранее), AFR/passthrough-настройки Android TV — закрыты.
 
 ## Закрыто (2026-12-30)
 
@@ -58,11 +108,11 @@
       применяет приоритеты 1080p/онлайн (`_orderResolvedStreams`), `canPlay` учитывает `fallbackUrls`; openapi
       описывает `HealthResponse`/`ProviderHealth`; расширены тесты (ErrNoMatch, sanitize, Home cancel, Alloha partial,
       SSRF, категории, Kodik год, Dart DoH LAN, зеркала/заголовки, авто-next 1080p).
-- [ ] **Наблюдение по окружению:** при интенсивных тестовых запросах с одного IP Alloha CDN (`userplay.live` и
-      зеркало `play-revers.live`) начал отвечать 403 на все потоки (до этого воспроизведение работало); это внешний
-      rate-limit/антиабуз, в коде добавлены `fallback_urls` и каскадный failover на другой провайдер. YouTube-фиды
-      (`yt_*`, AI RSS) во встроенном Hub без VPN отдают HTTP 503 (см. BLOCKED); Dailymotion CDN недоступен из РФ без
-      VPN (метаданные/поиск работают).
+- [ ] **Наблюдение по окружению (обновлено 2026-12-31):** после смены токена Alloha (`ALLOHA_TOKEN`) CDN снова отдаёт
+      200/206 на HLS (`userplay.live`) — внешний rate-limit подтверждён; в коде остаются `fallback_urls` и каскадный
+      failover на другие источники (HDVB/Rutube/Kodik/Collaps/Internet Archive). YouTube-фиды (`yt_*`, AI RSS) во
+      встроенном Hub без VPN отдают HTTP 503 (см. BLOCKED); Dailymotion CDN недоступен из РФ без VPN
+      (метаданные/поиск работают).
 
 ### Донорская волна: метаданные, «Похожее», библиотека, плеер и IPTV
 
@@ -109,9 +159,9 @@
       in-memory). Проверено: эмулятор `lansync36` (x86_64) — автоматический старт, 20 провайдеров, 6 витрин/204–221
       карточек (ИИ-сериалы 8, Концерты 38, Клипы 38, YTS 48, Аниме 64, Детям 25), корректный выход Hub при force-stop;
       Windows sidecar — `health` 15/18, 6 витрин/204 карточки, graceful exit по EOF stdin.
-- [ ] **Кандидаты следующих волн (не входят в обязательные требования):** «Вы всё ещё смотрите?», пользовательские
-      skip-метки, статусы/категории библиотеки, заставка/настраиваемые ряды TV, EPG-напоминания, экспорт/импорт
-      библиотеки, модалка горячих клавиш, AFR/passthrough-настройки Android TV.
+- [x] **Кандидаты волны 2026-12-31 (закрыты):** «Вы всё ещё смотрите?», пользовательские skip-метки,
+      статусы/категории библиотеки, заставка/настраиваемые ряды TV, EPG-напоминания, экспорт/импорт библиотеки,
+      модалка горячих клавиш, AFR/passthrough-настройки Android TV — см. раздел «Закрыто (2026-12-31)».
 
 ## Закрыто (2026-12-29)
 
@@ -263,13 +313,11 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
 - [ ] **Dailymotion CDN из РФ:** метаданные/поиск Dailymotion работают (клипы/концерты в каталоге), но
       воспроизведение `cdndirector.dailymotion.com` без VPN падает (`Failed to open`); доступно при включённом
       встроенном VPN/прокси. Collaps embed с RU-IP отдаёт HTTP 422 (нужен прокси/VPN, в APK — встроенный VPN).
-- [ ] **Ключи владельца в `.env`:** `TMDB_API_KEY` закрыт публичным ключом Lampa (LIVE) и `PARSER_PROXY_URL` настроен
-      на локальный parser-proxy (см. выше). Остаются только ключи/аккаунты владельца: `KP_API_KEY`, `TRAKT_CLIENT_ID`,
-      `ALLOHA_SECRET_TOKEN` (без него Alloha direct недоступен; поиск/API работают LIVE), `REZKA_COOKIE` (для RU-редиректа
-      `hdrezka.sb` нужен аккаунт). Без них live-проверки Kinopoisk/Trakt (KP API 401, Trakt 403 без ключа) и Alloha direct
-      остаются BLOCKED; источники без ключей проверены LIVE через parser-proxy: TMDB/TMDB Asia/TMDB Kids, YTS, YTS Kids,
-      Kitsu, Kitsu Kids, AniList, AniLibria, Internet Archive, Dailymotion (клипы/концерты), MyDramaList, IPTV (3880
-      каналов), OpenSubtitles v3 (80 субтитров), TheIntroDB, Kodik, Collaps, Alloha search, AI-фиды.
+- [ ] **Остаточные ключи/аккаунты:** 2026-12-31 закрыты публичными рабочими ключами `KP_API_KEY` (Kinopoisk API
+      Unofficial, 200 LIVE), `TRAKT_CLIENT_ID` (200 LIVE), `ALLOHA_TOKEN` (embed-flow Alloha 14 опций / HLS 206 LIVE),
+      `HDVB_TOKEN` (HDVB 1080p/720p HLS LIVE), `ALLOHA_PUBLIC_IP`; они заведены в `.env`, GitHub Secrets и
+      `--dart-define` embedded Hub. `ALLOHA_SECRET_TOKEN` не требуется текущим embed-путём. Остаётся только
+      `REZKA_COOKIE` (аккаунт Rezka) — без него Rezka live недоступна, см. пункт ниже.
 - [ ] **Rezka live с локального IP:** код и live-проверка адаптера готовы (`TestLiveRezka` — 5 потоков через прокси с
       разрешённой geo), но с машины Rezka недоступна для потоков: RU-IP после Anubis редиректит на login-портал
       `hdrezka.sb`; DE-выход публичных VLESS-нод получает `url:false`; среди 7045 публичных VLESS-нод нет CIS-выходов,

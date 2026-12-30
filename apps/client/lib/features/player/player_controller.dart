@@ -1,4 +1,5 @@
 ﻿import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
@@ -11,6 +12,7 @@ import '../localization/localization_clip_cache.dart';
 import '../localization/localization_controller.dart';
 import '../localization/localization_models.dart';
 import '../settings/playback_preferences.dart';
+import 'display_mode.dart';
 import 'playback_backend.dart';
 import 'subtitle_format.dart';
 import 'voice_clip_loader.dart';
@@ -153,6 +155,43 @@ class PlaybackRequest {
   }
 }
 
+/// Locally saved intro/credits positions for one title/episode.
+@immutable
+class LocalSkipMarkers {
+  const LocalSkipMarkers({this.introStart, this.introEnd, this.creditsStart});
+
+  final Duration? introStart;
+  final Duration? introEnd;
+  final Duration? creditsStart;
+
+  bool get isEmpty =>
+      introStart == null && introEnd == null && creditsStart == null;
+  bool get isNotEmpty => !isEmpty;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'intro_start_ms': introStart?.inMilliseconds,
+    'intro_end_ms': introEnd?.inMilliseconds,
+    'credits_start_ms': creditsStart?.inMilliseconds,
+  };
+
+  factory LocalSkipMarkers.fromJson(Map<String, dynamic> json) {
+    int? millis(Object? raw) {
+      if (raw is num && raw.isFinite && raw >= 0) return raw.round();
+      return null;
+    }
+
+    final start = millis(json['intro_start_ms']);
+    var end = millis(json['intro_end_ms']);
+    if (start != null && end != null && end <= start) end = null;
+    final credits = millis(json['credits_start_ms']);
+    return LocalSkipMarkers(
+      introStart: start == null ? null : Duration(milliseconds: start),
+      introEnd: end == null ? null : Duration(milliseconds: end),
+      creditsStart: credits == null ? null : Duration(milliseconds: credits),
+    );
+  }
+}
+
 enum LocalizationPhase { idle, running, ready, degraded, failed }
 
 /// Controller for a single playback session: source failover, queue, tracks,
@@ -172,9 +211,15 @@ class PlayerController extends ChangeNotifier {
     this.cueTickInterval = const Duration(milliseconds: 100),
     this.deviceClass,
     this.statsPollInterval = const Duration(seconds: 3),
+    this.startupTimeout = const Duration(seconds: 12),
+    this.watchTickInterval = const Duration(seconds: 1),
+    DateTime Function()? clock,
+    DisplayModeService? displayMode,
   }) : _playbackPreferences =
            playbackPreferences ?? MemoryPlaybackPreferencesStore(),
        _clipCache = clipCache ?? MemoryLocalizationClipCache(),
+       _clock = clock ?? DateTime.now,
+       _displayMode = displayMode ?? const MethodChannelDisplayMode(),
        _backendFactory =
            backendFactory ??
            (() => throw StateError('Не задан движок воспроизведения')),
@@ -190,6 +235,10 @@ class PlayerController extends ChangeNotifier {
   final PlaybackPreferencesStore _playbackPreferences;
   final LocalizationClipCache _clipCache;
   final Duration cueTickInterval;
+  final Duration startupTimeout;
+  final Duration watchTickInterval;
+  final DateTime Function() _clock;
+  final DisplayModeService _displayMode;
   final PlaybackBackendFactory _backendFactory;
   final PlaybackBackendFactory _voiceBackendFactory;
   final VoiceTrackResolver? voiceResolver;
@@ -271,16 +320,43 @@ class PlayerController extends ChangeNotifier {
 
   String? _autoSkippedIntroKey;
 
-  // Skip markers (TheIntroDB via Hub + MKV chapters from the engine).
+  // Skip markers (TheIntroDB via Hub + MKV chapters from the engine + local).
   SkipMarkers markers = const SkipMarkers();
   SkipMarkers _providerMarkers = const SkipMarkers();
   List<PlaybackChapter> _backendChapters = const [];
+  LocalSkipMarkers localSkipMarkers = const LocalSkipMarkers();
+  static const String _skipMarkersScope = 'skip_markers';
+  final Map<String, LocalSkipMarkers> _memorySkipMarkers = {};
 
   // Smart features.
   int autoNextCountdown = -1;
   Timer? _autoNextTimer;
   bool _autoNextPrompted = false;
   bool _switchingEpisode = false;
+  bool _openingNextEpisode = false;
+
+  // "Still watching?" guard.
+  Duration sessionWatchTime = Duration.zero;
+  int sessionEpisodes = 0;
+  bool stillWatchingPromptVisible = false;
+  bool stillWatchingPendingNextEpisode = false;
+  String stillWatchingReason = '';
+  Timer? _watchTimer;
+  DateTime? _lastWatchTick;
+  static const Set<String> _episodeMediaTypes = <String>{
+    'series',
+    'dorama',
+    'anime',
+    'ai_series',
+  };
+
+  // Startup watchdog + detected video fps (for AFR).
+  Timer? _startupWatchdog;
+  int _startupWatchdogGen = 0;
+  double videoFps = 0;
+  double? _desiredAfrRate;
+  double? _appliedAfrRate;
+  int _afrGeneration = 0;
 
   // RU localization.
   LocalizationPhase localizationPhase = LocalizationPhase.idle;
@@ -367,6 +443,9 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> open(PlaybackRequest next) async {
     final gen = ++_openGeneration;
+    final continuingEpisode = _openingNextEpisode;
+    _cancelStartupWatchdog();
+    _resetStillWatchingForOpen(next, continuingEpisode: continuingEpisode);
     _releaseActiveTorrent();
     _activePlaybackUrl = '';
     _autoSkippedIntroKey = null;
@@ -399,7 +478,9 @@ class PlayerController extends ChangeNotifier {
     cacheStats = null;
     activeTorrentHash = null;
     _stopTorrentStats();
+    videoFps = 0;
     markers = const SkipMarkers();
+    localSkipMarkers = const LocalSkipMarkers();
     _providerMarkers = const SkipMarkers();
     _backendChapters = const [];
     _attemptedSources.clear();
@@ -494,6 +575,13 @@ class PlayerController extends ChangeNotifier {
       playbackPreferences = const PlaybackPreferences();
     }
     if (gen != _openGeneration) return;
+    try {
+      localSkipMarkers = await _loadLocalSkipMarkers(next);
+    } catch (_) {
+      localSkipMarkers = const LocalSkipMarkers();
+    }
+    if (gen != _openGeneration) return;
+    _rebuildMarkers();
 
     if (next.localFilePath.trim().isNotEmpty) {
       await _startLocalFile(gen, next.localFilePath, startPosition);
@@ -525,6 +613,9 @@ class PlayerController extends ChangeNotifier {
         title: request?.card.title,
       );
       if (gen != _openGeneration) return;
+      try {
+        await backend.setAudioPassthrough(playbackPreferences.audioPassthrough);
+      } catch (_) {}
       await backend.setVolume(_effectivePrimaryVolume());
       await backend.setRate(playbackRate);
       _startProgressTimer();
@@ -546,6 +637,7 @@ class PlayerController extends ChangeNotifier {
     }
     final gen = _openGeneration;
     final seq = ++_sourceSeq;
+    _cancelStartupWatchdog();
     activeIndex = index;
     activeSource = req.sources[index];
     preparing = true;
@@ -638,9 +730,11 @@ class PlayerController extends ChangeNotifier {
     if (seq != _sourceSeq || gen != _openGeneration) return;
     preparing = false;
     try {
+      await backend.setAudioPassthrough(playbackPreferences.audioPassthrough);
       await backend.setVolume(_effectivePrimaryVolume());
       await backend.setRate(playbackRate);
     } catch (_) {}
+    _armStartupWatchdog(seq, gen, index);
     // Re-attach RU subtitles after (re)open — MediaKitBackend clears external
     // tracks on open.
     if (ruSubtitleAttached && _ruSubtitleData != null) {
@@ -702,6 +796,7 @@ class PlayerController extends ChangeNotifier {
     if (_disposed) return;
     if (_failoverInProgress) return;
     _failoverInProgress = true;
+    _cancelStartupWatchdog();
     _attemptedSources.add(index);
     _stopTorrentStats();
     final current = activeSource;
@@ -835,6 +930,13 @@ class PlayerController extends ChangeNotifier {
     subtitleTracks = snap.subtitleTracks;
     selectedAudioTrackId = snap.audioTrackId;
     selectedSubtitleTrackId = snap.subtitleTrackId;
+    if (_hasPlaybackStarted(snap)) {
+      _cancelStartupWatchdog();
+    }
+    if (snap.videoFps != videoFps) {
+      videoFps = snap.videoFps;
+      unawaited(_syncAfrRate(videoFps));
+    }
     if (_chaptersChanged(snap.chapters)) {
       _backendChapters = snap.chapters;
       _rebuildMarkers();
@@ -843,6 +945,7 @@ class PlayerController extends ChangeNotifier {
 
     if (snap.error.isNotEmpty && snap.error != _lastBackendError) {
       _lastBackendError = snap.error;
+      _cancelStartupWatchdog();
       if (!preparing) {
         unawaited(_failSource(activeIndex, snap.error));
       }
@@ -856,6 +959,7 @@ class PlayerController extends ChangeNotifier {
     }
     _maybeAutoSkipIntro();
     _maybeStartAutoNext();
+    _updateWatchTicker();
     notifyListeners();
   }
 
@@ -1875,7 +1979,385 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  // ---------------------------------------------------- reliability & smart
+
+  bool _hasPlaybackStarted(PlaybackSnapshot? snap) {
+    if (snap == null) return false;
+    return snap.playing ||
+        snap.position > Duration.zero ||
+        snap.duration > Duration.zero;
+  }
+
+  void _cancelStartupWatchdog() {
+    _startupWatchdogGen++;
+    _startupWatchdog?.cancel();
+    _startupWatchdog = null;
+  }
+
+  void _armStartupWatchdog(int seq, int gen, int index) {
+    _cancelStartupWatchdog();
+    if (_disposed || startupTimeout <= Duration.zero) return;
+    if (_hasPlaybackStarted(_primary?.snapshot)) return;
+    final token = _startupWatchdogGen;
+    _startupWatchdog = Timer(startupTimeout, () {
+      _startupWatchdog = null;
+      if (_disposed || token != _startupWatchdogGen) return;
+      if (seq != _sourceSeq || gen != _openGeneration) return;
+      if (_hasPlaybackStarted(_primary?.snapshot)) return;
+      final seconds = _formatTimeoutSeconds(startupTimeout);
+      unawaited(
+        _failSource(index, 'поток не начал воспроизводиться за $seconds'),
+      );
+    });
+  }
+
+  static String _formatTimeoutSeconds(Duration value) {
+    if (value.inMilliseconds % 1000 == 0) {
+      return '${value.inSeconds} с';
+    }
+    final seconds = (value.inMilliseconds / 1000)
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+    return '$seconds с';
+  }
+
+  bool _isEpisodeRequest(PlaybackRequest req) =>
+      req.episode > 0 && _episodeMediaTypes.contains(req.card.mediaType);
+
+  void _resetStillWatchingForOpen(
+    PlaybackRequest next, {
+    required bool continuingEpisode,
+  }) {
+    _watchTimer?.cancel();
+    _watchTimer = null;
+    _lastWatchTick = null;
+    stillWatchingPromptVisible = false;
+    stillWatchingPendingNextEpisode = false;
+    stillWatchingReason = '';
+    final isEpisode = _isEpisodeRequest(next);
+    if (continuingEpisode) {
+      if (isEpisode) sessionEpisodes += 1;
+    } else {
+      sessionWatchTime = Duration.zero;
+      sessionEpisodes = isEpisode ? 1 : 0;
+    }
+    unawaited(_syncAfrRate(0));
+  }
+
+  int get _stillWatchingMinutes {
+    final value = playbackPreferences.stillWatchingMinutes;
+    return value > 0 ? value : 120;
+  }
+
+  int get _stillWatchingEpisodes {
+    final value = playbackPreferences.stillWatchingEpisodes;
+    return value > 0 ? value : 2;
+  }
+
+  bool get stillWatchingTimeExceeded =>
+      sessionWatchTime >= Duration(minutes: _stillWatchingMinutes);
+
+  bool get stillWatchingEpisodesExceeded =>
+      sessionEpisodes >= _stillWatchingEpisodes;
+
+  bool get shouldPromptStillWatching =>
+      playbackPreferences.stillWatchingEnabled &&
+      (stillWatchingTimeExceeded || stillWatchingEpisodesExceeded);
+
+  String get stillWatchingSummary {
+    if (stillWatchingReason == 'episodes') {
+      return 'Просмотрено серий подряд: $sessionEpisodes.';
+    }
+    final minutes = sessionWatchTime.inMinutes;
+    if (minutes <= 0) return 'Просмотр длится уже долго.';
+    return 'Вы смотрите уже $minutes мин.';
+  }
+
+  bool get _shouldAccumulateWatchTime =>
+      !_disposed &&
+      playing &&
+      !buffering &&
+      !completed &&
+      fatalError == null &&
+      !stillWatchingPromptVisible;
+
+  void _stopWatchTicker({bool flush = false}) {
+    if (flush) _flushWatchTick();
+    _watchTimer?.cancel();
+    _watchTimer = null;
+    _lastWatchTick = null;
+  }
+
+  void _flushWatchTick() {
+    final last = _lastWatchTick;
+    if (last == null) return;
+    final now = _clock();
+    _lastWatchTick = now;
+    final delta = now.difference(last);
+    if (delta > Duration.zero && delta < const Duration(hours: 24)) {
+      sessionWatchTime += delta;
+    }
+  }
+
+  void _updateWatchTicker() {
+    if (_disposed) return;
+    if (_shouldAccumulateWatchTime) {
+      if (_watchTimer != null) return;
+      _lastWatchTick = _clock();
+      _watchTimer = Timer.periodic(watchTickInterval, (_) => _onWatchTick());
+    } else {
+      _stopWatchTicker(flush: true);
+    }
+  }
+
+  void _onWatchTick() {
+    if (_disposed) return;
+    _flushWatchTick();
+    _checkStillWatchingOnTick();
+  }
+
+  void _checkStillWatchingOnTick() {
+    if (_disposed) return;
+    if (!playbackPreferences.stillWatchingEnabled) return;
+    if (stillWatchingPromptVisible) return;
+    if (canAutoNext) return;
+    if (!stillWatchingTimeExceeded) return;
+    unawaited(
+      _triggerStillWatching(pendingNextEpisode: false, reason: 'minutes'),
+    );
+  }
+
+  Future<void> _triggerStillWatching({
+    required bool pendingNextEpisode,
+    required String reason,
+  }) async {
+    if (_disposed || stillWatchingPromptVisible) return;
+    stillWatchingPromptVisible = true;
+    stillWatchingPendingNextEpisode = pendingNextEpisode;
+    stillWatchingReason = reason;
+    _autoNextTimer?.cancel();
+    _autoNextTimer = null;
+    autoNextCountdown = -1;
+    _autoNextPrompted = true;
+    _stopWatchTicker(flush: true);
+    notifyListeners();
+    await pause();
+  }
+
+  /// Keeps watching after the "Вы всё ещё смотрите?" guard: resets session
+  /// counters and resumes playback or starts the pending next episode.
+  Future<void> continueStillWatching() async {
+    if (_disposed || !stillWatchingPromptVisible) return;
+    final pendingNext = stillWatchingPendingNextEpisode;
+    stillWatchingPromptVisible = false;
+    stillWatchingPendingNextEpisode = false;
+    stillWatchingReason = '';
+    sessionWatchTime = Duration.zero;
+    sessionEpisodes = 0;
+    _stopWatchTicker();
+    notifyListeners();
+    if (pendingNext) {
+      await _playNextEpisodeInternal();
+    } else {
+      await play();
+    }
+  }
+
+  /// Stops playback after the "Вы всё ещё смотрите?" guard.
+  Future<void> stopStillWatching() async {
+    if (_disposed || !stillWatchingPromptVisible) return;
+    stillWatchingPromptVisible = false;
+    stillWatchingPendingNextEpisode = false;
+    stillWatchingReason = '';
+    sessionWatchTime = Duration.zero;
+    sessionEpisodes = 0;
+    _stopWatchTicker();
+    _autoNextTimer?.cancel();
+    _autoNextTimer = null;
+    _autoNextPrompted = true;
+    autoNextCountdown = -1;
+    await pause();
+    notice = 'Просмотр остановлен';
+    if (!_disposed) notifyListeners();
+  }
+
+  // ------------------------------------------------------ AFR & passthrough
+
+  Future<void> setAfrEnabled(bool enabled) async {
+    playbackPreferences = playbackPreferences.copyWith(afrEnabled: enabled);
+    try {
+      await _playbackPreferences.save(playbackPreferences);
+    } catch (_) {}
+    await _syncAfrRate(videoFps);
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> setAudioPassthrough(bool enabled) async {
+    playbackPreferences = playbackPreferences.copyWith(
+      audioPassthrough: enabled,
+    );
+    try {
+      await _playbackPreferences.save(playbackPreferences);
+    } catch (_) {}
+    try {
+      await _primary?.setAudioPassthrough(enabled);
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _syncAfrRate(double fps) async {
+    final desired = playbackPreferences.afrEnabled
+        ? nearestStandardRefreshRate(fps)
+        : null;
+    if (desired == _desiredAfrRate) return;
+    _desiredAfrRate = desired;
+    final gen = ++_afrGeneration;
+    if (desired == null) {
+      _appliedAfrRate = null;
+      try {
+        await _displayMode.clearPreferredDisplayMode();
+      } catch (_) {}
+      return;
+    }
+    var applied = false;
+    try {
+      applied = await _displayMode.setPreferredDisplayMode(desired);
+    } catch (_) {
+      applied = false;
+    }
+    if (_disposed || gen != _afrGeneration) return;
+    if (applied) {
+      _appliedAfrRate = desired;
+    }
+  }
+
   // --------------------------------------------------------------- skip markers
+
+  String _skipMarkersStorageKey(PlaybackRequest req) =>
+      '${req.card.id}|${req.episodeKey}';
+
+  Future<LocalSkipMarkers> _loadLocalSkipMarkers(PlaybackRequest req) async {
+    final key = _skipMarkersStorageKey(req);
+    if (library == null) {
+      return _memorySkipMarkers[key] ?? const LocalSkipMarkers();
+    }
+    try {
+      final raw = await library!.getSetting(
+        req.profileType,
+        _skipMarkersScope,
+        key,
+      );
+      if (raw == null || raw.trim().isEmpty) {
+        return _memorySkipMarkers[key] ?? const LocalSkipMarkers();
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final parsed = LocalSkipMarkers.fromJson(decoded);
+        _memorySkipMarkers[key] = parsed;
+        return parsed;
+      }
+    } catch (_) {
+      // Corrupt settings row -> fall back to in-memory markers.
+    }
+    return _memorySkipMarkers[key] ?? const LocalSkipMarkers();
+  }
+
+  Future<bool> _persistLocalSkipMarkers(
+    PlaybackRequest req,
+    LocalSkipMarkers next,
+  ) async {
+    final key = _skipMarkersStorageKey(req);
+    if (next.isEmpty) {
+      _memorySkipMarkers.remove(key);
+    } else {
+      _memorySkipMarkers[key] = next;
+    }
+    if (library == null) return true;
+    try {
+      await library!.setSetting(
+        req.profileType,
+        _skipMarkersScope,
+        key,
+        next.isEmpty ? '' : jsonEncode(next.toJson()),
+      );
+      return true;
+    } catch (_) {
+      notice = 'Не удалось сохранить метки пропуска';
+      if (!_disposed) notifyListeners();
+      return false;
+    }
+  }
+
+  /// Saves the current playback position as the intro start marker.
+  Future<bool> saveIntroStartHere() async {
+    final req = request;
+    if (req == null) return false;
+    var end = localSkipMarkers.introEnd;
+    if (end != null && end <= position) end = null;
+    final next = LocalSkipMarkers(
+      introStart: position,
+      introEnd: end,
+      creditsStart: localSkipMarkers.creditsStart,
+    );
+    localSkipMarkers = next;
+    _rebuildMarkers();
+    notifyListeners();
+    return _persistLocalSkipMarkers(req, next);
+  }
+
+  /// Saves the current playback position as the intro end marker.
+  Future<bool> saveIntroEndHere() async {
+    final req = request;
+    if (req == null) return false;
+    final start = localSkipMarkers.introStart;
+    if (start == null) {
+      notice = 'Сначала отметьте начало интро';
+      notifyListeners();
+      return false;
+    }
+    if (position <= start) {
+      notice =
+          'Конец интро должен быть позже начала '
+          '(${formatPlaybackTime(start)})';
+      notifyListeners();
+      return false;
+    }
+    final next = LocalSkipMarkers(
+      introStart: start,
+      introEnd: position,
+      creditsStart: localSkipMarkers.creditsStart,
+    );
+    localSkipMarkers = next;
+    _rebuildMarkers();
+    notifyListeners();
+    return _persistLocalSkipMarkers(req, next);
+  }
+
+  /// Saves the current playback position as the credits start marker.
+  Future<bool> saveCreditsStartHere() async {
+    final req = request;
+    if (req == null) return false;
+    final next = LocalSkipMarkers(
+      introStart: localSkipMarkers.introStart,
+      introEnd: localSkipMarkers.introEnd,
+      creditsStart: position,
+    );
+    localSkipMarkers = next;
+    _rebuildMarkers();
+    notifyListeners();
+    return _persistLocalSkipMarkers(req, next);
+  }
+
+  /// Removes locally saved intro/credits markers for the current episode.
+  Future<bool> clearLocalSkipMarkers() async {
+    final req = request;
+    if (req == null) return false;
+    localSkipMarkers = const LocalSkipMarkers();
+    _rebuildMarkers();
+    notifyListeners();
+    return _persistLocalSkipMarkers(req, const LocalSkipMarkers());
+  }
 
   Future<void> _loadSkipMarkers(int gen) async {
     final req = request;
@@ -1923,8 +2405,43 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _rebuildMarkers() {
-    final intro = List<SkipSegment>.from(_providerMarkers.intro);
-    final credits = List<SkipSegment>.from(_providerMarkers.credits);
+    final intro = <SkipSegment>[];
+    final credits = <SkipSegment>[];
+    final localIntroStart = localSkipMarkers.introStart;
+    final localIntroEnd = localSkipMarkers.introEnd;
+    final localCreditsStart = localSkipMarkers.creditsStart;
+    if (localIntroStart != null) {
+      intro.add(SkipSegment(start: localIntroStart, end: localIntroEnd));
+    }
+    for (final segment in _providerMarkers.intro) {
+      if (localIntroStart != null &&
+          _segmentsOverlap(
+            segment.start,
+            segment.end,
+            localIntroStart,
+            localIntroEnd,
+          )) {
+        continue;
+      }
+      if (intro.any((existing) => existing.start == segment.start)) continue;
+      intro.add(segment);
+    }
+    if (localCreditsStart != null) {
+      credits.add(SkipSegment(start: localCreditsStart));
+    }
+    for (final segment in _providerMarkers.credits) {
+      if (localCreditsStart != null &&
+          _segmentsOverlap(
+            segment.start,
+            segment.end,
+            localCreditsStart,
+            null,
+          )) {
+        continue;
+      }
+      if (credits.any((existing) => existing.start == segment.start)) continue;
+      credits.add(segment);
+    }
     if (intro.isEmpty && _backendChapters.isNotEmpty) {
       for (var i = 0; i < _backendChapters.length; i++) {
         final chapter = _backendChapters[i];
@@ -1952,6 +2469,21 @@ class PlayerController extends ChangeNotifier {
       intro: intro,
       credits: credits,
     );
+  }
+
+  static bool _segmentsOverlap(
+    Duration aStart,
+    Duration? aEnd,
+    Duration bStart,
+    Duration? bEnd,
+  ) {
+    final aStartMs = aStart.inMilliseconds;
+    final bStartMs = bStart.inMilliseconds;
+    final aEndMs = aEnd?.inMilliseconds;
+    final bEndMs = bEnd?.inMilliseconds;
+    if (aEndMs != null && aEndMs <= bStartMs) return false;
+    if (bEndMs != null && bEndMs <= aStartMs) return false;
+    return true;
   }
 
   SkipSegment? get activeIntro {
@@ -2083,13 +2615,31 @@ class PlayerController extends ChangeNotifier {
     _autoNextTimer = null;
     _autoNextPrompted = true;
     autoNextCountdown = -1;
+    if (stillWatchingPromptVisible) {
+      stillWatchingPromptVisible = false;
+      stillWatchingPendingNextEpisode = false;
+      stillWatchingReason = '';
+    }
     if (!_disposed) notifyListeners();
   }
 
+  /// Switches to the next episode, or shows the "Вы всё ещё смотрите?"
+  /// confirmation overlay when the session threshold has been reached.
   Future<void> playNextEpisode() async {
     final req = request;
-    if (req == null || _switchingEpisode) return;
+    if (req == null || _switchingEpisode || stillWatchingPromptVisible) return;
     cancelAutoNext();
+    if (shouldPromptStillWatching) {
+      final reason = stillWatchingEpisodesExceeded ? 'episodes' : 'minutes';
+      await _triggerStillWatching(pendingNextEpisode: true, reason: reason);
+      return;
+    }
+    await _playNextEpisodeInternal();
+  }
+
+  Future<void> _playNextEpisodeInternal() async {
+    final req = request;
+    if (req == null || _switchingEpisode) return;
     if (!hub.settings.hasConnection) {
       notice = 'Hub не настроен — следующая серия недоступна';
       notifyListeners();
@@ -2133,7 +2683,12 @@ class PlayerController extends ChangeNotifier {
         episode: nextEpisode,
       );
       _switchingEpisode = false;
-      await open(nextRequest);
+      _openingNextEpisode = true;
+      try {
+        await open(nextRequest);
+      } finally {
+        _openingNextEpisode = false;
+      }
       // Preserve user volume/rate across episodes.
       volume = savedVolume;
       playbackRate = savedRate;
@@ -2187,6 +2742,8 @@ class PlayerController extends ChangeNotifier {
     _disposed = true;
     _locGeneration++;
     _sourceSeq++;
+    _cancelStartupWatchdog();
+    _stopWatchTicker();
     _autoNextTimer?.cancel();
     _progressTimer?.cancel();
     _sleepTimerExpiry?.cancel();
@@ -2194,6 +2751,15 @@ class PlayerController extends ChangeNotifier {
     _sleepTimerExpiry = null;
     _sleepTimerTicker = null;
     sleepTimerRemaining = null;
+    stillWatchingPromptVisible = false;
+    stillWatchingPendingNextEpisode = false;
+    stillWatchingReason = '';
+    if (_appliedAfrRate != null || _desiredAfrRate != null) {
+      _appliedAfrRate = null;
+      _desiredAfrRate = null;
+      _afrGeneration++;
+      unawaited(_clearDisplayModeOnDispose());
+    }
     _releaseActiveTorrent();
     _cueVoiceGen++;
     _cueTimer?.cancel();
@@ -2225,6 +2791,14 @@ class PlayerController extends ChangeNotifier {
       unawaited(resolver.dispose());
     }
     super.dispose();
+  }
+
+  Future<void> _clearDisplayModeOnDispose() async {
+    try {
+      await _displayMode.clearPreferredDisplayMode();
+    } catch (_) {
+      // Closing the player must never fail because of display-mode resets.
+    }
   }
 
   static String defaultDeviceClass() {

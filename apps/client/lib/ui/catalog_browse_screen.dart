@@ -1,7 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
+import 'ambient_background.dart';
+import 'design_tokens.dart';
 import 'media_widgets.dart';
+import 'theme.dart';
 
 /// Adaptive poster grid for a catalog shelf ("смотреть все") with local
 /// genre filtering, search and sorting. Inspired by Stremio/Jellyfin
@@ -34,6 +39,16 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  bool get _hasActiveFilters => _query.trim().isNotEmpty || _genre.isNotEmpty;
+
+  void _resetFilters() {
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _genre = '';
+    });
   }
 
   List<String> get _genres {
@@ -83,9 +98,21 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
     final genres = _genres;
     final items = _filtered;
     return Scaffold(
+      extendBodyBehindAppBar: true,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
-        title: Text(widget.title),
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         actions: [
+          if (_hasActiveFilters)
+            IconButton(
+              key: const ValueKey('catalog-reset-filters'),
+              tooltip: 'Сбросить фильтры',
+              icon: const Icon(Icons.filter_alt_off_outlined),
+              onPressed: _resetFilters,
+            ),
           PopupMenuButton<String>(
             key: const ValueKey('catalog-sort-menu'),
             tooltip: 'Сортировка',
@@ -98,148 +125,323 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
               PopupMenuItem(value: 'title', child: Text('По названию')),
             ],
           ),
+          const SizedBox(width: 4),
         ],
       ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: TextField(
-              controller: _searchController,
-              onChanged: (value) => setState(() => _query = value),
-              decoration: InputDecoration(
-                hintText: 'Фильтр по названию…',
-                prefixIcon: const Icon(Icons.search),
-                isDense: true,
-                suffixIcon: _query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: 'Очистить',
-                        icon: const Icon(Icons.close),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => _query = '');
-                        },
-                      ),
+      body: OmniAmbientBackground(
+        child: SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.only(top: kToolbarHeight),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: OmniTheme.contentMaxWidth,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildHero(context, items),
+                    _buildSearchField(context),
+                    if (genres.isNotEmpty) _buildGenreRail(context, genres),
+                    Expanded(
+                      child: items.isEmpty
+                          ? _buildEmpty(context)
+                          : _buildGrid(context, items),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-          if (genres.isNotEmpty)
-            SizedBox(
-              height: 46,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: const Text('Все жанры'),
-                      selected: _genre.isEmpty,
-                      onSelected: (_) => setState(() => _genre = ''),
-                    ),
-                  ),
-                  for (final genre in genres)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(genre),
-                        selected: _genre == genre,
-                        onSelected: (_) => setState(() => _genre = genre),
-                      ),
-                    ),
-                ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHero(BuildContext context, List<MediaCard> filtered) {
+    final theme = Theme.of(context);
+    final palette = OmniTheme.paletteOf(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        OmniSpacing.md,
+        OmniSpacing.sm,
+        OmniSpacing.md,
+        OmniSpacing.xs,
+      ),
+      child: OmniGlassPanel(
+        radius: OmniRadii.hero,
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[palette.heroGradientStart, palette.heroGradientEnd],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                widget.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
+                ),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Text(
-              'Найдено: ${items.length} из ${widget.items.length}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          Expanded(
-            child: items.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.filter_alt_off_outlined,
-                          size: 48,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(height: 9),
-                        Text(
-                          'Ничего не найдено по выбранным фильтрам',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleSmall,
-                        ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Container(
+                  width: 3,
+                  height: 12,
+                  margin: const EdgeInsets.only(right: 8),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(OmniRadii.pill),
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[
+                        theme.colorScheme.secondary,
+                        theme.colorScheme.primary,
                       ],
                     ),
-                  )
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final width = constraints.maxWidth;
-                      final columns = widget.largeCards
-                          ? (width < 520
-                                ? 2
-                                : width < 900
-                                ? 3
-                                : width < 1300
-                                ? 4
-                                : 5)
-                          : (width < 520
-                                ? 3
-                                : width < 800
-                                ? 4
-                                : width < 1200
-                                ? 5
-                                : 7);
-                      const spacing = 12.0;
-                      const padding = 16.0;
-                      final cardWidth =
-                          (width - padding * 2 - spacing * (columns - 1)) /
-                          columns;
-                      final artworkHeight = cardWidth * 1.45;
-                      final rowHeight = artworkHeight + 58;
-                      return GridView.builder(
-                        padding: const EdgeInsets.fromLTRB(
-                          padding,
-                          4,
-                          padding,
-                          28,
-                        ),
-                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: columns,
-                          crossAxisSpacing: spacing,
-                          mainAxisSpacing: 14,
-                          mainAxisExtent: rowHeight,
-                        ),
-                        itemCount: items.length,
-                        itemBuilder: (context, index) {
-                          final card = items[index];
-                          return MediaPosterCard(
-                            key: ValueKey('browse-${card.id}'),
-                            card: card,
-                            width: cardWidth,
-                            artworkHeight: artworkHeight,
-                            meta: [
-                              card.typeLabel,
-                              if (card.year > 0) '${card.year}',
-                            ].join(' • '),
-                            onTap: () => widget.onOpenCard(card),
-                          );
-                        },
-                      );
-                    },
                   ),
+                ),
+                Text(
+                  'Найдено: ${filtered.length} из ${widget.items.length}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchField(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        OmniSpacing.md,
+        OmniSpacing.xs,
+        OmniSpacing.md,
+        OmniSpacing.xs,
+      ),
+      child: TextField(
+        controller: _searchController,
+        onChanged: (value) => setState(() => _query = value),
+        textInputAction: TextInputAction.search,
+        style: theme.textTheme.bodyMedium,
+        decoration: InputDecoration(
+          hintText: 'Фильтр по названию…',
+          prefixIcon: const Icon(Icons.search),
+          isDense: true,
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Очистить',
+                  icon: const Icon(Icons.close),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _query = '');
+                  },
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGenreRail(BuildContext context, List<String> genres) {
+    return SizedBox(
+      height: 52,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: OmniSpacing.md),
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: const Text('Все жанры'),
+              selected: _genre.isEmpty,
+              onSelected: (_) => setState(() => _genre = ''),
+            ),
           ),
+          for (final genre in genres)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(genre),
+                selected: _genre == genre,
+                onSelected: (_) => setState(() => _genre = genre),
+              ),
+            ),
         ],
       ),
+    );
+  }
+
+  Widget _buildGrid(BuildContext context, List<MediaCard> items) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final columns = OmniBreakpoints.posterColumns(
+          width: width,
+          largeCards: widget.largeCards,
+        );
+        final spacing = OmniBreakpoints.gridSpacing(width);
+        final padding = OmniBreakpoints.gridPadding(width);
+        final cardWidth =
+            (width - padding * 2 - spacing * (columns - 1)) / columns;
+        final artworkHeight = cardWidth * OmniSizes.posterAspect;
+        // Grow grid cells with the system font size so two title lines and
+        // the meta line never overflow at large accessibility scales.
+        final textScale = MediaQuery.textScalerOf(context)
+            .scale(1.0)
+            .clamp(1.0, 1.8);
+        final textBlock =
+            8 + 12 * 1.25 * 2 * textScale + 3 + 11 * 1.3 * textScale;
+        final rowHeight = artworkHeight + textBlock + 8;
+        return GridView.builder(
+          padding: EdgeInsets.fromLTRB(padding, 4, padding, 28),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            crossAxisSpacing: spacing,
+            mainAxisSpacing: spacing + 4,
+            mainAxisExtent: rowHeight,
+          ),
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final card = items[index];
+            final steps = math.min(index, OmniMotion.entranceMaxSteps);
+            final duration =
+                OmniMotion.entranceBase + OmniMotion.entranceStep * steps;
+            return _BrowseGridTile(
+              key: ValueKey('browse-tile-${card.id}'),
+              duration: duration,
+              child: MediaPosterCard(
+                key: ValueKey('browse-${card.id}'),
+                card: card,
+                width: cardWidth,
+                artworkHeight: artworkHeight,
+                meta: [
+                  card.typeLabel,
+                  if (card.year > 0) '${card.year}',
+                ].join(' • '),
+                onTap: () => widget.onOpenCard(card),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildEmpty(BuildContext context) {
+    final theme = Theme.of(context);
+    final filteredOut = widget.items.isNotEmpty;
+    final title = filteredOut
+        ? 'Ничего не найдено по выбранным фильтрам'
+        : 'В этой подборке пока нет тайтлов';
+    final subtitle = filteredOut
+        ? 'Измените запрос или сбросьте выбранные фильтры.'
+        : 'Загляните позже: витрина обновляется вместе с каталогом Hub.';
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: theme.colorScheme.surfaceContainerHigh.withValues(
+                    alpha: 0.85,
+                  ),
+                  border: Border.all(
+                    color: theme.colorScheme.outlineVariant.withValues(
+                      alpha: 0.8,
+                    ),
+                  ),
+                ),
+                child: Icon(
+                  Icons.filter_alt_off_outlined,
+                  size: 30,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
+              if (_hasActiveFilters) ...[
+                const SizedBox(height: 18),
+                OutlinedButton.icon(
+                  key: const ValueKey('catalog-reset-filters-empty'),
+                  onPressed: _resetFilters,
+                  icon: const Icon(Icons.restart_alt),
+                  label: const Text('Сбросить фильтры'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Entrance transition of a catalog tile: fade + short rise once per card.
+class _BrowseGridTile extends StatelessWidget {
+  const _BrowseGridTile({
+    super.key,
+    required this.duration,
+    required this.child,
+  });
+
+  final Duration duration;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: duration,
+      curve: OmniMotion.entrance,
+      child: child,
+      builder: (context, value, child) {
+        return Opacity(
+          opacity: value.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(0, (1 - value) * 10),
+            child: child,
+          ),
+        );
+      },
     );
   }
 }

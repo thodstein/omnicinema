@@ -120,6 +120,12 @@ jobs:
       OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
       OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
       OMNI_ALLOHA_TOKEN: ${{ secrets.ALLOHA_TOKEN }}
+      OMNI_ALLOHA_SECRET_TOKEN: ${{ secrets.ALLOHA_SECRET_TOKEN }}
+      OMNI_ALLOHA_PUBLIC_IP: ${{ secrets.ALLOHA_PUBLIC_IP }}
+      OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
+      OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
+      OMNI_HDVB_TOKEN: ${{ secrets.HDVB_TOKEN }}
       OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -186,6 +192,12 @@ jobs:
           add_define OMNI_KODIK_TOKEN "${OMNI_KODIK_TOKEN:-}"
           add_define OMNI_COLLAPS_TOKEN "${OMNI_COLLAPS_TOKEN:-}"
           add_define OMNI_ALLOHA_TOKEN "${OMNI_ALLOHA_TOKEN:-}"
+          add_define OMNI_ALLOHA_SECRET_TOKEN "${OMNI_ALLOHA_SECRET_TOKEN:-}"
+          add_define OMNI_ALLOHA_PUBLIC_IP "${OMNI_ALLOHA_PUBLIC_IP:-}"
+          add_define OMNI_KP_API_KEY "${OMNI_KP_API_KEY:-}"
+          add_define OMNI_TRAKT_CLIENT_ID "${OMNI_TRAKT_CLIENT_ID:-}"
+          add_define OMNI_REZKA_COOKIE "${OMNI_REZKA_COOKIE:-}"
+          add_define OMNI_HDVB_TOKEN "${OMNI_HDVB_TOKEN:-}"
           add_define OMNI_VAULT_TOKEN "${OMNI_VAULT_TOKEN:-}"
 
           # Mobile split APKs (TZ M6: armeabi-v7a + arm64-v8a)
@@ -227,6 +239,12 @@ jobs:
       OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
       OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
       OMNI_ALLOHA_TOKEN: ${{ secrets.ALLOHA_TOKEN }}
+      OMNI_ALLOHA_SECRET_TOKEN: ${{ secrets.ALLOHA_SECRET_TOKEN }}
+      OMNI_ALLOHA_PUBLIC_IP: ${{ secrets.ALLOHA_PUBLIC_IP }}
+      OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
+      OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
+      OMNI_HDVB_TOKEN: ${{ secrets.HDVB_TOKEN }}
       OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -248,6 +266,12 @@ jobs:
           if ($env:OMNI_KODIK_TOKEN) { $defines += "--dart-define=OMNI_KODIK_TOKEN=$env:OMNI_KODIK_TOKEN" }
           if ($env:OMNI_COLLAPS_TOKEN) { $defines += "--dart-define=OMNI_COLLAPS_TOKEN=$env:OMNI_COLLAPS_TOKEN" }
           if ($env:OMNI_ALLOHA_TOKEN) { $defines += "--dart-define=OMNI_ALLOHA_TOKEN=$env:OMNI_ALLOHA_TOKEN" }
+          if ($env:OMNI_ALLOHA_SECRET_TOKEN) { $defines += "--dart-define=OMNI_ALLOHA_SECRET_TOKEN=$env:OMNI_ALLOHA_SECRET_TOKEN" }
+          if ($env:OMNI_ALLOHA_PUBLIC_IP) { $defines += "--dart-define=OMNI_ALLOHA_PUBLIC_IP=$env:OMNI_ALLOHA_PUBLIC_IP" }
+          if ($env:OMNI_KP_API_KEY) { $defines += "--dart-define=OMNI_KP_API_KEY=$env:OMNI_KP_API_KEY" }
+          if ($env:OMNI_TRAKT_CLIENT_ID) { $defines += "--dart-define=OMNI_TRAKT_CLIENT_ID=$env:OMNI_TRAKT_CLIENT_ID" }
+          if ($env:OMNI_REZKA_COOKIE) { $defines += "--dart-define=OMNI_REZKA_COOKIE=$env:OMNI_REZKA_COOKIE" }
+          if ($env:OMNI_HDVB_TOKEN) { $defines += "--dart-define=OMNI_HDVB_TOKEN=$env:OMNI_HDVB_TOKEN" }
           if ($env:OMNI_VAULT_TOKEN) { $defines += "--dart-define=OMNI_VAULT_TOKEN=$env:OMNI_VAULT_TOKEN" }
           flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD" @defines
       - name: Build embedded Go Hub sidecar

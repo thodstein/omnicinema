@@ -208,3 +208,28 @@
   подключается без ввода URL/токена, поэтому при первом открытии сразу видны витрины, hero-баннер, поиск, библиотека
   и карточки с потоками (онбординг «Подключите Go Hub» остаётся только для внешнего Hub/Web). Детали — `docs/02`
   §1.3.
+
+## 12. Волна 2026-12-31: плеер, библиотека, TV, IPTV и редизайн
+
+- **Плеер:** «Вы всё ещё смотрите?» (`PlaybackPreferences`: `stillWatchingEnabled` true, `stillWatchingMinutes` 120,
+  `stillWatchingEpisodes` 2; пауза + оверлей с «Продолжить просмотр»/«Остановить», сброс счётчиков), пользовательские
+  skip-метки (шторка «Метки пропуска»: начало/конец интро, начало титров, очистить; хранение в `AppSettings`
+  scope `skip_markers` по `cardId|episodeKey`; объединение с TheIntroDB/главами MKV), watchdog запуска потока
+  (`startupTimeout` 12 с → failover), AFR (`estimated-vf-fps`/`container-fps` → `setPreferredDisplayMode` Android,
+  23.976/24/25/30/48/50/60 Гц) и passthrough (`audio-spdif=ac3,eac3,dts,dts-hd,truehd`), настройки в карточке
+  «Воспроизведение и озвучка».
+- **Библиотека:** Drift schema v5 (`Bookmarks.status`), вкладка «Статусы» с чипами «Смотрю / В планах / Просмотрено /
+  Брошено» и сменой статуса из `CardSheet`; экспорт/импорт JSON (формат `1`, LWW по `updatedAt`/`createdAt`,
+  `merge`/`replace`, лимиты, Vault запрещён, русские ошибки) с диалогами копирования/вставки в `LibraryScreen`.
+- **TV:** `TvPreferences` (заставка вкл/выкл и 1–60 мин, порядок/видимость рядов главной), полноэкранная заставка
+  `TvScreensaverOverlay` по бездействию (любой ввод скрывает; подавлена в Vault; Kids без backdrop), карточка
+  «Экран и заставка» в настройках и лист «Настроить ряды» на главной.
+- **IPTV:** EPG-напоминания (`IptvReminder`, persist, лимит 100, дедуп, очистка > 1 дня, окно `[start-5мин, stop)`),
+  колокольчики в списке/сетке, чип «Напоминания (N)» и периодический опрос (30 с) с SnackBar «Через N минут…»/
+  «Сейчас в эфире…» и действием «Смотреть» (без повторов в сеансе).
+- **Редизайн:** `OmniPalette` ThemeExtension (`theme.dart`), `design_tokens.dart` (4-pt шкала, радиусы, motion,
+  брейкпоинты 2–7 колонок), `ambient_background.dart` (обсидиановый градиент + световые пятна, стеклянные панели),
+  переработанные `PosterArtwork` (shimmer, инициалы, fade-in, бейджи, прогресс, состояния ошибок), `MediaPosterCard`
+  (hover-подъём, D-Pad focus-ring, семантика), `SectionHeader`, скелетоны, адаптивная `CatalogBrowseScreen`
+  (hero-заголовок, счётчик, фильтры/сортировка/сброс, пустые состояния, клавиатура/D-Pad, без overflow на 320 px).
+  Контраст основных пар проверен тестом (WCAG AA ≥ 4.5, focus-ring ≥ 3:1).

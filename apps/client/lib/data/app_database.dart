@@ -31,6 +31,10 @@ class WatchProgress extends Table {
 ///
 /// `listType` distinguishes favorites (`favorite`) from "watch later"
 /// (`watchlist`). Existing rows default to favorites (migration v4).
+///
+/// `status` is the optional viewing status of a library item:
+/// `''` (not set), `watching`, `planned`, `completed` or `dropped`
+/// (migration v5).
 class Bookmarks extends Table {
   TextColumn get key => text()();
   TextColumn get profileType => text()();
@@ -42,6 +46,7 @@ class Bookmarks extends Table {
   TextColumn get imdbId => text().withDefault(const Constant(''))();
   IntColumn get year => integer().withDefault(const Constant(0))();
   TextColumn get listType => text().withDefault(const Constant('favorite'))();
+  TextColumn get status => text().withDefault(const Constant(''))();
   IntColumn get createdAt => integer()();
 
   @override
@@ -141,7 +146,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -170,6 +175,10 @@ class AppDatabase extends _$AppDatabase {
       // rows become favorites.
       if (from < 4) {
         await m.addColumn(bookmarks, bookmarks.listType);
+      }
+      // v5: optional viewing status (watching/planned/completed/dropped).
+      if (from < 5) {
+        await m.addColumn(bookmarks, bookmarks.status);
       }
     },
     beforeOpen: (details) async {

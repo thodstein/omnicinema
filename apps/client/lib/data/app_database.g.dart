@@ -963,6 +963,16 @@ class $BookmarksTable extends Bookmarks
     requiredDuringInsert: false,
     defaultValue: const Constant('favorite'),
   );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _createdAtMeta = const VerificationMeta(
     'createdAt',
   );
@@ -986,6 +996,7 @@ class $BookmarksTable extends Bookmarks
     imdbId,
     year,
     listType,
+    status,
     createdAt,
   ];
   @override
@@ -1071,6 +1082,12 @@ class $BookmarksTable extends Bookmarks
         listType.isAcceptableOrUnknown(data['list_type']!, _listTypeMeta),
       );
     }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    }
     if (data.containsKey('created_at')) {
       context.handle(
         _createdAtMeta,
@@ -1128,6 +1145,10 @@ class $BookmarksTable extends Bookmarks
         DriftSqlType.string,
         data['${effectivePrefix}list_type'],
       )!,
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}created_at'],
@@ -1152,6 +1173,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
   final String imdbId;
   final int year;
   final String listType;
+  final String status;
   final int createdAt;
   const Bookmark({
     required this.key,
@@ -1164,6 +1186,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
     required this.imdbId,
     required this.year,
     required this.listType,
+    required this.status,
     required this.createdAt,
   });
   @override
@@ -1179,6 +1202,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
     map['imdb_id'] = Variable<String>(imdbId);
     map['year'] = Variable<int>(year);
     map['list_type'] = Variable<String>(listType);
+    map['status'] = Variable<String>(status);
     map['created_at'] = Variable<int>(createdAt);
     return map;
   }
@@ -1195,6 +1219,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
       imdbId: Value(imdbId),
       year: Value(year),
       listType: Value(listType),
+      status: Value(status),
       createdAt: Value(createdAt),
     );
   }
@@ -1215,6 +1240,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
       imdbId: serializer.fromJson<String>(json['imdbId']),
       year: serializer.fromJson<int>(json['year']),
       listType: serializer.fromJson<String>(json['listType']),
+      status: serializer.fromJson<String>(json['status']),
       createdAt: serializer.fromJson<int>(json['createdAt']),
     );
   }
@@ -1232,6 +1258,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
       'imdbId': serializer.toJson<String>(imdbId),
       'year': serializer.toJson<int>(year),
       'listType': serializer.toJson<String>(listType),
+      'status': serializer.toJson<String>(status),
       'createdAt': serializer.toJson<int>(createdAt),
     };
   }
@@ -1247,6 +1274,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
     String? imdbId,
     int? year,
     String? listType,
+    String? status,
     int? createdAt,
   }) => Bookmark(
     key: key ?? this.key,
@@ -1259,6 +1287,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
     imdbId: imdbId ?? this.imdbId,
     year: year ?? this.year,
     listType: listType ?? this.listType,
+    status: status ?? this.status,
     createdAt: createdAt ?? this.createdAt,
   );
   Bookmark copyWithCompanion(BookmarksCompanion data) {
@@ -1275,6 +1304,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
       imdbId: data.imdbId.present ? data.imdbId.value : this.imdbId,
       year: data.year.present ? data.year.value : this.year,
       listType: data.listType.present ? data.listType.value : this.listType,
+      status: data.status.present ? data.status.value : this.status,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -1292,6 +1322,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
           ..write('imdbId: $imdbId, ')
           ..write('year: $year, ')
           ..write('listType: $listType, ')
+          ..write('status: $status, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -1309,6 +1340,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
     imdbId,
     year,
     listType,
+    status,
     createdAt,
   );
   @override
@@ -1325,6 +1357,7 @@ class Bookmark extends DataClass implements Insertable<Bookmark> {
           other.imdbId == this.imdbId &&
           other.year == this.year &&
           other.listType == this.listType &&
+          other.status == this.status &&
           other.createdAt == this.createdAt);
 }
 
@@ -1339,6 +1372,7 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
   final Value<String> imdbId;
   final Value<int> year;
   final Value<String> listType;
+  final Value<String> status;
   final Value<int> createdAt;
   final Value<int> rowid;
   const BookmarksCompanion({
@@ -1352,6 +1386,7 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
     this.imdbId = const Value.absent(),
     this.year = const Value.absent(),
     this.listType = const Value.absent(),
+    this.status = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -1366,6 +1401,7 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
     this.imdbId = const Value.absent(),
     this.year = const Value.absent(),
     this.listType = const Value.absent(),
+    this.status = const Value.absent(),
     required int createdAt,
     this.rowid = const Value.absent(),
   }) : key = Value(key),
@@ -1384,6 +1420,7 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
     Expression<String>? imdbId,
     Expression<int>? year,
     Expression<String>? listType,
+    Expression<String>? status,
     Expression<int>? createdAt,
     Expression<int>? rowid,
   }) {
@@ -1398,6 +1435,7 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
       if (imdbId != null) 'imdb_id': imdbId,
       if (year != null) 'year': year,
       if (listType != null) 'list_type': listType,
+      if (status != null) 'status': status,
       if (createdAt != null) 'created_at': createdAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -1414,6 +1452,7 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
     Value<String>? imdbId,
     Value<int>? year,
     Value<String>? listType,
+    Value<String>? status,
     Value<int>? createdAt,
     Value<int>? rowid,
   }) {
@@ -1428,6 +1467,7 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
       imdbId: imdbId ?? this.imdbId,
       year: year ?? this.year,
       listType: listType ?? this.listType,
+      status: status ?? this.status,
       createdAt: createdAt ?? this.createdAt,
       rowid: rowid ?? this.rowid,
     );
@@ -1466,6 +1506,9 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
     if (listType.present) {
       map['list_type'] = Variable<String>(listType.value);
     }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<int>(createdAt.value);
     }
@@ -1488,6 +1531,7 @@ class BookmarksCompanion extends UpdateCompanion<Bookmark> {
           ..write('imdbId: $imdbId, ')
           ..write('year: $year, ')
           ..write('listType: $listType, ')
+          ..write('status: $status, ')
           ..write('createdAt: $createdAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -4669,6 +4713,7 @@ typedef $$BookmarksTableCreateCompanionBuilder = BookmarksCompanion Function({
   Value<String> imdbId,
   Value<int> year,
   Value<String> listType,
+  Value<String> status,
   required int createdAt,
   Value<int> rowid,
 });
@@ -4683,6 +4728,7 @@ typedef $$BookmarksTableUpdateCompanionBuilder = BookmarksCompanion Function({
   Value<String> imdbId,
   Value<int> year,
   Value<String> listType,
+  Value<String> status,
   Value<int> createdAt,
   Value<int> rowid,
 });
@@ -4743,6 +4789,11 @@ class $$BookmarksTableFilterComposer
 
   ColumnFilters<String> get listType => $composableBuilder(
     column: $table.listType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -4811,6 +4862,11 @@ class $$BookmarksTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get createdAt => $composableBuilder(
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
@@ -4858,6 +4914,9 @@ class $$BookmarksTableAnnotationComposer
   GeneratedColumn<String> get listType =>
       $composableBuilder(column: $table.listType, builder: (column) => column);
 
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
   GeneratedColumn<int> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
 }
@@ -4900,6 +4959,7 @@ class $$BookmarksTableTableManager
                 Value<String> imdbId = const Value.absent(),
                 Value<int> year = const Value.absent(),
                 Value<String> listType = const Value.absent(),
+                Value<String> status = const Value.absent(),
                 Value<int> createdAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => BookmarksCompanion(
@@ -4913,6 +4973,7 @@ class $$BookmarksTableTableManager
                 imdbId: imdbId,
                 year: year,
                 listType: listType,
+                status: status,
                 createdAt: createdAt,
                 rowid: rowid,
               ),
@@ -4928,6 +4989,7 @@ class $$BookmarksTableTableManager
                 Value<String> imdbId = const Value.absent(),
                 Value<int> year = const Value.absent(),
                 Value<String> listType = const Value.absent(),
+                Value<String> status = const Value.absent(),
                 required int createdAt,
                 Value<int> rowid = const Value.absent(),
               }) => BookmarksCompanion.insert(
@@ -4941,6 +5003,7 @@ class $$BookmarksTableTableManager
                 imdbId: imdbId,
                 year: year,
                 listType: listType,
+                status: status,
                 createdAt: createdAt,
                 rowid: rowid,
               ),

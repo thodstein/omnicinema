@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+var rePlaylistHostPrefix = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$`)
+
 // FailoverPolicy mirrors failover_policy in the manifest.
 type FailoverPolicy struct {
 	HealthcheckIntervalMinutes         int  `json:"healthcheck_interval_minutes"`
@@ -126,6 +128,8 @@ type HTTPBalancer struct {
 	TokenEnv             string   `json:"token_env,omitempty"`
 	SecretTokenEnv       string   `json:"secret_token_env,omitempty"`
 	CookieEnv            string   `json:"cookie_env,omitempty"`
+	IframeReferer        string   `json:"iframe_referer,omitempty"`
+	PlaylistHostPrefix   string   `json:"playlist_host_prefix,omitempty"`
 }
 
 // AIFeed is a curated AI-series feed entry.
@@ -674,7 +678,7 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("http_balancers.%s: неизвестная категория %q", bal.ID, category)
 			}
 		}
-		for _, endpoint := range append([]string{bal.BaseURL, bal.PlayerHost, bal.LinkHost, bal.EmbedHost, bal.Origin}, bal.Mirrors...) {
+		for _, endpoint := range append([]string{bal.BaseURL, bal.PlayerHost, bal.LinkHost, bal.EmbedHost, bal.Origin, bal.IframeReferer}, bal.Mirrors...) {
 			if strings.TrimSpace(endpoint) == "" {
 				continue
 			}
@@ -687,6 +691,9 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			if !isHTTPURL(endpoint) {
 				addErr("http_balancers.%s: endpoint %q должен начинаться с http(s)://", bal.ID, endpoint)
 			}
+		}
+		if prefix := strings.TrimSpace(bal.PlaylistHostPrefix); prefix != "" && !rePlaylistHostPrefix.MatchString(prefix) {
+			addErr("http_balancers.%s: playlist_host_prefix %q должен быть именем хоста без схемы и пути", bal.ID, prefix)
 		}
 	}
 

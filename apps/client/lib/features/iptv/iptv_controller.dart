@@ -13,11 +13,19 @@ class IptvController extends ChangeNotifier {
     required this.api,
     required this.hub,
     IptvPrefsStore? prefsStore,
-  }) : prefsStore = prefsStore ?? MemoryIptvPrefsStore();
+    DateTime Function()? clock,
+  }) : prefsStore = prefsStore ?? MemoryIptvPrefsStore(),
+       clock = clock ?? DateTime.now;
 
   final IptvApi api;
   final LocalizationController hub;
   final IptvPrefsStore prefsStore;
+
+  /// Injectable clock for reminder cleanup/dedup logic and tests.
+  final DateTime Function() clock;
+
+  static const int maxReminders = 100;
+  static const Duration reminderRetention = Duration(days: 1);
 
   List<IptvChannel> channels = const [];
   bool loading = false;
@@ -28,8 +36,14 @@ class IptvController extends ChangeNotifier {
   bool favoritesOnly = false;
   Set<String> favorites = <String>{};
   List<String> recentIds = <String>[];
+  List<IptvReminder> reminders = const [];
   bool prefsLoaded = false;
   int _seq = 0;
+
+  /// Reminders already shown as a banner in this session (RAM only, never
+  /// persisted: after an app restart an actually relevant programme is
+  /// announced again).
+  final Set<String> _firedReminderKeys = <String>{};
 
   List<String> get groups {
     final values = <String>{};
@@ -86,14 +100,20 @@ class IptvController extends ChangeNotifier {
 
   Future<void> _loadPrefs() async {
     if (prefsLoaded) return;
+    var needsPersist = false;
     try {
       final prefs = await prefsStore.load();
       favorites = Set<String>.from(prefs.favorites);
       recentIds = List<String>.from(prefs.recent);
+      final now = clock();
+      final normalized = _normalizeReminders(prefs.reminders, now);
+      reminders = normalized;
+      needsPersist = normalized.length != prefs.reminders.length;
     } catch (_) {
       // Preferences are optional; IPTV still works with empty lists.
     }
     prefsLoaded = true;
+    if (needsPersist) await _savePrefs();
   }
 
   Future<void> _savePrefs() async {
@@ -102,11 +122,132 @@ class IptvController extends ChangeNotifier {
         IptvPrefs(
           favorites: Set<String>.from(favorites),
           recent: List<String>.from(recentIds),
+          reminders: List<IptvReminder>.from(reminders),
         ),
       );
     } catch (_) {
       // Ignore local persistence failures.
     }
+  }
+
+  /// Drops reminders whose programme ended more than a day ago, deduplicates
+  /// by channel + start, caps to [maxReminders] (dropping the earliest ones)
+  /// and sorts by start time.
+  static List<IptvReminder> _normalizeReminders(
+    Iterable<IptvReminder> input,
+    DateTime now,
+  ) {
+    final cutoffMs =
+        now.millisecondsSinceEpoch - reminderRetention.inMilliseconds;
+    final byKey = <String, IptvReminder>{};
+    for (final reminder in input) {
+      if (reminder.stopEpochMs < cutoffMs) continue;
+      byKey[reminder.key] = reminder;
+    }
+    final sorted = byKey.values.toList()
+      ..sort((a, b) {
+        final byStart = a.startEpochMs.compareTo(b.startEpochMs);
+        if (byStart != 0) return byStart;
+        return a.channelId.compareTo(b.channelId);
+      });
+    if (sorted.length > maxReminders) {
+      return List<IptvReminder>.unmodifiable(
+        sorted.sublist(sorted.length - maxReminders),
+      );
+    }
+    return List<IptvReminder>.unmodifiable(sorted);
+  }
+
+  bool hasReminderForProgram(IptvChannel channel, IptvProgram program) =>
+      hasReminderAt(channel.id, program.start.millisecondsSinceEpoch);
+
+  bool hasReminderAt(String channelId, int startEpochMs) => reminders.any(
+    (reminder) =>
+        reminder.channelId == channelId &&
+        reminder.startEpochMs == startEpochMs,
+  );
+
+  /// Adds (or refreshes) a reminder for [program] on [channel].
+  Future<void> addReminder(IptvChannel channel, IptvProgram program) async {
+    final reminder = IptvReminder.fromProgram(channel, program);
+    if (reminder == null) return;
+    final now = clock();
+    final next = _normalizeReminders([
+      ...reminders.where((item) => item.key != reminder.key),
+      reminder,
+    ], now);
+    reminders = next;
+    notifyListeners();
+    await _savePrefs();
+  }
+
+  Future<void> removeReminder(String channelId, int startEpochMs) async {
+    final key = '$channelId|$startEpochMs';
+    final next = reminders
+        .where(
+          (reminder) =>
+              !(reminder.channelId == channelId &&
+                  reminder.startEpochMs == startEpochMs),
+        )
+        .toList(growable: false);
+    if (next.length == reminders.length) return;
+    reminders = List<IptvReminder>.unmodifiable(next);
+    _firedReminderKeys.remove(key);
+    notifyListeners();
+    await _savePrefs();
+  }
+
+  /// Toggles the reminder for [program]; returns `true` when it is now set.
+  Future<bool> toggleReminder(IptvChannel channel, IptvProgram program) async {
+    final startMs = program.start.millisecondsSinceEpoch;
+    if (hasReminderAt(channel.id, startMs)) {
+      await removeReminder(channel.id, startMs);
+      return false;
+    }
+    await addReminder(channel, program);
+    return hasReminderAt(channel.id, startMs);
+  }
+
+  /// Reminders whose programme has not ended yet, sorted by start.
+  List<IptvReminder> upcomingReminders(DateTime now) {
+    final nowMs = now.millisecondsSinceEpoch;
+    return reminders
+        .where((reminder) => reminder.stopEpochMs > nowMs)
+        .toList(growable: false)
+      ..sort((a, b) => a.startEpochMs.compareTo(b.startEpochMs));
+  }
+
+  /// Reminders due at [now]: from 5 minutes before the start until the end.
+  List<IptvReminder> dueReminders(DateTime now) {
+    return reminders
+        .where((reminder) => reminder.isDueAt(now))
+        .toList(growable: false)
+      ..sort((a, b) => a.startEpochMs.compareTo(b.startEpochMs));
+  }
+
+  /// Due reminders not yet announced in this session; marks them as fired.
+  List<IptvReminder> takeDueReminders(DateTime now) {
+    final due = dueReminders(now)
+        .where((reminder) => !_firedReminderKeys.contains(reminder.key))
+        .toList(growable: false);
+    for (final reminder in due) {
+      _firedReminderKeys.add(reminder.key);
+    }
+    return due;
+  }
+
+  bool isReminderFired(IptvReminder reminder) =>
+      _firedReminderKeys.contains(reminder.key);
+
+  void resetFiredReminders() {
+    _firedReminderKeys.clear();
+  }
+
+  IptvChannel? channelById(String channelId) {
+    for (final channel in channels) {
+      if (channel.id == channelId) return channel;
+    }
+    return null;
   }
 
   Future<void> toggleFavorite(String channelId) async {

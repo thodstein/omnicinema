@@ -71,6 +71,99 @@ class IptvProgram {
   }
 }
 
+/// Saved EPG reminder for a programme on a channel.
+class IptvReminder {
+  const IptvReminder({
+    required this.channelId,
+    required this.channelName,
+    required this.programTitle,
+    required this.startEpochMs,
+    required this.stopEpochMs,
+  });
+
+  /// Window before the programme starts during which the reminder fires.
+  static const int dueWindowMs = 5 * 60 * 1000;
+
+  final String channelId;
+  final String channelName;
+  final String programTitle;
+  final int startEpochMs;
+  final int stopEpochMs;
+
+  DateTime get start => DateTime.fromMillisecondsSinceEpoch(startEpochMs);
+  DateTime get stop => DateTime.fromMillisecondsSinceEpoch(stopEpochMs);
+
+  /// Stable dedup key: one reminder per channel + programme start.
+  String get key => '$channelId|$startEpochMs';
+
+  /// Due from 5 minutes before the start until the programme ends.
+  bool isDueAt(DateTime now) {
+    final nowMs = now.millisecondsSinceEpoch;
+    return nowMs >= startEpochMs - dueWindowMs && nowMs < stopEpochMs;
+  }
+
+  /// True while the programme has not ended yet.
+  bool isUpcomingAt(DateTime now) => stopEpochMs > now.millisecondsSinceEpoch;
+
+  bool get isLiveAtNow => isDueAt(DateTime.now());
+
+  static IptvReminder? fromProgram(IptvChannel channel, IptvProgram program) {
+    final channelId = channel.id.trim();
+    final startMs = program.start.millisecondsSinceEpoch;
+    final stopMs = program.stop.millisecondsSinceEpoch;
+    if (channelId.isEmpty || stopMs <= startMs) return null;
+    return IptvReminder(
+      channelId: channelId,
+      channelName: channel.name.trim(),
+      programTitle: program.title.trim(),
+      startEpochMs: startMs,
+      stopEpochMs: stopMs,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'channel_id': channelId,
+    'channel_name': channelName,
+    'program_title': programTitle,
+    'start_ms': startEpochMs,
+    'stop_ms': stopEpochMs,
+  };
+
+  static IptvReminder? tryFromJson(Object? raw) {
+    if (raw is! Map<String, dynamic>) return null;
+    final channelId = (raw['channel_id'] ?? '').toString().trim();
+    final start = raw['start_ms'];
+    final stop = raw['stop_ms'];
+    if (channelId.isEmpty || start is! int || stop is! int) return null;
+    if (start <= 0 || stop <= start) return null;
+    return IptvReminder(
+      channelId: channelId,
+      channelName: (raw['channel_name'] ?? '').toString(),
+      programTitle: (raw['program_title'] ?? '').toString(),
+      startEpochMs: start,
+      stopEpochMs: stop,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is IptvReminder &&
+      other.channelId == channelId &&
+      other.channelName == channelName &&
+      other.programTitle == programTitle &&
+      other.startEpochMs == startEpochMs &&
+      other.stopEpochMs == stopEpochMs;
+
+  @override
+  int get hashCode => Object.hash(
+    channelId,
+    channelName,
+    programTitle,
+    startEpochMs,
+    stopEpochMs,
+  );
+}
+
 class IptvChannel {
   const IptvChannel({
     required this.id,

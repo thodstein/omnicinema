@@ -34,6 +34,7 @@ func TestFromLookupOverrides(t *testing.T) {
 		"KODIK_TOKEN":               " kodik-token ",
 		"COLLAPS_TOKEN":             "collaps-token",
 		"ALLOHA_TOKEN":              "alloha-token",
+		"HDVB_TOKEN":                " hdvb-token ",
 		"REZKA_COOKIE":              "dle_user_id=1",
 		"REZKA_SNI_FRONTING":        " example.com ",
 	}
@@ -44,7 +45,7 @@ func TestFromLookupOverrides(t *testing.T) {
 	if cfg.ParserProxyURL != "socks5://127.0.0.1:1080" || cfg.CacheDBPath != "/app/data/cache.db" || !cfg.DisableSQLiteCache {
 		t.Fatalf("unexpected proxy/cache config: %+v", cfg)
 	}
-	if cfg.KodikToken != "kodik-token" || cfg.CollapsToken != "collaps-token" || cfg.AllohaToken != "alloha-token" || cfg.RezkaCookie != "dle_user_id=1" || cfg.RezkaSNIFronting != "example.com" {
+	if cfg.KodikToken != "kodik-token" || cfg.CollapsToken != "collaps-token" || cfg.AllohaToken != "alloha-token" || cfg.HDVBToken != "hdvb-token" || cfg.RezkaCookie != "dle_user_id=1" || cfg.RezkaSNIFronting != "example.com" {
 		t.Fatalf("unexpected balancer credentials config: %+v", cfg)
 	}
 	if cfg.BindHost != "127.0.0.1" || cfg.Addr() != "127.0.0.1:9090" {

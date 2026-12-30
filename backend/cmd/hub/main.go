@@ -251,6 +251,15 @@ func run() error {
 				}
 				secret := envValue(b.SecretTokenEnv, cfg.AllohaSecretToken)
 				adapter = balancers.NewAlloha(b.BaseURL, b.LinkHost, token, secret, cfg.AllohaPublicIP, b.ID, split.Proxied())
+			case "hdvb_adapter":
+				token := envValue(b.TokenEnv, cfg.HDVBToken)
+				if token == "" {
+					logger.Warn("балансер hdvb_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "HDVB_TOKEN")))
+					continue
+				}
+				adapter = balancers.NewHDVB(b.BaseURL, b.IframeReferer, b.PlaylistHostPrefix, token, b.ID, split.Proxied())
+			case "rutube_adapter":
+				adapter = balancers.NewRutube(b.BaseURL, b.ID, split.Proxied())
 			default:
 				logger.Warn("неизвестный балансер в манифесте", zap.String("id", b.ID))
 			}

@@ -53,6 +53,15 @@ const String _embeddedAllohaPublicIp = String.fromEnvironment(
   'OMNI_ALLOHA_PUBLIC_IP',
 );
 const String _embeddedVaultToken = String.fromEnvironment('OMNI_VAULT_TOKEN');
+const String _embeddedKpApiKey = String.fromEnvironment('OMNI_KP_API_KEY');
+const String _embeddedTraktClientId = String.fromEnvironment(
+  'OMNI_TRAKT_CLIENT_ID',
+);
+const String _embeddedAllohaSecretToken = String.fromEnvironment(
+  'OMNI_ALLOHA_SECRET_TOKEN',
+);
+const String _embeddedRezkaCookie = String.fromEnvironment('OMNI_REZKA_COOKIE');
+const String _embeddedHdvbToken = String.fromEnvironment('OMNI_HDVB_TOKEN');
 const String _embeddedParserProxy = String.fromEnvironment(
   'OMNI_EMBEDDED_PARSER_PROXY_URL',
 );
@@ -71,7 +80,12 @@ Map<String, String> embeddedProviderEnvironment() {
   add('KODIK_TOKEN', _embeddedKodikToken);
   add('COLLAPS_TOKEN', _embeddedCollapsToken);
   add('ALLOHA_TOKEN', _embeddedAllohaToken);
+  add('ALLOHA_SECRET_TOKEN', _embeddedAllohaSecretToken);
   add('ALLOHA_PUBLIC_IP', _embeddedAllohaPublicIp);
+  add('KP_API_KEY', _embeddedKpApiKey);
+  add('TRAKT_CLIENT_ID', _embeddedTraktClientId);
+  add('REZKA_COOKIE', _embeddedRezkaCookie);
+  add('HDVB_TOKEN', _embeddedHdvbToken);
   add('VAULT_TOKEN', _embeddedVaultToken);
   add('PARSER_PROXY_URL', _embeddedParserProxy);
   return env;

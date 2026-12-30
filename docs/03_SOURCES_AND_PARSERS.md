@@ -516,3 +516,31 @@ timeout_ms, cache_ttl_minutes}`. Hub проксирует `GET {base_url}/media?
   Dart DoH — LAN/локальные имена, системный fast-path, CGNAT/reserved, сохранение SecurityContext/badCertificateCallback;
   клиентский failover для авто-перехода на следующую серию (`_orderResolvedStreams`), `canPlay` учитывает
   `fallbackUrls`; openapi описывает `HealthResponse`/`ProviderHealth`.
+
+## 16. HDVB, Rutube и ключи источников (2026-12-31)
+
+- **Ключи/токены (в `.env`, GitHub Secrets и `--dart-define=OMNI_*` встроенного Hub):** `KP_API_KEY` (Kinopoisk API
+  Unofficial, 200 LIVE), `TRAKT_CLIENT_ID` (Trakt API v2, 200 LIVE), `ALLOHA_TOKEN` (рабочий публичный токен,
+  embed-flow Alloha: 14 опций / HLS 206 LIVE), `HDVB_TOKEN` (HDVB, 1080p/720p HLS LIVE), `ALLOHA_PUBLIC_IP`;
+  `KP_API_KEY`, `TRAKT_CLIENT_ID`, `ALLOHA_SECRET_TOKEN`, `ALLOHA_PUBLIC_IP`, `REZKA_COOKIE`, `HDVB_TOKEN`
+  прокидываются в `embeddedProviderEnvironment()` (`apps/client/lib/core/embedded_hub.dart`) и в CI (`android`/`windows`).
+  `ALLOHA_SECRET_TOKEN` не используется текущим embed-путём; `REZKA_COOKIE` остаётся внешним блокером (аккаунт Rezka).
+- **HDVB (`hdvb_adapter`, priority 5, `https://apivb.com`, `HDVB_TOKEN`):** `GET /api/videos.json?token=&id_kp=`
+  (поиск по названию/оригиналу или `id_kp` из xref) → `iframe_url` (SSRF-валидация `validateEmbedURL`) → HTML
+  `p2aCon {href,key,file}` → `POST https://<playlist_host_prefix>.<href>/playlist/<file>.txt` с `Origin`/`Referer`
+  origin iframe и `x-csrf-token: key` → `#EXTM3U`/ссылка m3u8 → `probeMasterPlaylist` (проверка `#EXTM3U`, выбор
+  качества по `RESOLUTION`, редиректы валидируются). Для сериалов разбираются сезоны/серии и озвучки; `ErrNoMatch`
+  для несовпадений; заголовки CDN (`Origin`/`Referer`/`User-Agent`/`Accept`) отдаются в `StreamOption.headers`.
+  Особенность CDN: на `Range`-запрос m3u8 может вернуть `text/html`, поэтому live-проба не шлёт `Range` для манифестов
+  и проверяет тело `#EXTM3U`. Тесты `hdvb_test.go`, live `TestLiveHDVB`.
+- **Rutube (`rutube_adapter`, priority 6, `https://rutube.ru`, без ключа):** `GET /api/search/video/?query=&limit=20` →
+  строгая фильтрация (`is_adult/hidden/deleted/locked/audio/paid/livestream/on_air`, категория «Фильмы»/«Сериалы»,
+  минимальная длительность, маркеры трейлеров/обзоров/реакций, точное совпадение названия/оригинала и года,
+  сезон/серия для сериалов) → `GET /api/play/options/<id>/?format=json` (`id` принимается как число или строка) →
+  `video_balancer.default/m3u8` (+ `video_balancer_alt` как fallback) с `Referer`/`User-Agent`; `is_licensed=false`
+  отбрасывается. Профиль `kids` отклоняется в `AppliesTo` (fail-closed), для `standard` возрастные рейтинги 12+/16+/18+
+  допустимы (`is_adult` — отдельный признак). Тесты `rutube_test.go`, live `TestLiveRutube`.
+- **Живые пробы 2026-12-31 (локальный Hub + parser-proxy):** `/catalog/home` standard — 12 витрин / 389 карточек;
+  поиск «Матрица» — 28 результатов, первый `tmdb:603`; resolve «Матрица» — 44 опции (yts 3, alloha 34, rutube 3,
+  internetarchive 2, hdvb 1, collaps 1), «Дюна» — 25; потоки: Alloha 206 `application/vnd.apple.mpegurl`,
+  Rutube 200 HLS, HDVB валидный `#EXTM3U`, Kodik live 4 опции 200, Alloha live 14 опций 200.

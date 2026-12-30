@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/app_config.dart';
 import '../../core/app_version.dart';
 import '../../ui/theme_controller.dart';
+import '../../ui/tv_settings_card.dart';
 import '../account/account_card.dart';
 import '../account/account_controller.dart';
 import '../localization/localization_controller.dart';
@@ -92,6 +93,8 @@ class SettingsScreen extends StatelessWidget {
               const SizedBox(height: 16),
             ],
             _PlaybackPreferencesCard(store: playbackPreferencesStore),
+            const SizedBox(height: 16),
+            const TvSettingsCard(),
             const SizedBox(height: 16),
             _AboutCard(version: updateController.service.currentVersion),
           ],
@@ -277,6 +280,11 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   final TextEditingController _studioController = TextEditingController();
   String _quality = '';
   bool _autoSkipIntro = false;
+  bool _stillWatchingEnabled = true;
+  int _stillWatchingMinutes = 120;
+  int _stillWatchingEpisodes = 2;
+  bool _afrEnabled = false;
+  bool _audioPassthrough = false;
   bool _loading = true;
   bool _saving = false;
 
@@ -287,6 +295,27 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
     ('720p', '720p'),
     ('SD', 'SD'),
   ];
+
+  static const _stillWatchingMinuteOptions = <int>[60, 90, 120, 150, 180];
+  static const _stillWatchingEpisodeOptions = <int>[1, 2, 3, 4, 5];
+
+  List<int> _minuteItems() {
+    final items = [..._stillWatchingMinuteOptions];
+    if (!items.contains(_stillWatchingMinutes)) {
+      items.add(_stillWatchingMinutes);
+      items.sort();
+    }
+    return items;
+  }
+
+  List<int> _episodeItems() {
+    final items = [..._stillWatchingEpisodeOptions];
+    if (!items.contains(_stillWatchingEpisodes)) {
+      items.add(_stillWatchingEpisodes);
+      items.sort();
+    }
+    return items;
+  }
 
   @override
   void initState() {
@@ -311,6 +340,15 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
             ? prefs.preferredQuality
             : '';
         _autoSkipIntro = prefs.autoSkipIntro;
+        _stillWatchingEnabled = prefs.stillWatchingEnabled;
+        _stillWatchingMinutes = prefs.stillWatchingMinutes > 0
+            ? prefs.stillWatchingMinutes
+            : 120;
+        _stillWatchingEpisodes = prefs.stillWatchingEpisodes > 0
+            ? prefs.stillWatchingEpisodes
+            : 2;
+        _afrEnabled = prefs.afrEnabled;
+        _audioPassthrough = prefs.audioPassthrough;
         _loading = false;
       });
     } catch (_) {
@@ -326,6 +364,11 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
         preferredStudio: _studioController.text.trim(),
         preferredQuality: _quality,
         autoSkipIntro: _autoSkipIntro,
+        stillWatchingEnabled: _stillWatchingEnabled,
+        stillWatchingMinutes: _stillWatchingMinutes,
+        stillWatchingEpisodes: _stillWatchingEpisodes,
+        afrEnabled: _afrEnabled,
+        audioPassthrough: _audioPassthrough,
       ),
     );
     if (!mounted) return;
@@ -400,6 +443,99 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
                   ),
                   value: _autoSkipIntro,
                   onChanged: (value) => setState(() => _autoSkipIntro = value),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('playback-still-watching-switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Контроль «Вы всё ещё смотрите?»'),
+                  subtitle: const Text(
+                    'Пауза и подтверждение после долгого просмотра или '
+                    'нескольких серий подряд',
+                  ),
+                  value: _stillWatchingEnabled,
+                  onChanged: (value) =>
+                      setState(() => _stillWatchingEnabled = value),
+                ),
+                if (_stillWatchingEnabled) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Порог по времени',
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      ),
+                      DropdownButton<int>(
+                        key: const ValueKey(
+                          'playback-still-watching-minutes-dropdown',
+                        ),
+                        value: _stillWatchingMinutes,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          for (final minutes in _minuteItems())
+                            DropdownMenuItem(
+                              value: minutes,
+                              child: Text('$minutes мин'),
+                            ),
+                        ],
+                        onChanged: (value) => setState(() {
+                          if (value != null) _stillWatchingMinutes = value;
+                        }),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Порог по сериям',
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      ),
+                      DropdownButton<int>(
+                        key: const ValueKey(
+                          'playback-still-watching-episodes-dropdown',
+                        ),
+                        value: _stillWatchingEpisodes,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          for (final episodes in _episodeItems())
+                            DropdownMenuItem(
+                              value: episodes,
+                              child: Text('$episodes сер.'),
+                            ),
+                        ],
+                        onChanged: (value) => setState(() {
+                          if (value != null) _stillWatchingEpisodes = value;
+                        }),
+                      ),
+                    ],
+                  ),
+                ],
+                SwitchListTile(
+                  key: const ValueKey('playback-afr-switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Частота экрана (AFR)'),
+                  subtitle: const Text(
+                    'Подстраивать частоту обновления экрана под fps видео '
+                    '(Android TV: 23.976 / 24 / 25 / 30 / 50 / 60 Гц, HDMI). '
+                    'На остальных платформах недоступно.',
+                  ),
+                  value: _afrEnabled,
+                  onChanged: (value) => setState(() => _afrEnabled = value),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('playback-audio-passthrough-switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Пропуск звука Dolby/DTS (passthrough)'),
+                  subtitle: const Text(
+                    'Передавать AC3 / E-AC3 / DTS / Dolby Atmos без '
+                    'декодирования на ресивер или телевизор по HDMI '
+                    '(Android TV). На встроенных динамиках может не работать.',
+                  ),
+                  value: _audioPassthrough,
+                  onChanged: (value) =>
+                      setState(() => _audioPassthrough = value),
                 ),
                 const SizedBox(height: 4),
                 Align(

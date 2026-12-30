@@ -1118,6 +1118,36 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
   `omnicinema-1`). Размеры ассетов: universal APK 221 060 331 Б, arm64 APK 83 649 759 Б, armeabi-v7a APK
   69 848 856 Б, TV APK 220 904 351 Б, Windows x64 zip 85 553 383 Б, Web/PWA 15 203 474 Б.
 
+### 2026-12-31 — шестая волна: закрытие всех остатков ТЗ и кандидатов, ключи, новые источники, редизайн
+
+- **Плеер:** Still Watching (время/серии, пауза, «Продолжить»/«Остановить»), локальные skip-метки (шторка «Метки
+  пропуска»), watchdog запуска потока 12 с → failover, AFR (`estimated-vf-fps` → Android `preferredDisplayModeId`) и
+  passthrough (`audio-spdif`), настройки в UI; тесты `player_wave_test.dart` + обновлённые player-тесты.
+- **Библиотека/TV/IPTV:** Drift schema v5 (`Bookmarks.status`), вкладка статусов, экспорт/импорт JSON (merge/replace,
+  LWW, лимиты, vault reject), `TvPreferences` (заставка 1–60 мин, порядок/видимость рядов), `TvScreensaverOverlay` +
+  `TvScreensaverController`, `TvSettingsCard` (встроен в `settings_screen.dart`), EPG-напоминания с колокольчиками,
+  чипом, периодической проверкой и SnackBar «Через N минут/Сейчас в эфире» с «Смотреть».
+- **Дизайн:** `OmniPalette` ThemeExtension + `design_tokens.dart` + `ambient_background.dart`; переработаны
+  `PosterArtwork`/`MediaPosterCard`/`SectionHeader`/скелетоны; адаптивная `CatalogBrowseScreen` 2–7 колонок с
+  hero-счётчиком, фильтрами/сортировкой/сбросом, пустыми состояниями, D-Pad; контраст AA проверен тестами.
+- **Backend/источники/ключи:** рабочие ключи `KP_API_KEY`, `TRAKT_CLIENT_ID`, обновлён `ALLOHA_TOKEN`, добавлены
+  `HDVB_TOKEN`/`ALLOHA_PUBLIC_IP` (`.env`, GitHub Secrets, `--dart-define=OMNI_*` в embedded Hub и workflow); адаптеры
+  `hdvb_adapter` (apivb.com) и `rutube_adapter` (rutube.ru) с unit/live-тестами, манифест и ассет синхронизированы;
+  live-проба `probeLiveStream` не шлёт `Range` для `.m3u8` и проверяет `#EXTM3U`; Rutube принимает числовой `id` в
+  play options и разрешает 12+/16+/18+ для standard (kids отклонён).
+- **LIVE Hub (собранный `cmd/hub`, parser-proxy 10882, 2026-12-31):** `/catalog/home?profile_type=standard` — 12
+  витрин / 389 карточек; `/catalog/search?q=Матрица` — 28 результатов, первый `tmdb:603` «Матрица» (1999);
+  `/streams/resolve` «Матрица» — 44 опции (yts 3, alloha 34, rutube 3, internetarchive 2, hdvb 1, collaps 1),
+  «Дюна» — 25; пробы потоков: Alloha 206 `application/vnd.apple.mpegurl`, Rutube 200 HLS, HDVB валидный `#EXTM3U`,
+  Kodik live 4 опции 200, Alloha live 14 опций 200, Rutube live фильм/сериал PASS.
+- **Проверки (локально):**
+  - `cd backend; gofmt -l .` — пусто; `go vet ./...` — PASS; `go test ./... -count=1` — PASS (37 пакетов).
+  - `cd apps/client; dart format --output=none --set-exit-if-changed lib test` — 0 изменений; `flutter analyze --no-pub`
+    — 0 issues; `flutter test --no-pub --concurrency=2` — **264/264 PASS**.
+  - `node scripts/oc-guard.mjs all` — 7/7 OK; prettier/plugin-syntax — PASS; `cmp` манифеста backend/asset — OK.
+- **Остаточные внешние ограничения:** Rezka (`REZKA_COOKIE`/CIS-выход), Collaps/Dailymotion/YouTube без VPN/прокси,
+  локальный Docker/arm64-устройство/ATL Windows — без изменений (см. `docs/10_BACKLOG.md`).
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

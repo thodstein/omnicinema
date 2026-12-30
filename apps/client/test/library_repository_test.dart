@@ -234,7 +234,7 @@ void main() {
     );
   });
 
-  test('schema v1 upgrades to v4 and keeps existing rows', () async {
+  test('schema v1 upgrades to v5 and keeps existing rows', () async {
     final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/legacy.sqlite');
@@ -349,14 +349,15 @@ void main() {
     );
     expect(legacyBookmark.single.title, 'Старая закладка');
     expect(legacyBookmark.single.listType, 'favorite');
+    expect(legacyBookmark.single.status, '');
     final version = await upgraded
         .customSelect('PRAGMA user_version')
         .getSingle();
-    expect(version.data.values.first, 4);
+    expect(version.data.values.first, 5);
   });
 
   test(
-    'schema v2 upgrades to v3 adding voice manifest columns and clips',
+    'schema v2 upgrades to v5 adding voice manifest columns, clips and status',
     () async {
       final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
       addTearDown(() => dir.delete(recursive: true));
@@ -470,9 +471,126 @@ void main() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.data.values.first, 4);
+      expect(version.data.values.first, 5);
     },
   );
+
+  test('schema v4 upgrades to v5 adding bookmark status column', () async {
+    final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/v4.sqlite');
+    final legacy = sqlite.sqlite3.open(file.path);
+    legacy.execute('''
+      CREATE TABLE watch_progress (
+        key TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        episode_key TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL DEFAULT '',
+        poster_url TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        imdb_id TEXT NOT NULL DEFAULT '',
+        source_id TEXT NOT NULL DEFAULT '',
+        audio_track TEXT NOT NULL DEFAULT '',
+        subtitle_track TEXT NOT NULL DEFAULT '',
+        position_ms INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE bookmarks (
+        key TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL DEFAULT '',
+        poster_url TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        imdb_id TEXT NOT NULL DEFAULT '',
+        year INTEGER NOT NULL DEFAULT 0,
+        list_type TEXT NOT NULL DEFAULT 'favorite',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE app_settings (
+        key TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE download_tasks (
+        id TEXT NOT NULL PRIMARY KEY,
+        profile_type TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        poster_url TEXT NOT NULL DEFAULT '',
+        source_label TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        error TEXT NOT NULL DEFAULT '',
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        etag TEXT NOT NULL DEFAULT '',
+        supports_range INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE localization_cache (
+        cache_key TEXT NOT NULL PRIMARY KEY,
+        imdb_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL,
+        voice TEXT NOT NULL DEFAULT '',
+        speed REAL NOT NULL DEFAULT 1,
+        subtitle_url TEXT NOT NULL DEFAULT '',
+        audio_url TEXT NOT NULL DEFAULT '',
+        voice_manifest_url TEXT NOT NULL DEFAULT '',
+        voice_manifest TEXT NOT NULL DEFAULT '',
+        voice_format TEXT NOT NULL DEFAULT '',
+        voice_cues INTEGER NOT NULL DEFAULT 0,
+        degraded INTEGER NOT NULL DEFAULT 0,
+        degraded_reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL,
+        artifact_version INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE localization_clips (
+        cache_key TEXT NOT NULL,
+        clip_name TEXT NOT NULL,
+        local_path TEXT NOT NULL DEFAULT '',
+        data BLOB NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (cache_key, clip_name)
+      );
+      INSERT INTO bookmarks (key, profile_type, media_id, title, list_type, created_at)
+      VALUES ('standard|yts:v4', 'standard', 'yts:v4', 'Закладка v4', 'watchlist', 555);
+      PRAGMA user_version = 4;
+    ''');
+    legacy.close();
+
+    final upgraded = AppDatabase(NativeDatabase(file));
+    addTearDown(upgraded.close);
+    final repo = LibraryRepository(upgraded);
+    final bookmark = await repo.getBookmark('standard', 'yts:v4');
+    expect(bookmark, isNotNull);
+    expect(bookmark!.title, 'Закладка v4');
+    expect(bookmark.listType, LibraryRepository.listWatchlist);
+    expect(bookmark.status, '');
+    await repo.setBookmarkStatus('standard', 'yts:v4', 'watching');
+    expect((await repo.getBookmark('standard', 'yts:v4'))!.status, 'watching');
+    expect(
+      (await repo.getBookmark('standard', 'yts:v4'))!.listType,
+      'watchlist',
+    );
+    final version = await upgraded
+        .customSelect('PRAGMA user_version')
+        .getSingle();
+    expect(version.data.values.first, 5);
+  });
 
   test('watchlist, favorites and search history are profile-scoped', () async {
     expect(

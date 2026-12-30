@@ -349,6 +349,25 @@
       "token_env": "ALLOHA_TOKEN",
       "secret_token_env": "ALLOHA_SECRET_TOKEN",
       "enabled": true
+    },
+    {
+      "id": "hdvb_adapter",
+      "priority": 5,
+      "categories": ["movies", "series"],
+      "supports_hls": true,
+      "base_url": "https://apivb.com",
+      "iframe_referer": "https://movielab.one/",
+      "playlist_host_prefix": "vid11",
+      "token_env": "HDVB_TOKEN",
+      "enabled": true
+    },
+    {
+      "id": "rutube_adapter",
+      "priority": 6,
+      "categories": ["movies", "series"],
+      "supports_hls": true,
+      "base_url": "https://rutube.ru",
+      "enabled": true
     }
   ],
   "ai_series_sources": {
