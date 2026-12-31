@@ -17,19 +17,19 @@ class OmniSpacing {
   static const double xxxl = 48;
 }
 
-/// Corner radii of the design system.
+/// Corner radii of the design system ("OmniCinema Aurora").
 ///
 /// Posters use a slightly tighter radius than panels; sheets and heroes are
 /// softer so the content reads as "film frames inside a dark room".
 class OmniRadii {
   OmniRadii._();
 
-  static const double badge = 8;
-  static const double chip = 10;
-  static const double control = 14;
-  static const double panel = 20;
-  static const double sheet = 24;
-  static const double hero = 26;
+  static const double badge = 9;
+  static const double chip = 12;
+  static const double control = 16;
+  static const double panel = 24;
+  static const double sheet = 28;
+  static const double hero = 30;
   static const double pill = 999;
 }
 
@@ -70,6 +70,9 @@ class OmniMotion {
   static const Duration entranceStep = Duration(milliseconds: 26);
   static const int entranceMaxSteps = 6;
 
+  /// Dwell time of a spotlight hero slide before it auto-advances.
+  static const Duration heroSlide = Duration(milliseconds: 7000);
+
   static const Curve standard = Curves.easeOutCubic;
   static const Curve emphasized = Curves.easeOutQuint;
   static const Curve entrance = Curves.easeOut;
@@ -85,6 +88,12 @@ class OmniSizes {
   static const double focusRingWidthStrong = 2.5;
   static const double focusGlowBlur = 18;
   static const double posterAspect = 1.45;
+
+  /// 16:9 frame ratio of landscape cards and hero artwork.
+  static const double landscapeAspect = 16 / 9;
+
+  /// Minimum height of the [SpotlightHero] carousel on mobile.
+  static const double spotlightMinHeight = 320;
   static const double shelfRailExtra = 82;
   static const double ambientGlowRadius = 1.3;
 

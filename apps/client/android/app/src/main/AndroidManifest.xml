@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Biometric unlock for Kids exit and Vault (OS BiometricPrompt). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <!-- Android TV home-screen launcher channels (system TvProvider). READ_EPG_DATA is
+         deprecated since API 23 but kept for older provider implementations. -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA"/>
+    <uses-permission android:name="com.android.providers.tv.permission.READ_EPG_DATA"/>
 
     <!-- Android TV / Leanback: installable on TV boxes, D-Pad navigation. -->
     <uses-feature
@@ -40,12 +44,53 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Voice / global search on Android TV (query forwarded to Flutter). -->
+            <meta-data
+                android:name="android.app.searchable"
+                android:resource="@xml/searchable"/>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEARCH"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.media.action.VIDEO_PLAY_FROM_SEARCH"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+            <!-- Launcher channel app links and external omnicinema:// deep links. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="omnicinema"/>
+            </intent-filter>
         </activity>
+
+        <!-- Android TV home-screen channels: republish the cached channels on install. -->
+        <receiver
+            android:name=".tv.TvInitializeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.media.tv.action.INITIALIZE_PROGRAMS"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </receiver>
+        <!-- The user hid a preview / watch-next row: never re-add it automatically. -->
+        <receiver
+            android:name=".tv.TvProgramBrowsableDisabledReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.media.tv.action.PREVIEW_PROGRAM_BROWSABLE_DISABLED"/>
+                <action android:name="android.media.tv.action.WATCH_NEXT_PROGRAM_BROWSABLE_DISABLED"/>
+            </intent-filter>
+        </receiver>
 
         <!-- Built-in VPN engine: sing-box libbox (ported from NahemVPN), Android VpnService. -->
         <service

@@ -136,7 +136,7 @@ func (m MetadataProviders) All() []struct {
 	return out
 }
 
-// Aggregator is a torrent aggregator (jacred / prowlarr / knaben / apibay).
+// Aggregator is a torrent aggregator (jacred / prowlarr / knaben / apibay / torrents_csv).
 type Aggregator struct {
 	ID         string   `json:"id"`
 	Type       string   `json:"type"`
@@ -390,6 +390,16 @@ type IntroMarkersConfig struct {
 	CacheTTLMinutes int    `json:"cache_ttl_minutes,omitempty"`
 }
 
+// ScrobblingConfig declares the declarative endpoints of external watch
+// history services (Trakt, Shikimori). Secrets (OAuth tokens) are read from
+// environment variables only and never stored in the manifest.
+type ScrobblingConfig struct {
+	Enabled          bool   `json:"enabled"`
+	TraktBaseURL     string `json:"trakt_base_url,omitempty"`
+	ShikimoriBaseURL string `json:"shikimori_base_url,omitempty"`
+	TimeoutMS        int    `json:"timeout_ms,omitempty"`
+}
+
 // Manifest is the typed representation of sources.manifest.json.
 type Manifest struct {
 	ManifestVersion         string             `json:"manifest_version"`
@@ -405,6 +415,7 @@ type Manifest struct {
 	SubtitleSources         []SubtitleSource   `json:"subtitle_sources,omitempty"`
 	Localization            LocalizationConfig `json:"localization"`
 	IntroMarkers            IntroMarkersConfig `json:"intro_markers,omitempty"`
+	Scrobbling              ScrobblingConfig   `json:"scrobbling,omitempty"`
 }
 
 // MediaFeeds groups declarative RSS/Atom/JSON feeds for non-AI content
@@ -842,13 +853,13 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			}
 		}
 		switch agg.Type {
-		case "jacred", "prowlarr", "knaben", "apibay":
+		case "jacred", "prowlarr", "knaben", "apibay", "torrents_csv":
 		default:
 			if agg.Enabled {
 				warnings = append(warnings, fmt.Sprintf("torrent_providers.aggregators.%s: неизвестный type %q будет пропущен", agg.ID, agg.Type))
 			}
 		}
-		if agg.Type == "knaben" || agg.Type == "apibay" {
+		if agg.Type == "knaben" || agg.Type == "apibay" || agg.Type == "torrents_csv" {
 			rawURL := strings.TrimSpace(agg.BaseURL)
 			if agg.Enabled {
 				switch {
@@ -1093,11 +1104,11 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		if !src.Enabled {
 			continue
 		}
-		if src.Type != "stremio_addons" && src.Type != "opensubtitles_v3" {
-			addErr("subtitle_sources.%s: неизвестный type %q (ожидается stremio_addons)", src.ID, src.Type)
+		if src.Type != "stremio_addons" && src.Type != "opensubtitles_v3" && src.Type != "opensubtitles_rest" {
+			addErr("subtitle_sources.%s: неизвестный type %q (ожидается stremio_addons, opensubtitles_v3 или opensubtitles_rest)", src.ID, src.Type)
 		}
-		if !isHTTPURL(src.BaseURL) {
-			addErr("subtitle_sources.%s: base_url должен быть абсолютным http(s) URL", src.ID)
+		if !isHTTPURL(src.BaseURL) || IsPlaceholder(src.BaseURL) {
+			addErr("subtitle_sources.%s: base_url должен быть абсолютным http(s) URL без плейсхолдеров", src.ID)
 		}
 	}
 	loc := m.Localization
@@ -1326,6 +1337,25 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		}
 		if im.CacheTTLMinutes < 0 {
 			addErr("intro_markers.cache_ttl_minutes не может быть отрицательным")
+		}
+	}
+
+	// External scrobbling endpoints (Trakt / Shikimori). Optional section:
+	// empty URLs keep the integration disabled.
+	if sc := m.Scrobbling; sc.Enabled {
+		for _, item := range []struct {
+			name string
+			url  string
+		}{
+			{"trakt_base_url", sc.TraktBaseURL},
+			{"shikimori_base_url", sc.ShikimoriBaseURL},
+		} {
+			if strings.TrimSpace(item.url) != "" && (!isHTTPURL(item.url) || IsPlaceholder(item.url)) {
+				addErr("scrobbling.%s должен быть http(s) URL без плейсхолдеров", item.name)
+			}
+		}
+		if sc.TimeoutMS < 0 || sc.TimeoutMS > 30000 {
+			addErr("scrobbling.timeout_ms должен быть в диапазоне 0..30000")
 		}
 	}
 

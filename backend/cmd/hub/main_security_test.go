@@ -45,12 +45,13 @@ func TestBuildSearchersGuardsKnabenAndApibayRedirects(t *testing.T) {
 			Aggregators: []manifest.Aggregator{
 				{ID: "knaben_public", Type: "knaben", BaseURL: redirector.URL, Priority: 1, Enabled: true},
 				{ID: "apibay_public", Type: "apibay", BaseURL: redirector.URL, Priority: 2, Enabled: true},
+				{ID: "torrents_csv_public", Type: "torrents_csv", BaseURL: redirector.URL, Priority: 3, Enabled: true},
 			},
 		},
 	}
 	searchers := buildSearchers(config.Config{}, m, split, zap.NewNop())
-	if len(searchers) != 2 {
-		t.Fatalf("searchers = %d, want 2", len(searchers))
+	if len(searchers) != 3 {
+		t.Fatalf("searchers = %d, want 3", len(searchers))
 	}
 	for _, searcher := range searchers {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

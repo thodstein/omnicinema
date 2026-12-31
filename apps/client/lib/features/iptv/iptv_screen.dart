@@ -2,13 +2,29 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/design_tokens.dart';
+import '../../ui/theme.dart';
+import '../player/media_kit_backend.dart';
+import '../player/playback_backend.dart';
 import '../player/player_controller.dart';
+import '../tv/tv_models.dart';
+import '../tv/tv_platform.dart';
+import 'dvr_recorder.dart';
 import 'iptv_controller.dart';
 import 'iptv_models.dart';
+import 'iptv_multiview_screen.dart';
+import 'iptv_program_sheet.dart';
+import 'iptv_recordings_sheet.dart';
 
 /// IPTV channel list + EPG grid (channel × time) with failover mirrors,
-/// catch-up markers and EPG reminders. Works with touch, mouse and D-Pad
-/// (focusable tiles).
+/// catch-up markers, EPG reminders, program details sheet, 2×2 multiview,
+/// DVR recording and Android TV launcher channel publishing. Works with touch,
+/// mouse and D-Pad (focusable tiles).
+///
+/// Visual/UX patterns adapted from
+/// `donors/fladder/lib/screens/live_tv/live_tv_guide.dart`,
+/// `donors/moonfin/lib/ui/screens/livetv/*` and
+/// `donors/plezy/lib/screens/livetv/*` (docs/11_OPEN_SOURCE_DONORS.md §10).
 class IptvScreen extends StatefulWidget {
   const IptvScreen({
     super.key,
@@ -16,6 +32,10 @@ class IptvScreen extends StatefulWidget {
     required this.onPlay,
     this.clock,
     this.reminderCheckInterval = const Duration(seconds: 30),
+    this.backendFactory,
+    this.tvPlatform,
+    this.onPlayRecording,
+    this.dvrRecorder,
   });
 
   final IptvController controller;
@@ -27,6 +47,19 @@ class IptvScreen extends StatefulWidget {
   /// How often due reminders are checked (default 30 s).
   final Duration reminderCheckInterval;
 
+  /// Player backend factory for the 2×2 multiview (tests inject a fake).
+  final PlaybackBackendFactory? backendFactory;
+
+  /// Android TV platform boundary (launcher channels). When `null` the
+  /// platform default is resolved in `initState`.
+  final TvPlatform? tvPlatform;
+
+  /// Opens a finished DVR recording in the player.
+  final Future<void> Function(String path, String title)? onPlayRecording;
+
+  /// Injectable DVR recorder (tests provide a temp-directory one).
+  final DvrRecorder? dvrRecorder;
+
   @override
   State<IptvScreen> createState() => _IptvScreenState();
 }
@@ -36,6 +69,15 @@ class _IptvScreenState extends State<IptvScreen> {
   bool _gridMode = false;
   DateTime _now = DateTime.now();
   Timer? _reminderTimer;
+
+  late final DvrRecorder _dvr;
+  bool _ownsDvr = false;
+  StreamSubscription<DvrRecording>? _dvrSubscription;
+  List<DvrRecording> _recordings = const <DvrRecording>[];
+
+  TvPlatform? _tvPlatform;
+  bool _tvSupported = false;
+  bool _publishingTv = false;
 
   IptvController get _c => widget.controller;
 
@@ -50,9 +92,31 @@ class _IptvScreenState extends State<IptvScreen> {
       widget.reminderCheckInterval,
       (_) => _onReminderTick(),
     );
+    _dvr = widget.dvrRecorder ?? DvrRecorder();
+    _ownsDvr = widget.dvrRecorder == null;
+    _dvrSubscription = _dvr.updates.listen(_onRecordingUpdate);
+    unawaited(_reloadRecordings());
+    _tvPlatform = widget.tvPlatform ?? createDefaultTvPlatform();
+    unawaited(_initTvSupport());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _checkDueReminders();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant IptvScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      unawaited(_initController());
+    }
+    if (!identical(oldWidget.dvrRecorder, widget.dvrRecorder)) {
+      unawaited(_dvrSubscription?.cancel());
+      if (_ownsDvr) _dvr.dispose();
+      _dvr = widget.dvrRecorder ?? DvrRecorder();
+      _ownsDvr = widget.dvrRecorder == null;
+      _dvrSubscription = _dvr.updates.listen(_onRecordingUpdate);
+      unawaited(_reloadRecordings());
+    }
   }
 
   Future<void> _initController() async {
@@ -61,11 +125,48 @@ class _IptvScreenState extends State<IptvScreen> {
     _checkDueReminders();
   }
 
+  Future<void> _initTvSupport() async {
+    final platform = _tvPlatform;
+    if (platform == null) return;
+    var supported = false;
+    try {
+      supported = await platform.isSupported();
+    } catch (_) {
+      supported = false;
+    }
+    if (!mounted) return;
+    setState(() => _tvSupported = supported);
+  }
+
+  Future<void> _reloadRecordings() async {
+    try {
+      final list = await _dvr.listRecordings();
+      if (!mounted) return;
+      setState(() => _recordings = list);
+    } catch (_) {
+      // Recording list failures are surfaced inside the recordings sheet.
+    }
+  }
+
+  void _onRecordingUpdate(DvrRecording recording) {
+    if (!mounted) return;
+    final next = <DvrRecording>[
+      for (final item in _recordings)
+        if (item.id != recording.id) item,
+      recording,
+    ]..sort((a, b) => b.startedAtMs.compareTo(a.startedAtMs));
+    setState(() => _recordings = next);
+  }
+
   @override
   void dispose() {
     _reminderTimer?.cancel();
     _reminderTimer = null;
     _searchController.dispose();
+    final subscription = _dvrSubscription;
+    _dvrSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
+    if (_ownsDvr) _dvr.dispose();
     super.dispose();
   }
 
@@ -164,13 +265,8 @@ class _IptvScreenState extends State<IptvScreen> {
     await widget.onPlay(_c.buildPlaybackRequest(channel));
   }
 
-  Future<void> _onProgramTap(IptvChannel channel, IptvProgram program) async {
-    final now = _now;
-    if (!program.isPast(now)) {
-      await _playLive(channel);
-      return;
-    }
-    final url = channel.catchupUrlFor(program, now: now);
+  Future<void> _playCatchup(IptvChannel channel, IptvProgram program) async {
+    final url = channel.catchupUrlFor(program, now: _readNow());
     if (url == null) {
       _snack(
         channel.hasCatchup
@@ -185,18 +281,235 @@ class _IptvScreenState extends State<IptvScreen> {
     );
   }
 
+  /// «Смотреть» in the programme sheet: catch-up for a past programme when
+  /// the channel supports it, otherwise the live channel stream.
+  Future<void> _playProgramSmart(
+    IptvChannel channel,
+    IptvProgram program,
+  ) async {
+    final now = _readNow();
+    if (!program.isPast(now) || !channel.hasCatchup) {
+      await _playLive(channel);
+      return;
+    }
+    final url = channel.catchupUrlFor(program, now: now);
+    if (url == null) {
+      _snack(
+        'Архив этой передачи недоступен (нет шаблона или истёк срок хранения)',
+      );
+      return;
+    }
+    unawaited(_c.markPlayed(channel.id));
+    await widget.onPlay(
+      _c.buildPlaybackRequest(channel, catchupProgram: program),
+    );
+  }
+
+  Future<void> _onProgramTap(IptvChannel channel, IptvProgram program) async {
+    final action = await showIptvProgramSheet(
+      context,
+      controller: _c,
+      channel: channel,
+      program: program,
+      now: _readNow(),
+      onToggleReminder: () => _toggleReminder(channel, program),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case IptvProgramSheetAction.play:
+        await _playProgramSmart(channel, program);
+      case IptvProgramSheetAction.goLive:
+        await _playLive(channel);
+      case IptvProgramSheetAction.catchUp:
+        await _playCatchup(channel, program);
+    }
+  }
+
+  Future<void> _openMultiview() async {
+    if (!mounted) return;
+    final favorites = _c.channels
+        .where((channel) => _c.isFavorite(channel.id))
+        .take(4)
+        .toList(growable: false);
+    final factory = widget.backendFactory ?? () => MediaKitBackend(video: true);
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => IptvMultiviewScreen(
+          controller: _c,
+          backendFactory: factory,
+          onPlay: widget.onPlay,
+          initialChannels: favorites,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openRecordings() async {
+    await showIptvRecordingsSheet(
+      context,
+      recorder: _dvr,
+      onPlayRecording: widget.onPlayRecording,
+      onChanged: () => unawaited(_reloadRecordings()),
+    );
+    if (mounted) unawaited(_reloadRecordings());
+  }
+
+  Future<void> _openRecordOptions(IptvChannel channel) async {
+    final supported = await _dvr.supported;
+    if (!mounted) return;
+    if (!supported) {
+      _snack('Запись эфира доступна на Android и Desktop');
+      return;
+    }
+    final duration = await showIptvRecordOptionsSheet(
+      context,
+      channel: channel,
+    );
+    if (duration == null || !mounted) return;
+    try {
+      final recording = await _dvr.startRecording(
+        channel: channel,
+        duration: duration,
+      );
+      if (!mounted) return;
+      if (recording.isFailed) {
+        _snack(recording.error ?? 'Не удалось начать запись эфира');
+      } else {
+        _snack('Запись начата: ${channel.name} (${duration.inMinutes} мин)');
+        unawaited(_reloadRecordings());
+      }
+    } on UnsupportedError catch (error) {
+      _snack(
+        error.message?.toString() ??
+            'Запись эфира доступна на Android и Desktop',
+      );
+    } catch (error) {
+      _snack('Не удалось начать запись эфира: $error');
+    }
+  }
+
+  Future<void> _publishTvChannels() async {
+    final platform = _tvPlatform;
+    if (platform == null || _publishingTv) return;
+    final favorites = _c.channels
+        .where((channel) => _c.isFavorite(channel.id))
+        .toList(growable: false);
+    final source = favorites.isNotEmpty
+        ? favorites
+        : (_c.recentChannels.isNotEmpty ? _c.recentChannels : _c.channels);
+    final selected = source.take(6).toList(growable: false);
+    if (selected.isEmpty) {
+      _snack('Нет каналов для публикации на главный экран');
+      return;
+    }
+    final entries = <TvChannelEntry>[
+      for (var i = 0; i < selected.length; i++)
+        TvChannelEntry(
+          id: selected[i].id,
+          name: selected[i].name,
+          number: i + 1,
+          description: selected[i].currentProgram?.title ?? selected[i].group,
+          iconUrl: selected[i].logo,
+          deepLink:
+              'omnicinema://channel/${Uri.encodeComponent(selected[i].id)}',
+          color: 0xFF7C5CFF,
+          group: selected[i].group,
+        ),
+    ];
+    setState(() => _publishingTv = true);
+    try {
+      final published = await platform.publishChannels(entries);
+      if (!mounted) return;
+      if (published > 0) {
+        _snack('Опубликовано каналов: $published');
+      } else {
+        _snack('Не удалось опубликовать каналы на главный экран');
+      }
+    } catch (_) {
+      if (mounted) {
+        _snack('Не удалось опубликовать каналы на главный экран');
+      }
+    } finally {
+      if (mounted) setState(() => _publishingTv = false);
+    }
+  }
+
   void _snack(String text) {
     if (!mounted) return;
     ScaffoldMessenger.maybeOf(context)
         ?.showSnackBar(SnackBar(content: Text(text)));
   }
 
+  Widget _recordingsIcon() {
+    final active = _recordings.where((item) => item.isRecording).length;
+    final icon = Icon(
+      active > 0
+          ? Icons.fiber_manual_record_rounded
+          : Icons.video_library_outlined,
+    );
+    if (active <= 0) return icon;
+    final scheme = Theme.of(context).colorScheme;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        icon,
+        Positioned(
+          right: -5,
+          top: -5,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+            constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+            decoration: BoxDecoration(
+              color: scheme.error,
+              borderRadius: BorderRadius.circular(OmniRadii.pill),
+            ),
+            child: Text(
+              '$active',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: scheme.onError,
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                height: 1.2,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('IPTV и EPG'),
+        title: const Text(
+          'IPTV и EPG',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
+          if (_tvSupported)
+            IconButton(
+              key: const ValueKey('iptv-tv-publish-button'),
+              tooltip: 'На главный экран Android TV',
+              onPressed: _publishingTv
+                  ? null
+                  : () => unawaited(_publishTvChannels()),
+              icon: const Icon(Icons.add_to_home_screen_rounded),
+            ),
+          IconButton(
+            key: const ValueKey('iptv-multiview-button'),
+            tooltip: 'Мультиэкран 2×2',
+            onPressed: () => unawaited(_openMultiview()),
+            icon: const Icon(Icons.grid_view_rounded),
+          ),
+          IconButton(
+            key: const ValueKey('iptv-recordings-button'),
+            tooltip: 'Записи эфира',
+            onPressed: () => unawaited(_openRecordings()),
+            icon: _recordingsIcon(),
+          ),
           IconButton(
             tooltip: 'Обновить',
             onPressed: _c.loading ? null : () => unawaited(_refresh()),
@@ -218,7 +531,6 @@ class _IptvScreenState extends State<IptvScreen> {
                   decoration: InputDecoration(
                     hintText: 'Поиск канала или передачи…',
                     prefixIcon: const Icon(Icons.search),
-                    border: const OutlineInputBorder(),
                     isDense: true,
                     suffixIcon: _c.query.isNotEmpty
                         ? IconButton(
@@ -242,7 +554,7 @@ class _IptvScreenState extends State<IptvScreen> {
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: Theme.of(context).colorScheme.errorContainer,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(OmniRadii.control),
                     ),
                     child: Row(
                       children: [
@@ -270,13 +582,14 @@ class _IptvScreenState extends State<IptvScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Expanded(
-                            child: Text(
-                              'Каналов: ${_c.filteredChannels.length} из ${_c.channels.length}',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
+                          Text(
+                            'Каналов: ${_c.filteredChannels.length} из ${_c.channels.length}',
+                            style: Theme.of(context).textTheme.bodySmall,
                           ),
                           ChoiceChip(
                             label: const Text('Список'),
@@ -284,7 +597,6 @@ class _IptvScreenState extends State<IptvScreen> {
                             onSelected: (_) =>
                                 setState(() => _gridMode = false),
                           ),
-                          const SizedBox(width: 8),
                           ChoiceChip(
                             label: const Text('Сетка EPG'),
                             selected: _gridMode,
@@ -295,7 +607,7 @@ class _IptvScreenState extends State<IptvScreen> {
                       if (_c.channels.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         SizedBox(
-                          height: 38,
+                          height: 40,
                           child: ListView(
                             scrollDirection: Axis.horizontal,
                             children: [
@@ -484,148 +796,224 @@ class _IptvScreenState extends State<IptvScreen> {
 
   Widget _buildChannelTile(BuildContext context, IptvChannel channel) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final palette = OmniTheme.paletteOf(context);
     final current = channel.currentProgram;
     final next = channel.nextProgram;
-    final progress = current == null
-        ? null
-        : (DateTime.now().difference(current.start).inMilliseconds /
-                  current.stop.difference(current.start).inMilliseconds)
-              .clamp(0.0, 1.0);
+    final now = _readNow();
+    double? progress;
+    if (current != null) {
+      final span = current.stop.difference(current.start).inMilliseconds;
+      if (span > 0) {
+        progress = (now.difference(current.start).inMilliseconds / span).clamp(
+          0.0,
+          1.0,
+        );
+      }
+    }
     final mirrors = channel.streams.length;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => unawaited(_playLive(channel)),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              _buildLogo(context, channel),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+    final favorite = _c.isFavorite(channel.id);
+    final activeRecording = _recordings.any(
+      (item) => item.isRecording && item.channelId == channel.id,
+    );
+    final hasReminder =
+        (current != null && _c.hasReminderForProgram(channel, current)) ||
+        (next != null && _c.hasReminderForProgram(channel, next));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: Colors.transparent,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainer.withValues(alpha: 0.86),
+            borderRadius: BorderRadius.circular(OmniRadii.panel - 8),
+            border: Border.all(color: palette.glassBorder),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(OmniRadii.panel - 8),
+            onTap: () => unawaited(_playLive(channel)),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildLogo(context, channel),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Text(
-                            channel.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                channel.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
-                          ),
+                            if (channel.group.isNotEmpty)
+                              Flexible(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 8),
+                                  child: Text(
+                                    channel.group,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
-                        if (channel.group.isNotEmpty)
+                        const SizedBox(height: 2),
+                        Text(
+                          current != null
+                              ? 'Сейчас: ${current.title}'
+                              : 'Программа передач недоступна',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        if (current != null)
                           Padding(
-                            padding: const EdgeInsets.only(left: 8),
-                            child: Text(
-                              channel.group,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
+                            padding: const EdgeInsets.only(top: 4),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(
+                                OmniRadii.pill,
+                              ),
+                              child: LinearProgressIndicator(
+                                value: progress,
+                                minHeight: 3,
                               ),
                             ),
                           ),
+                        if (next != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              'Далее: ${next.title}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (mirrors > 1) _tag(context, 'Зеркал: $mirrors'),
+                            if (channel.hasCatchup)
+                              _tag(
+                                context,
+                                channel.catchup!.days > 0
+                                    ? 'Архив ${channel.catchup!.days} дн.'
+                                    : 'Архив',
+                                highlight: true,
+                              ),
+                            if (activeRecording)
+                              _tag(context, 'Идёт запись', highlight: true),
+                            if (hasReminder)
+                              _tag(
+                                context,
+                                'Напоминание установлено',
+                                highlight: true,
+                              ),
+                            ActionChip(
+                              key: ValueKey('iptv-go-live-${channel.id}'),
+                              avatar: const Icon(
+                                Icons.live_tv_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('В эфир'),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.padded,
+                              onPressed: () => unawaited(_playLive(channel)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Wrap(
+                          spacing: 2,
+                          runSpacing: 0,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            IconButton(
+                              key: ValueKey('iptv-record-${channel.id}'),
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Записать эфир',
+                              onPressed: () =>
+                                  unawaited(_openRecordOptions(channel)),
+                              icon: Icon(
+                                activeRecording
+                                    ? Icons.fiber_manual_record_rounded
+                                    : Icons.fiber_manual_record_outlined,
+                                color: activeRecording
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            if (next != null)
+                              IconButton(
+                                key: ValueKey(
+                                  'iptv-remind-${channel.id}-'
+                                  '${next.start.millisecondsSinceEpoch}',
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                tooltip: _c.hasReminderForProgram(channel, next)
+                                    ? 'Убрать напоминание'
+                                    : 'Напомнить',
+                                onPressed: () =>
+                                    unawaited(_toggleReminder(channel, next)),
+                                icon: Icon(
+                                  _c.hasReminderForProgram(channel, next)
+                                      ? Icons.notifications_active
+                                      : Icons.notifications_none,
+                                  color: _c.hasReminderForProgram(channel, next)
+                                      ? scheme.tertiary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            IconButton(
+                              key: ValueKey('iptv-fav-${channel.id}'),
+                              visualDensity: VisualDensity.compact,
+                              tooltip: favorite
+                                  ? 'Убрать из избранного'
+                                  : 'В избранное',
+                              onPressed: () =>
+                                  unawaited(_c.toggleFavorite(channel.id)),
+                              icon: Icon(
+                                favorite ? Icons.star : Icons.star_border,
+                                color: favorite
+                                    ? scheme.tertiary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.only(left: 4),
+                              child: Icon(
+                                Icons.play_circle_fill,
+                                color: scheme.primary,
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      current != null
-                          ? 'Сейчас: ${current.title}'
-                          : 'Программа передач недоступна',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    if (current != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(3),
-                          child: LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 3,
-                          ),
-                        ),
-                      ),
-                    if (next != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          'Далее: ${next.title}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: [
-                        if (mirrors > 1) _tag(context, 'Зеркал: $mirrors'),
-                        if (channel.hasCatchup)
-                          _tag(
-                            context,
-                            channel.catchup!.days > 0
-                                ? 'Архив ${channel.catchup!.days} дн.'
-                                : 'Архив',
-                            highlight: true,
-                          ),
-                        if ((current != null &&
-                                _c.hasReminderForProgram(channel, current)) ||
-                            (next != null &&
-                                _c.hasReminderForProgram(channel, next)))
-                          _tag(
-                            context,
-                            'Напоминание установлено',
-                            highlight: true,
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 4),
-              if (next != null)
-                IconButton(
-                  key: ValueKey(
-                    'iptv-remind-${channel.id}-${next.start.millisecondsSinceEpoch}',
                   ),
-                  visualDensity: VisualDensity.compact,
-                  tooltip: _c.hasReminderForProgram(channel, next)
-                      ? 'Убрать напоминание'
-                      : 'Напомнить',
-                  onPressed: () => unawaited(_toggleReminder(channel, next)),
-                  icon: Icon(
-                    _c.hasReminderForProgram(channel, next)
-                        ? Icons.notifications_active
-                        : Icons.notifications_none,
-                    color: _c.hasReminderForProgram(channel, next)
-                        ? theme.colorScheme.tertiary
-                        : theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              IconButton(
-                key: ValueKey('iptv-fav-${channel.id}'),
-                tooltip: _c.isFavorite(channel.id)
-                    ? 'Убрать из избранного'
-                    : 'В избранное',
-                onPressed: () => unawaited(_c.toggleFavorite(channel.id)),
-                icon: Icon(
-                  _c.isFavorite(channel.id) ? Icons.star : Icons.star_border,
-                  color: _c.isFavorite(channel.id)
-                      ? theme.colorScheme.tertiary
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
+                ],
               ),
-              Icon(Icons.play_circle_fill, color: theme.colorScheme.primary),
-            ],
+            ),
           ),
         ),
       ),
@@ -635,12 +1023,12 @@ class _IptvScreenState extends State<IptvScreen> {
   Widget _tag(BuildContext context, String text, {bool highlight = false}) {
     final theme = Theme.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
         color: highlight
             ? theme.colorScheme.tertiaryContainer
             : theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(OmniRadii.pill),
       ),
       child: Text(
         text,
@@ -655,6 +1043,7 @@ class _IptvScreenState extends State<IptvScreen> {
 
   Widget _buildGrid(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final channels = _c.epgChannels;
     if (channels.isEmpty) {
       return Center(
@@ -697,11 +1086,7 @@ class _IptvScreenState extends State<IptvScreen> {
         Positioned(
           left: left,
           top: 6,
-          child: Container(
-            width: 1,
-            height: 14,
-            color: theme.colorScheme.outlineVariant,
-          ),
+          child: Container(width: 1, height: 14, color: scheme.outlineVariant),
         ),
       );
       ticks.add(
@@ -711,7 +1096,7 @@ class _IptvScreenState extends State<IptvScreen> {
           child: Text(
             timeLabel(time),
             style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+              color: scheme.onSurfaceVariant,
             ),
           ),
         ),
@@ -727,7 +1112,7 @@ class _IptvScreenState extends State<IptvScreen> {
             child: Text(
               'Показаны первые 120 каналов с EPG — уточните группу или поиск.',
               style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+                color: scheme.onSurfaceVariant,
               ),
             ),
           ),
@@ -762,8 +1147,9 @@ class _IptvScreenState extends State<IptvScreen> {
                             decoration: BoxDecoration(
                               border: Border(
                                 bottom: BorderSide(
-                                  color: theme.colorScheme.outlineVariant
-                                      .withValues(alpha: 0.4),
+                                  color: scheme.outlineVariant.withValues(
+                                    alpha: 0.4,
+                                  ),
                                 ),
                               ),
                             ),
@@ -783,7 +1169,7 @@ class _IptvScreenState extends State<IptvScreen> {
                                   Icon(
                                     Icons.history,
                                     size: 14,
-                                    color: theme.colorScheme.tertiary,
+                                    color: scheme.tertiary,
                                   ),
                               ],
                             ),
@@ -836,6 +1222,7 @@ class _IptvScreenState extends State<IptvScreen> {
     DateTime now,
   ) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final windowEnd = windowStart.add(Duration(minutes: windowMinutes));
     final blocks = <Widget>[];
     for (final program in channel.programs) {
@@ -855,15 +1242,14 @@ class _IptvScreenState extends State<IptvScreen> {
       final canCatchup =
           past && channel.catchupUrlFor(program, now: now) != null;
       final bg = current
-          ? theme.colorScheme.primaryContainer
+          ? scheme.primaryContainer
           : past
-          ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6)
-          : theme.colorScheme.surfaceContainerHigh;
-      final fg = current
-          ? theme.colorScheme.onPrimaryContainer
-          : theme.colorScheme.onSurface;
+          ? scheme.surfaceContainerHighest.withValues(alpha: 0.6)
+          : scheme.surfaceContainerHigh;
+      final fg = current ? scheme.onPrimaryContainer : scheme.onSurface;
       final hasReminder = _c.hasReminderForProgram(channel, program);
-      final showRemindButton = !past && width >= 64;
+      final showRemindButton = !past && !current && width >= 64;
+      final showNowBadge = current && width >= 70;
       blocks.add(
         Positioned(
           left: left,
@@ -872,9 +1258,15 @@ class _IptvScreenState extends State<IptvScreen> {
           height: 46,
           child: Material(
             color: bg,
-            borderRadius: BorderRadius.circular(8),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(OmniRadii.chip - 2),
+              side: current
+                  ? BorderSide(color: scheme.tertiary, width: 1.5)
+                  : BorderSide.none,
+            ),
+            clipBehavior: Clip.antiAlias,
             child: InkWell(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(OmniRadii.chip - 2),
               onTap: () => unawaited(_onProgramTap(channel, program)),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(8, 2, 2, 2),
@@ -885,16 +1277,46 @@ class _IptvScreenState extends State<IptvScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Text(
-                            program.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: fg,
-                              fontWeight: current
-                                  ? FontWeight.w800
-                                  : FontWeight.w600,
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  program.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: fg,
+                                    fontWeight: current
+                                        ? FontWeight.w800
+                                        : FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (showNowBadge)
+                                Container(
+                                  margin: const EdgeInsets.only(left: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: scheme.tertiary,
+                                    borderRadius: BorderRadius.circular(
+                                      OmniRadii.pill,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'СЕЙЧАС',
+                                    style: TextStyle(
+                                      color: scheme.onTertiary,
+                                      fontSize: 8,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.3,
+                                      height: 1.1,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                           Text(
                             '${_hm(program.start)}–${_hm(program.stop)}'
@@ -931,7 +1353,7 @@ class _IptvScreenState extends State<IptvScreen> {
                               ? Icons.notifications_active
                               : Icons.notifications_none,
                           color: hasReminder
-                              ? theme.colorScheme.tertiary
+                              ? scheme.tertiary
                               : fg.withValues(alpha: 0.75),
                         ),
                       ),
@@ -950,7 +1372,7 @@ class _IptvScreenState extends State<IptvScreen> {
       decoration: BoxDecoration(
         border: Border(
           bottom: BorderSide(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+            color: scheme.outlineVariant.withValues(alpha: 0.4),
           ),
         ),
       ),
@@ -961,7 +1383,7 @@ class _IptvScreenState extends State<IptvScreen> {
               left: nowLeft,
               top: 0,
               bottom: 0,
-              child: Container(width: 2, color: theme.colorScheme.primary),
+              child: Container(width: 2, color: scheme.primary),
             ),
           ...blocks,
         ],
@@ -970,7 +1392,8 @@ class _IptvScreenState extends State<IptvScreen> {
   }
 
   static String _hm(DateTime value) =>
-      '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+      '${value.hour.toString().padLeft(2, '0')}:'
+      '${value.minute.toString().padLeft(2, '0')}';
 }
 
 /// Bottom sheet listing saved EPG reminders with removal.
@@ -991,7 +1414,7 @@ class _IptvRemindersSheet extends StatelessWidget {
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.82,
+              maxHeight: MediaQuery.sizeOf(context).height * 0.82,
             ),
             child: ListView(
               shrinkWrap: true,

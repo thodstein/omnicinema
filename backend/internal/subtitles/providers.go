@@ -1,6 +1,8 @@
 package subtitles
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -314,10 +316,38 @@ func DownloadSubtitle(ctx context.Context, client *http.Client, rawURL string, a
 	if int64(len(body)) > maxBytes {
 		return nil, fmt.Errorf("субтитры: файл больше лимита %d байт", maxBytes)
 	}
+	// OpenSubtitles download links serve raw gzip archives without the
+	// Content-Encoding header, so transparent HTTP decompression does not kick
+	// in. Detect the gzip magic bytes and unpack within the same size budget.
+	if len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b {
+		unpacked, err := gunzipLimited(body, maxBytes)
+		if err != nil {
+			return nil, err
+		}
+		body = unpacked
+	}
 	if len(body) == 0 {
 		return nil, errors.New("субтитры: пустой файл")
 	}
 	return body, nil
+}
+
+// gunzipLimited decompresses raw gzip data enforcing maxBytes on the
+// decompressed payload.
+func gunzipLimited(data []byte, maxBytes int64) ([]byte, error) {
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("субтитры: распаковка gzip: %w", err)
+	}
+	defer reader.Close()
+	out, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("субтитры: распаковка gzip: %w", err)
+	}
+	if int64(len(out)) > maxBytes {
+		return nil, fmt.Errorf("субтитры: файл больше лимита %d байт", maxBytes)
+	}
+	return out, nil
 }
 
 // ValidateRemoteURL exposes the scheme/credential/private-host checks for

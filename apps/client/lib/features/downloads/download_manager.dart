@@ -53,6 +53,35 @@ class DownloadManager extends ChangeNotifier {
   bool _cancelCurrent = false;
   bool _disposed = false;
   DateTime _lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
+  final List<void Function(DownloadTask task)> _completionListeners = [];
+  final Set<String> _notifiedCompleted = <String>{};
+
+  /// Registers a callback invoked once per task when it finishes downloading.
+  ///
+  /// Listeners run synchronously on the worker loop right after the task is
+  /// marked `done`; async work started by a listener (e.g. smart downloads
+  /// enqueueing the next episode) must not block it.
+  void addCompletionListener(void Function(DownloadTask task) listener) {
+    if (!_completionListeners.contains(listener)) {
+      _completionListeners.add(listener);
+    }
+  }
+
+  /// Removes a callback registered with [addCompletionListener].
+  void removeCompletionListener(void Function(DownloadTask task) listener) {
+    _completionListeners.remove(listener);
+  }
+
+  void _notifyCompleted(DownloadTask task) {
+    if (!_notifiedCompleted.add(task.id)) return;
+    for (final listener in List.of(_completionListeners)) {
+      try {
+        listener(task);
+      } catch (_) {
+        // A failing listener must never break the download worker loop.
+      }
+    }
+  }
 
   bool get supported =>
       _storage.supported && !(checkTvVariant && AppConfig.isTvVariant);
@@ -401,6 +430,8 @@ class DownloadManager extends ChangeNotifier {
             );
             _lastReportedBytes.remove(task.id);
             _lastReportedTotals.remove(task.id);
+            final completed = tasks.where((t) => t.id == task.id).firstOrNull;
+            if (completed != null) _notifyCompleted(completed);
           }
         } catch (e) {
           final message = _friendlyError(e);

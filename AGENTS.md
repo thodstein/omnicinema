@@ -160,7 +160,7 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
 - **Навыки:** `omnicinema-project`, `omnicinema-architecture`, `omnicinema-sources`, `omnicinema-torrent-streaming`,
   `omnicinema-profiles-security`, `omnicinema-iptv-ai`, `omnicinema-flutter-client`, `omnicinema-ui-ux`,
   `omnicinema-quality`, `omnicinema-release`, `self-learning`, `web-research`, `max-execution`, `orchestration`,
-  `ci-triage`, `flutter-quality`. Глобальные: `opencode`, `frontend-design`, `no-slop-ui`, `a11y-debugging`,
+  `ci-triage`, `flutter-quality`, `android-emulator-qa`. Глобальные: `opencode`, `frontend-design`, `no-slop-ui`, `a11y-debugging`,
   `chrome-devtools`, `playwright-cli`, плагины `opencode-design-system`, `@frontendxlab/opencode-visual-inspector`.
 - **MCP:** `browse` (локальный браузер), `context7` (документация библиотек). Перед использованием незнакомых API
   (TorrServer, Prowlarr, JacRed, media_kit, Drift, PocketBase и т.д.) — сверяйся с Context7/websearch, не выдумывай.

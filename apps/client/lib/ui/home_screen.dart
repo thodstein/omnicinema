@@ -1,48 +1,55 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
-import '../api/omni_hub_client.dart';
 import '../core/app_config.dart';
 import '../data/app_database.dart'
     show Bookmark, DownloadTask, WatchProgressData;
 import '../data/library_repository.dart';
-import '../features/catalog/card_source.dart';
 import '../features/catalog/catalog_controller.dart';
 import '../features/downloads/download_manager.dart';
 import '../features/downloads/downloads_screen.dart';
+import '../features/downloads/smart_downloads.dart';
 import '../features/iptv/iptv_api.dart';
 import '../features/iptv/iptv_controller.dart';
+import '../features/iptv/iptv_prefs_store.dart';
 import '../features/iptv/iptv_screen.dart';
-import '../features/localization/localization_api.dart';
 import '../features/localization/localization_clip_cache.dart';
 import '../features/localization/localization_controller.dart';
 import '../features/localization/localization_screen.dart';
-import '../features/localization/text_translation.dart';
-import '../features/player/media_kit_backend.dart';
-import '../features/player/playback_backend.dart';
-import '../features/player/player_controller.dart';
-import '../features/player/player_screen.dart';
+import '../features/player/mini_player_controller.dart';
+import '../features/player/playback_backend.dart' show formatPlaybackTime;
+import '../features/player/player_controller.dart'
+    show PlaybackRequest, PlayerController;
+import '../features/player/player_opener.dart';
 import '../features/profiles/pin_dialogs.dart';
 import '../features/profiles/profile_controller.dart';
 import '../features/settings/playback_preferences.dart';
 import '../features/settings/translation_preferences.dart';
 import '../features/settings/tv_preferences.dart';
-import '../features/iptv/iptv_prefs_store.dart';
 import '../features/vault/vault_controller.dart';
 import '../features/vault/vault_screen.dart';
 import '../features/vpn/vpn_controller.dart';
+import 'ambient_background.dart';
 import 'brand_mark.dart';
 import 'catalog_browse_screen.dart';
+import 'design_tokens.dart';
+import 'layout_detector.dart';
 import 'library_screen.dart';
+import 'media_detail_screen.dart';
 import 'media_widgets.dart';
+import 'omni_components.dart';
+import 'schedule_screen.dart';
+import 'search_screen.dart';
 import 'theme.dart';
 
-/// Adaptive home screen: catalog shelves/search/streams when a [CatalogController]
-/// is available, or an honest static status scaffold otherwise.
+/// Adaptive home screen ("OmniCinema Aurora"): cinema spotlight hero,
+/// continue-watching rail, "because you watched" recommendations, library rows
+/// and catalog shelves when a [CatalogController] is available, or an honest
+/// static status scaffold otherwise.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
@@ -60,6 +67,14 @@ class HomeScreen extends StatefulWidget {
     this.vpnController,
     this.tvPreferences,
     this.clock,
+    this.onOpenSearch,
+    this.onOpenSchedule,
+    this.onOpenLibrary,
+    this.onOpenIptv,
+    this.onOpenLocalization,
+    this.playerOpener,
+    this.miniPlayer,
+    this.smartDownloads,
   });
 
   final VoidCallback onOpenSettings;
@@ -87,24 +102,38 @@ class HomeScreen extends StatefulWidget {
   /// Test/override hook: builds the playback controller used by the player.
   final PlayerController Function()? playerControllerBuilder;
 
+  /// Shell navigation hooks. When omitted the screen pushes the corresponding
+  /// full-screen route itself (Search, Schedule, Library, IPTV, Localization).
+  /// Opens the search tab/screen; when a recent search chip is tapped the
+  /// query is passed so the shell can start searching immediately.
+  final void Function([String? query])? onOpenSearch;
+  final VoidCallback? onOpenSchedule;
+  final VoidCallback? onOpenLibrary;
+  final VoidCallback? onOpenIptv;
+  final VoidCallback? onOpenLocalization;
+
+  /// Shared playback opener; when omitted the screen creates and owns one.
+  final PlayerOpener? playerOpener;
+
+  /// App-wide mini-player controller (playback continuity owned by AppShell).
+  final MiniPlayerController? miniPlayer;
+
+  /// Smart auto-download service for series episodes.
+  final SmartDownloadService? smartDownloads;
+
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final _searchController = TextEditingController();
-  final _searchFocus = FocusNode(debugLabel: 'catalog-search');
-  final PageController _heroController = PageController();
   List<WatchProgressData> _continueWatching = const [];
   List<Bookmark> _bookmarks = const [];
   List<Bookmark> _watchlist = const [];
   List<String> _searchHistory = const [];
-  String _searchDraft = '';
   String _libraryProfile = 'standard';
   int _heroIndex = 0;
   bool _libraryLoading = false;
   IptvController? _iptv;
-  LocalizationClipCache? _clipCache;
   int _hiddenVaultTaps = 0;
   Timer? _hiddenVaultTimer;
   TvPreferencesController? _ownedTvPrefs;
@@ -112,16 +141,15 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _becauseYouWatchedLoading = false;
   String _becauseYouWatchedSeedTitle = '';
   int _similarLoadSeq = 0;
+  int _libraryLoadSeq = 0;
   bool _lastCatalogConnected = false;
-  final Set<PlayerController> _activePlayers = <PlayerController>{};
-  final TranslationPreferencesStore _fallbackTranslationPrefs =
-      MemoryTranslationPreferencesStore();
-
-  TranslationPreferencesStore get _translationPrefs =>
-      widget.translationPreferencesStore ?? _fallbackTranslationPrefs;
+  bool _catalogRebuildScheduled = false;
+  PlayerOpener? _ownOpener;
 
   TvPreferencesController get _tvPrefs =>
       widget.tvPreferences ?? _ownedTvPrefs!;
+
+  PlayerOpener get _opener => widget.playerOpener ?? _ownOpener!;
 
   static const _seriesTypes = {'series', 'dorama', 'anime', 'ai_series'};
   static const _kidsCategories = <(String, String)>[
@@ -157,17 +185,40 @@ class _HomeScreenState extends State<HomeScreen> {
     widget.vpnController?.addListener(_onVpnChanged);
     _libraryProfile = widget.catalogController?.profileType ?? 'standard';
     _lastCatalogConnected = widget.catalogController?.connected ?? false;
+    _buildOwnOpener();
     _bindTvPreferences();
     unawaited(_reloadLibrary());
+  }
+
+  /// Creates the internal [PlayerOpener] used when the shell does not inject
+  /// one. Keeps already active player controllers across rebuilds so VPN
+  /// proxy updates still reach them.
+  void _buildOwnOpener() {
+    if (widget.playerOpener != null) {
+      _ownOpener = null;
+      return;
+    }
+    final previousActive =
+        _ownOpener?.activePlayers.toSet() ?? const <PlayerController>{};
+    final opener = PlayerOpener(
+      catalog: widget.catalogController,
+      localization: widget.localizationController,
+      library: widget.library,
+      playbackPreferencesStore: widget.playbackPreferencesStore,
+      vpnController: widget.vpnController,
+      clipCache: widget.clipCache,
+      controllerFactory: widget.playerControllerBuilder,
+      onMessage: _showSnack,
+      miniPlayer: widget.miniPlayer,
+    );
+    opener.activePlayers.addAll(previousActive);
+    _ownOpener = opener;
   }
 
   /// Pushes the current VPN proxy URL to every live player controller when
   /// the VPN connects/disconnects or changes state.
   void _onVpnChanged() {
-    final proxy = widget.vpnController?.proxyUrl;
-    for (final player in List<PlayerController>.of(_activePlayers)) {
-      unawaited(player.setHttpProxy(proxy));
-    }
+    _opener.applyVpnProxy(widget.vpnController?.proxyUrl);
   }
 
   void _bindTvPreferences() {
@@ -202,7 +253,6 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(_reloadLibrary());
     }
     if (oldWidget.library != widget.library) {
-      _clipCache = null;
       unawaited(_reloadLibrary());
     }
     if (oldWidget.tvPreferences != widget.tvPreferences) {
@@ -212,6 +262,20 @@ class _HomeScreenState extends State<HomeScreen> {
     if (oldWidget.vpnController != widget.vpnController) {
       oldWidget.vpnController?.removeListener(_onVpnChanged);
       widget.vpnController?.addListener(_onVpnChanged);
+    }
+    final openerChanged =
+        oldWidget.playerOpener != widget.playerOpener ||
+        oldWidget.catalogController != widget.catalogController ||
+        oldWidget.localizationController != widget.localizationController ||
+        oldWidget.library != widget.library ||
+        oldWidget.playbackPreferencesStore != widget.playbackPreferencesStore ||
+        oldWidget.clipCache != widget.clipCache ||
+        oldWidget.miniPlayer != widget.miniPlayer ||
+        oldWidget.playerControllerBuilder != widget.playerControllerBuilder;
+    if (openerChanged) {
+      _buildOwnOpener();
+    }
+    if (openerChanged || oldWidget.vpnController != widget.vpnController) {
       _onVpnChanged();
     }
   }
@@ -221,19 +285,17 @@ class _HomeScreenState extends State<HomeScreen> {
     _similarLoadSeq++;
     widget.catalogController?.removeListener(_onCatalogChanged);
     widget.vpnController?.removeListener(_onVpnChanged);
-    _activePlayers.clear();
     widget.tvPreferences?.removeListener(_onTvPrefsChanged);
     _ownedTvPrefs?.removeListener(_onTvPrefsChanged);
     _ownedTvPrefs?.dispose();
     _hiddenVaultTimer?.cancel();
-    _searchController.dispose();
-    _searchFocus.dispose();
-    _heroController.dispose();
     _iptv?.dispose();
     super.dispose();
   }
 
-  bool get _kidsMode => widget.profiles?.isKids ?? false;
+  bool get _kidsMode =>
+      (widget.profiles?.isKids ?? false) ||
+      widget.catalogController?.profileType == 'kids';
 
   Future<void> _enterKids() async {
     final profiles = widget.profiles;
@@ -263,9 +325,11 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Hidden Vault gesture: five taps within three seconds on the brand title.
+  /// Kids profile ignores the gesture completely.
   void _registerHiddenTitleTap() {
     final profiles = widget.profiles;
-    if (profiles != null && profiles.isKids) return;
+    if (_kidsMode || (profiles != null && profiles.isKids)) return;
     _hiddenVaultTimer?.cancel();
     _hiddenVaultTaps++;
     _hiddenVaultTimer = Timer(const Duration(seconds: 3), () {
@@ -282,7 +346,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final vault = widget.vault;
     final profiles = widget.profiles;
     if (vault == null) return;
-    if (profiles != null && profiles.isKids) return;
+    if (_kidsMode || (profiles != null && profiles.isKids)) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (vaultContext) => VaultScreen(
@@ -313,9 +377,28 @@ class _HomeScreenState extends State<HomeScreen> {
         _resetBecauseYouWatched();
       }
     }
+    _requestCatalogRebuild();
   }
 
-  int _libraryLoadSeq = 0;
+  /// Rebuilds the screen after a [CatalogController] notification. When the
+  /// notification arrives while the framework is building (e.g. a route
+  /// mounted on top of Home starts resolving its card), the rebuild is
+  /// deferred to the end of the frame instead of marking a listening widget
+  /// dirty mid-build.
+  void _requestCatalogRebuild() {
+    if (!mounted) return;
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (_catalogRebuildScheduled) return;
+      _catalogRebuildScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _catalogRebuildScheduled = false;
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    setState(() {});
+  }
 
   /// Drops the "Потому что вы смотрели" shelf and invalidates in-flight loads.
   void _resetBecauseYouWatched() {
@@ -462,40 +545,24 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  Future<void> _submitSearch(String raw, CatalogController c) async {
-    final query = raw.trim();
-    if (query.isEmpty) return;
-    _searchController.text = query;
-    _searchFocus.unfocus();
-    if (mounted) setState(() => _searchDraft = query);
-    final library = widget.library;
-    if (library != null) {
-      try {
-        final history = await library.recordSearch(
-          c.profileType,
-          query,
-          limit: 8,
-        );
-        if (!mounted) return;
-        setState(() => _searchHistory = history);
-      } catch (_) {
-        // Search history is a convenience and must not block search.
-      }
-    }
-    await c.search(query);
-  }
-
   Future<void> _clearSearchHistory(String profile) async {
     final library = widget.library;
     if (library == null) return;
     try {
       await library.clearSearchHistory(profile);
-    } catch (_) {}
+    } catch (_) {
+      // Clearing the convenience history must never break the home screen.
+    }
     if (!mounted) return;
     setState(() => _searchHistory = const []);
   }
 
   Future<void> _openLibrary() async {
+    final onOpenLibrary = widget.onOpenLibrary;
+    if (onOpenLibrary != null) {
+      onOpenLibrary();
+      return;
+    }
     final library = widget.library;
     if (library == null) return;
     final profile = widget.catalogController?.profileType ?? _libraryProfile;
@@ -527,7 +594,7 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (_) => CatalogBrowseScreen(
           title: title,
           items: items,
-          largeCards: _kidsMode,
+          largeCards: _kidsMode || AppConfig.isTvVariant,
           onOpenCard: (card) => unawaited(_openCard(card)),
         ),
       ),
@@ -564,6 +631,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openLocalization(MediaCard? card) {
+    final onOpenLocalization = widget.onOpenLocalization;
+    if (card == null && onOpenLocalization != null) {
+      onOpenLocalization();
+      return;
+    }
     final loc = widget.localizationController;
     if (loc == null) {
       widget.onOpenSettings();
@@ -581,6 +653,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// Opens the full media detail screen and refreshes the library rows after
+  /// it closes (progress/bookmarks may have changed).
   Future<void> _openCard(
     MediaCard card, {
     int season = 0,
@@ -594,117 +668,77 @@ class _HomeScreenState extends State<HomeScreen> {
       if (initialSeason <= 0) initialSeason = 1;
       if (initialEpisode <= 0) initialEpisode = 1;
     }
-    controller.resolveCard(
-      card,
+    await openMediaDetail(
+      context,
+      card: card,
+      catalog: controller,
+      library: widget.library,
+      localization: widget.localizationController,
+      downloads: widget.downloads,
+      profiles: widget.profiles,
+      playerOpener: _opener,
+      smartDownloads: widget.smartDownloads,
+      translationPreferences: widget.translationPreferencesStore,
       season: initialSeason,
       episode: initialEpisode,
     );
-    try {
-      await showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (sheetContext) => _CardSheet(
-          controller: controller,
-          localizationAvailable: widget.localizationController != null,
-          localizationController: widget.localizationController,
-          translationPreferencesStore: _translationPrefs,
-          profileType: controller.profileType,
-          library: widget.library,
-          initialSeason: initialSeason,
-          initialEpisode: initialEpisode,
-          onClose: () {
-            controller.closeCard();
-            Navigator.of(sheetContext).pop();
-          },
-          onOpenLocalization: (selected) {
-            Navigator.of(sheetContext).pop();
-            _openLocalization(selected);
-          },
-          onPlay: (request) {
-            Navigator.of(sheetContext).pop();
-            unawaited(_openPlayer(request));
-          },
-          onOpenCard: (next) {
-            Navigator.of(sheetContext).pop();
-            unawaited(_openCard(next));
-          },
-          downloadsAvailable: widget.downloads?.supported ?? false,
-          onDownload: (option) => _downloadStream(card, option),
-          onLibraryChanged: _reloadLibrary,
-        ),
-      );
-    } finally {
-      if (controller.selectedCard?.id == card.id) {
-        controller.closeCard();
-      }
-      if (mounted) await _reloadLibrary();
-    }
+    if (mounted) await _reloadLibrary();
   }
 
-  Future<void> _downloadStream(MediaCard card, StreamOption option) async {
-    final manager = widget.downloads;
+  Future<void> _openSearch({String initialQuery = ''}) async {
+    final onOpenSearch = widget.onOpenSearch;
+    if (onOpenSearch != null) {
+      final query = initialQuery.trim();
+      onOpenSearch(query.isEmpty ? null : query);
+      return;
+    }
     final catalog = widget.catalogController;
-    final loc = widget.localizationController;
-    if (manager == null || !manager.supported) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          content: Text('Офлайн-загрузки недоступны на этом устройстве'),
+    if (catalog == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        // SearchScreen is designed as an embedded tab (AppShell provides the
+        // Scaffold); when opened directly from Home it needs its own page
+        // chrome so Material widgets and the back button work.
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Поиск')),
+          body: SearchScreen(
+            catalog: catalog,
+            localization: widget.localizationController,
+            library: widget.library,
+            downloads: widget.downloads,
+            profiles: widget.profiles,
+            playerOpener: _opener,
+            smartDownloads: widget.smartDownloads,
+            initialQuery: initialQuery,
+            autofocus: true,
+          ),
         ),
-      );
-      return;
-    }
-    if (catalog == null || loc == null) return;
-    String? url;
-    if (option.isTorrent) {
-      final magnet = option.magnetUri?.trim() ?? '';
-      if (magnet.isEmpty) {
-        _showSnack('В потоке отсутствует magnet-ссылка');
-        return;
-      }
-      _showSnack('Получение ссылки TorrServer для скачивания…');
-      try {
-        final resolved = await catalog.api.torrentStream(
-          loc.settings,
-          magnetUri: magnet,
-          deviceClass: PlayerController.defaultDeviceClass(),
-        );
-        url = resolved.streamUrl;
-      } on HubApiException catch (e) {
-        _showSnack('Не удалось подготовить загрузку: ${e.message}');
-        return;
-      } catch (e) {
-        _showSnack('Не удалось подготовить загрузку: $e');
-        return;
-      }
-    } else if (option.isDirectHttp) {
-      url = option.playUrl;
-    } else {
-      _showSnack('Источник не вернул ссылку для скачивания');
-      return;
-    }
-    if (url.trim().isEmpty) {
-      _showSnack('Источник не вернул ссылку для скачивания');
-      return;
-    }
-    final quality = option.quality.trim();
-    final title = quality.isNotEmpty ? '${card.title} ($quality)' : card.title;
-    final task = await manager.enqueue(
-      mediaId: card.id,
-      title: title,
-      url: url,
-      posterUrl: card.posterUrl,
-      sourceLabel: [
-        option.providerName.trim(),
-        quality,
-      ].where((e) => e.isNotEmpty).join(' '),
-      profileType: catalog.profileType,
+      ),
     );
-    if (task != null) {
-      _showSnack(manager.message ?? 'Загрузка добавлена в очередь');
-    } else {
-      _showSnack(manager.error ?? 'Не удалось добавить загрузку');
+    if (mounted) await _reloadLibrary();
+  }
+
+  void _openSchedule() {
+    final onOpenSchedule = widget.onOpenSchedule;
+    if (onOpenSchedule != null) {
+      onOpenSchedule();
+      return;
     }
+    final catalog = widget.catalogController;
+    if (catalog == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ScheduleScreen(
+          catalog: catalog,
+          localization: widget.localizationController,
+          library: widget.library,
+          downloads: widget.downloads,
+          profiles: widget.profiles,
+          playerOpener: _opener,
+          smartDownloads: widget.smartDownloads,
+        ),
+      ),
+    );
   }
 
   void _showSnack(String text) {
@@ -725,6 +759,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openIptv() async {
+    final onOpenIptv = widget.onOpenIptv;
+    if (onOpenIptv != null) {
+      onOpenIptv();
+      return;
+    }
     final controller = _ensureIptv();
     if (controller == null) {
       _showSnack('IPTV недоступен: не настроены Hub или локальные настройки');
@@ -759,90 +798,26 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _playDownloaded(DownloadTask task) async {
-    final controller = await _newPlayerController();
-    if (!mounted || controller == null) return;
-    final card = MediaCard(
-      id: task.mediaId,
-      mediaType: 'local',
-      category: 'downloads',
-      title: task.title,
-      posterUrl: task.posterUrl,
-    );
-    unawaited(
-      controller.open(
-        PlaybackRequest(
-          card: card,
-          sources: const [],
-          localFilePath: task.filePath,
-          profileType: widget.catalogController?.profileType ?? _libraryProfile,
-          saveHistory: false,
-          autoLocalize: false,
-        ),
+    if (!mounted) return;
+    await _opener.openLocalFile(
+      context,
+      card: MediaCard(
+        id: task.mediaId,
+        mediaType: 'local',
+        category: 'downloads',
+        title: task.title,
+        posterUrl: task.posterUrl,
       ),
+      filePath: task.filePath,
+      profileType: widget.catalogController?.profileType ?? _libraryProfile,
+      saveHistory: false,
     );
-    try {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => PlayerScreen(controller: controller),
-        ),
-      );
-    } finally {
-      _activePlayers.remove(controller);
-    }
-  }
-
-  Future<PlayerController?> _newPlayerController() async {
-    final catalog = widget.catalogController;
-    final loc = widget.localizationController;
-    if (catalog == null || loc == null) {
-      _showSnack('Плеер недоступен: не настроены Hub или RU-локализация');
-      return null;
-    }
-    final clipCache =
-        widget.clipCache ??
-        (_clipCache ??= createDefaultLocalizationClipCache(
-          library: widget.library,
-        ));
-    final controller =
-        widget.playerControllerBuilder?.call() ??
-        PlayerController(
-          api: catalog.api,
-          localizationApi: loc.api,
-          hub: loc,
-          library: widget.library,
-          clipCache: clipCache,
-          playbackPreferences:
-              widget.playbackPreferencesStore ??
-              MemoryPlaybackPreferencesStore(),
-          backendFactory: () => MediaKitBackend(video: true),
-          voiceBackendFactory: () => MediaKitBackend(video: false),
-        );
-    unawaited(controller.setHttpProxy(widget.vpnController?.proxyUrl));
-    _activePlayers.add(controller);
-    return controller;
   }
 
   Future<void> _openPlayer(PlaybackRequest request) async {
-    final controller = await _newPlayerController();
-    if (!mounted || controller == null) return;
-    unawaited(controller.open(request));
-    try {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => PlayerScreen(controller: controller),
-        ),
-      );
-    } finally {
-      _activePlayers.remove(controller);
-    }
     if (!mounted) return;
-    await _reloadLibrary();
-  }
-
-  void _focusSearch() {
-    if (!_searchFocus.hasFocus) {
-      _searchFocus.requestFocus();
-    }
+    await _opener.open(context, request);
+    if (mounted) await _reloadLibrary();
   }
 
   KeyEventResult _onRootKey(FocusNode node, KeyEvent event) {
@@ -850,7 +825,7 @@ class _HomeScreenState extends State<HomeScreen> {
         (HardwareKeyboard.instance.isControlPressed ||
             HardwareKeyboard.instance.isMetaPressed) &&
         event.logicalKey == LogicalKeyboardKey.keyK) {
-      _focusSearch();
+      unawaited(_openSearch());
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -865,175 +840,443 @@ class _HomeScreenState extends State<HomeScreen> {
       onKeyEvent: _onRootKey,
       child: FocusTraversalGroup(
         policy: ReadingOrderTraversalPolicy(),
-        child: AnimatedBuilder(
-          animation: catalog,
-          builder: (context, _) => _buildCatalog(context, catalog),
-        ),
+        child: _buildCatalog(context, catalog),
       ),
     );
   }
 
   Widget _buildCatalog(BuildContext context, CatalogController c) {
-    final theme = Theme.of(context);
-    final showingSearch = c.searchQuery.trim().isNotEmpty;
-    return RefreshIndicator(
-      onRefresh: _refreshAll,
-      child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-            sliver: SliverList(
-              delegate: SliverChildListDelegate([
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              if (_kidsMode)
-                                Container(
-                                  padding: const EdgeInsets.all(8),
-                                  decoration: BoxDecoration(
-                                    color: theme.colorScheme.primaryContainer
-                                        .withValues(alpha: 0.7),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Icon(
-                                    Icons.child_care,
-                                    color: theme.colorScheme.onPrimaryContainer,
-                                    size: 24,
-                                  ),
-                                )
-                              else
-                                const OmniBrandMark(size: 40),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: _registerHiddenTitleTap,
-                                  child: Text(
-                                    _kidsMode ? 'Детский режим' : 'OmniCinema',
-                                    style: theme.textTheme.headlineMedium
-                                        ?.copyWith(fontWeight: FontWeight.w800),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            _homeGreeting(),
-                            key: const ValueKey('home-greeting'),
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: theme.colorScheme.primary,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _kidsMode ? 'Только безопасный контент для детей.' : 'Каталог, поиск, источники и плеер — всё в одном приложении.',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          if (c.connected) ...[
-                            const SizedBox(height: 6),
-                            _buildCatalogStats(context, c),
-                          ],
-                        ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final device = LayoutDetector.detect(
+          size: Size(
+            width,
+            constraints.maxHeight.isFinite ? constraints.maxHeight : 0,
+          ),
+          isTv: AppConfig.isTvVariant,
+        );
+        final isTv = device == DeviceType.tv;
+        final outerPadding = isTv ? OmniSpacing.xl : OmniSpacing.md;
+        final centered = (width - OmniTheme.contentMaxWidth) / 2;
+        final horizontal = centered > outerPadding ? centered : outerPadding;
+        final stackedHeader = width < OmniBreakpoints.tablet;
+        final hero = _buildHero(context, c);
+        final rows = c.connected
+            ? _buildHomeRows(context, c, device: device)
+            : const <Widget>[];
+        return OmniAmbientBackground(
+          child: RefreshIndicator(
+            onRefresh: _refreshAll,
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontal,
+                    isTv ? OmniSpacing.xl : OmniSpacing.lg,
+                    horizontal,
+                    0,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: _buildHeader(
+                      context,
+                      c,
+                      device: device,
+                      stacked: stackedHeader,
+                    ),
+                  ),
+                ),
+                if (c.connected && hero != null)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      horizontal,
+                      OmniSpacing.lg,
+                      horizontal,
+                      0,
+                    ),
+                    sliver: SliverToBoxAdapter(child: hero),
+                  ),
+                if (c.connected)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      horizontal,
+                      OmniSpacing.xl,
+                      horizontal,
+                      OmniSpacing.xxl,
+                    ),
+                    sliver: SliverToBoxAdapter(
+                      child: FocusTraversalGroup(
+                        policy: ReadingOrderTraversalPolicy(),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: rows,
+                        ),
                       ),
                     ),
-                    if (_kidsMode && widget.profiles != null)
-                      IconButton.filledTonal(
-                        tooltip: 'Выйти из детского режима',
-                        onPressed: () => unawaited(_exitKids()),
-                        icon: const Icon(Icons.lock_outline),
-                      ),
-                  ],
-                ),
-                if (!_kidsMode) ...[
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      if (widget.library != null)
-                        IconButton.filledTonal(
-                          key: const ValueKey('open-library-button'),
-                          tooltip: 'Моя библиотека',
-                          onPressed: () => unawaited(_openLibrary()),
-                          icon: const Icon(Icons.collections_bookmark_outlined),
-                        ),
-                      IconButton.filledTonal(
-                        key: const ValueKey('home-customize-rows-button'),
-                        tooltip: 'Настроить ряды',
-                        onPressed: () => unawaited(_openHomeRowsSettings()),
-                        icon: const Icon(Icons.tune),
-                      ),
-                      if (widget.downloads != null)
-                        IconButton.filledTonal(
-                          tooltip: 'Офлайн-загрузки',
-                          onPressed: () => unawaited(_openDownloads()),
-                          icon: const Icon(Icons.download_outlined),
-                        ),
-                      if (widget.catalogController != null &&
-                          widget.localizationController != null)
-                        IconButton.filledTonal(
-                          tooltip: 'IPTV и EPG',
-                          onPressed: () => unawaited(_openIptv()),
-                          icon: const Icon(Icons.live_tv_outlined),
-                        ),
-                      if (widget.localizationController != null)
-                        IconButton.filledTonal(
-                          tooltip: 'RU-локализация',
-                          onPressed: () => _openLocalization(null),
-                          icon: const Icon(Icons.translate),
-                        ),
-                    ],
+                  )
+                else
+                  const SliverToBoxAdapter(
+                    child: SizedBox(height: OmniSpacing.xxl),
                   ),
-                ],
-                const SizedBox(height: 16),
-                if (!c.connected)
-                  _connectCard(context)
-                else ...[
-                  _buildSearchArea(context, c),
-                  const SizedBox(height: 12),
-                  _buildFilters(context, c),
-                  if (c.error != null) ...[
-                    const SizedBox(height: 12),
-                    _banner(context, c.error!, isError: true),
-                  ],
-                  if (c.loading || c.searching) ...[
-                    const SizedBox(height: 12),
-                    const LinearProgressIndicator(minHeight: 2),
-                  ],
-                  const SizedBox(height: 16),
-                ],
-              ]),
+              ],
             ),
           ),
-          if (c.connected && showingSearch)
-            _buildSearchResultsSliver(context, c)
-          else if (c.connected)
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_buildHero(context, c) case final hero?) ...[
-                      hero,
-                      const SizedBox(height: 20),
-                    ],
-                    ..._buildHomeRows(context, c),
-                  ],
-                ),
+        );
+      },
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // Header ("OmniCinema Aurora"): brand, greeting, actions, profile/category.
+  // --------------------------------------------------------------------------
+
+  Widget _buildHeader(
+    BuildContext context,
+    CatalogController c, {
+    required DeviceType device,
+    required bool stacked,
+  }) {
+    final isTv = device == DeviceType.tv;
+    final brand = _buildBrandRow(context, isTv: isTv);
+    final greeting = _buildGreetingBlock(context, c, isTv: isTv);
+    final actions = _buildHeaderActions(context, c, stacked: stacked);
+    final children = <Widget>[];
+    if (stacked) {
+      children
+        ..add(brand)
+        ..add(const SizedBox(height: OmniSpacing.sm))
+        ..add(greeting)
+        ..add(const SizedBox(height: OmniSpacing.md))
+        ..add(actions);
+    } else {
+      children.add(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  brand,
+                  const SizedBox(height: OmniSpacing.sm),
+                  greeting,
+                ],
               ),
             ),
+            const SizedBox(width: OmniSpacing.xl),
+            SizedBox(width: 460, child: actions),
+          ],
+        ),
+      );
+    }
+    children
+      ..add(const SizedBox(height: OmniSpacing.md))
+      ..add(_buildProfileAndCategoryChips(context, c));
+    if (c.connected && _searchHistory.isNotEmpty) {
+      children.add(_buildRecentSearches(context, c));
+    }
+    if (!c.connected) {
+      children
+        ..add(const SizedBox(height: OmniSpacing.lg))
+        ..add(_connectCard(context));
+    }
+    if (c.connected && c.error != null) {
+      children
+        ..add(const SizedBox(height: OmniSpacing.sm))
+        ..add(
+          OmniErrorBanner(
+            message: c.error!,
+            title: 'Не удалось загрузить каталог',
+            onRetry: () => unawaited(c.loadHome()),
+          ),
+        );
+    }
+    if (c.connected && (c.loading || c.searching)) {
+      children
+        ..add(const SizedBox(height: OmniSpacing.sm))
+        ..add(
+          ClipRRect(
+            borderRadius: BorderRadius.circular(OmniRadii.pill),
+            child: const LinearProgressIndicator(minHeight: 2),
+          ),
+        );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
+    );
+  }
+
+  Widget _buildBrandRow(BuildContext context, {required bool isTv}) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        if (_kidsMode)
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.7),
+              borderRadius: BorderRadius.circular(OmniRadii.chip),
+            ),
+            child: Icon(
+              Icons.child_care,
+              color: theme.colorScheme.onPrimaryContainer,
+              size: 24,
+            ),
+          )
+        else
+          OmniBrandMark(size: isTv ? 44 : 36),
+        const SizedBox(width: 10),
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _registerHiddenTitleTap,
+            child: Text(
+              _kidsMode ? 'Детский режим' : 'OmniCinema',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  (isTv
+                          ? theme.textTheme.headlineMedium
+                          : theme.textTheme.headlineSmall)
+                      ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ),
+        if (_kidsMode && widget.profiles != null)
+          IconButton.filledTonal(
+            tooltip: 'Выйти из детского режима',
+            onPressed: () => unawaited(_exitKids()),
+            icon: const Icon(Icons.lock_outline),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildGreetingBlock(
+    BuildContext context,
+    CatalogController c, {
+    required bool isTv,
+  }) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          _homeGreeting(),
+          key: const ValueKey('home-greeting'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style:
+              (isTv
+                      ? theme.textTheme.headlineSmall
+                      : theme.textTheme.titleLarge)
+                  ?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: theme.colorScheme.primary,
+                  ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          _kidsMode
+              ? 'Только безопасный контент для детей.'
+              : 'Каталог, поиск, источники и плеер — всё в одном приложении.',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        if (c.connected) ...[
+          const SizedBox(height: 6),
+          _buildCatalogStats(context, c),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildHeaderActions(
+    BuildContext context,
+    CatalogController c, {
+    required bool stacked,
+  }) {
+    final searchButton = _SearchPillButton(
+      fullWidth: stacked,
+      showShortcutHint: !stacked,
+      onPressed: () => unawaited(_openSearch()),
+    );
+    final actions = <Widget>[
+      IconButton.filledTonal(
+        key: const ValueKey('home-schedule-button'),
+        tooltip: 'Расписание',
+        onPressed: _openSchedule,
+        icon: const Icon(Icons.calendar_month_outlined),
+      ),
+      if (!_kidsMode) ...[
+        if (widget.library != null || widget.onOpenLibrary != null)
+          IconButton.filledTonal(
+            key: const ValueKey('open-library-button'),
+            tooltip: 'Моя библиотека',
+            onPressed: () => unawaited(_openLibrary()),
+            icon: const Icon(Icons.collections_bookmark_outlined),
+          ),
+        IconButton.filledTonal(
+          key: const ValueKey('home-customize-rows-button'),
+          tooltip: 'Настроить ряды',
+          onPressed: () => unawaited(_openHomeRowsSettings()),
+          icon: const Icon(Icons.tune),
+        ),
+        if (widget.downloads != null)
+          IconButton.filledTonal(
+            key: const ValueKey('home-downloads-button'),
+            tooltip: 'Офлайн-загрузки',
+            onPressed: () => unawaited(_openDownloads()),
+            icon: const Icon(Icons.download_outlined),
+          ),
+        if (widget.onOpenIptv != null ||
+            (widget.catalogController != null &&
+                widget.localizationController != null))
+          IconButton.filledTonal(
+            key: const ValueKey('home-iptv-button'),
+            tooltip: 'IPTV и EPG',
+            onPressed: () => unawaited(_openIptv()),
+            icon: const Icon(Icons.live_tv_outlined),
+          ),
+        if (widget.localizationController != null)
+          IconButton.filledTonal(
+            key: const ValueKey('home-localization-button'),
+            tooltip: 'RU-локализация',
+            onPressed: () => _openLocalization(null),
+            icon: const Icon(Icons.translate),
+          ),
+      ],
+    ];
+    if (stacked) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          searchButton,
+          const SizedBox(height: OmniSpacing.xs),
+          Wrap(
+            spacing: OmniSpacing.xs,
+            runSpacing: OmniSpacing.xs,
+            children: actions,
+          ),
+        ],
+      );
+    }
+    return Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: OmniSpacing.xs,
+      runSpacing: OmniSpacing.xs,
+      children: [
+        SizedBox(width: 260, child: searchButton),
+        ...actions,
+      ],
+    );
+  }
+
+  Widget _buildProfileAndCategoryChips(
+    BuildContext context,
+    CatalogController c,
+  ) {
+    if (_kidsMode) {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          for (final item in _kidsCategories)
+            ChoiceChip(
+              label: Text(item.$2),
+              selected: c.category == item.$1,
+              onSelected: (_) => unawaited(c.setCategory(item.$1)),
+            ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            ChoiceChip(
+              label: const Text('Стандарт'),
+              selected: c.profileType == 'standard',
+              onSelected: (_) {
+                if (widget.profiles == null) {
+                  unawaited(c.setProfile('standard'));
+                }
+              },
+            ),
+            ChoiceChip(
+              label: const Text('Детский профиль'),
+              selected: c.profileType == 'kids',
+              onSelected: (_) => unawaited(_enterKids()),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final item in _categories)
+              ChoiceChip(
+                label: Text(item.$2),
+                selected: c.category == item.$1,
+                onSelected: (_) => unawaited(c.setCategory(item.$1)),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRecentSearches(BuildContext context, CatalogController c) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: OmniSpacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Недавние запросы',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: () => unawaited(_clearSearchHistory(c.profileType)),
+                child: const Text('Очистить'),
+              ),
+            ],
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final item in _searchHistory)
+                ActionChip(
+                  avatar: const Icon(Icons.history, size: 16),
+                  label: Text(
+                    item,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onPressed: () => unawaited(_openSearch(initialQuery: item)),
+                ),
+            ],
+          ),
         ],
       ),
     );
@@ -1095,214 +1338,58 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _connectCard(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.hub_outlined, color: theme.colorScheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Подключите Go Hub',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+    final palette = OmniTheme.paletteOf(context);
+    return OmniGlassPanel(
+      radius: OmniRadii.panel,
+      padding: const EdgeInsets.all(OmniSpacing.lg),
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[palette.heroGradientStart, palette.heroGradientEnd],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.hub_outlined, color: theme.colorScheme.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Подключите Go Hub',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _kidsMode
-                  ? 'Попросите родителей подключить Hub в стандартном профиле.'
-                  : 'Укажите URL и токен Hub (HUB_API_TOKEN) — после этого здесь появятся '
-                        'витрины каталога, поиск, потоки и RU-локализация.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            if (!_kidsMode) ...[
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () => _openLocalization(null),
-                icon: const Icon(Icons.settings_ethernet),
-                label: const Text('Настроить Hub'),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _kidsMode
+                ? 'Попросите родителей подключить Hub в стандартном профиле.'
+                : 'Укажите URL и токен Hub (HUB_API_TOKEN) — после этого здесь появятся '
+                      'витрины каталога, поиск, потоки и RU-локализация.',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          if (!_kidsMode) ...[
+            const SizedBox(height: 14),
+            OmniPillButton(
+              label: 'Настроить Hub',
+              icon: Icons.settings_ethernet,
+              onPressed: () => _openLocalization(null),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
 
-  Widget _buildSearchArea(BuildContext context, CatalogController c) {
-    final theme = Theme.of(context);
-    final showingSearch = c.searchQuery.trim().isNotEmpty;
-    final draft = _searchDraft.trim();
-    final suggestions = <String>[];
-    if (draft.isNotEmpty && !showingSearch) {
-      final lower = draft.toLowerCase();
-      for (final item in _searchHistory) {
-        if (item.toLowerCase().contains(lower) && !suggestions.contains(item)) {
-          suggestions.add(item);
-        }
-      }
-      for (final shelf in c.shelves) {
-        for (final card in shelf.items) {
-          if (suggestions.length >= 6) break;
-          if (card.title.toLowerCase().contains(lower) &&
-              !suggestions.contains(card.title)) {
-            suggestions.add(card.title);
-          }
-        }
-        if (suggestions.length >= 6) break;
-      }
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        TextField(
-          controller: _searchController,
-          focusNode: _searchFocus,
-          textInputAction: TextInputAction.search,
-          onChanged: (value) {
-            if (value != _searchDraft) setState(() => _searchDraft = value);
-          },
-          onSubmitted: (value) => unawaited(_submitSearch(value, c)),
-          decoration: InputDecoration(
-            hintText: _kidsMode
-                ? 'Поиск мультфильмов и детских сериалов…'
-                : 'Поиск фильмов, сериалов, дорам, концертов…',
-            prefixIcon: const Icon(Icons.search),
-            border: const OutlineInputBorder(),
-            suffixIcon: showingSearch || _searchDraft.isNotEmpty
-                ? IconButton(
-                    tooltip: 'Очистить',
-                    icon: const Icon(Icons.close),
-                    onPressed: () {
-                      _searchController.clear();
-                      setState(() => _searchDraft = '');
-                      c.clearSearch();
-                    },
-                  )
-                : IconButton(
-                    tooltip: 'Найти',
-                    icon: const Icon(Icons.arrow_forward),
-                    onPressed: () =>
-                        unawaited(_submitSearch(_searchController.text, c)),
-                  ),
-          ),
-        ),
-        if (suggestions.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              for (final suggestion in suggestions)
-                ActionChip(
-                  avatar: const Icon(Icons.north_west, size: 16),
-                  label: Text(suggestion),
-                  onPressed: () => unawaited(_submitSearch(suggestion, c)),
-                ),
-            ],
-          ),
-        ],
-        if (!showingSearch && draft.isEmpty && _searchHistory.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Недавние запросы',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: () => unawaited(_clearSearchHistory(c.profileType)),
-                child: const Text('Очистить'),
-              ),
-            ],
-          ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              for (final item in _searchHistory)
-                ActionChip(
-                  avatar: const Icon(Icons.history, size: 16),
-                  label: Text(item),
-                  onPressed: () => unawaited(_submitSearch(item, c)),
-                ),
-            ],
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildFilters(BuildContext context, CatalogController c) {
-    if (_kidsMode) {
-      return Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        children: [
-          for (final item in _kidsCategories)
-            ChoiceChip(
-              label: Text(item.$2),
-              selected: c.category == item.$1,
-              onSelected: (_) => c.setCategory(item.$1),
-            ),
-        ],
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            ChoiceChip(
-              label: const Text('Стандарт'),
-              selected: c.profileType == 'standard',
-              onSelected: (_) {
-                if (widget.profiles != null) {
-                  // Standard is selected; nothing to do.
-                } else {
-                  c.setProfile('standard');
-                }
-              },
-            ),
-            ChoiceChip(
-              label: const Text('Детский профиль'),
-              selected: c.profileType == 'kids',
-              onSelected: (_) => unawaited(_enterKids()),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            for (final item in _categories)
-              ChoiceChip(
-                label: Text(item.$2),
-                selected: c.category == item.$1,
-                onSelected: (_) => c.setCategory(item.$1),
-              ),
-          ],
-        ),
-      ],
-    );
-  }
+  // --------------------------------------------------------------------------
+  // Hero spotlight.
+  // --------------------------------------------------------------------------
 
   List<MediaCard> _featuredCards(CatalogController c) {
     if (_kidsMode) return const [];
@@ -1323,197 +1410,30 @@ class _HomeScreenState extends State<HomeScreen> {
     return <MediaCard>[...backdrops, ...posters].take(5).toList();
   }
 
+  // Адаптировано из debrify/lib/features/spotlight_board/ (docs/11_OPEN_SOURCE_DONORS.md §10)
+  // Адаптировано из plezy/lib/widgets/tv_spotlight_scaffold.dart (docs/11_OPEN_SOURCE_DONORS.md §10)
+  // Единый spotlight-баннер с действиями «Смотреть»/«Подробнее» и закладкой.
   Widget? _buildHero(BuildContext context, CatalogController c) {
     final featured = _featuredCards(c);
     if (featured.isEmpty) return null;
-    final theme = Theme.of(context);
     final index = _heroIndex.clamp(0, featured.length - 1);
-    final card = featured[index];
-    final width = MediaQuery.of(context).size.width;
-    final height = width < 600 ? 252.0 : (width < 1000 ? 300.0 : 340.0);
-    final isBookmarked = _bookmarks.any((b) => b.mediaId == card.id);
-    final meta = <String>[
-      card.typeLabel,
-      if (card.year > 0) '${card.year}',
-      if (card.ageRating.trim().isNotEmpty) card.ageRating.trim(),
-      if (card.displayRating > 0) '★ ${card.displayRating.toStringAsFixed(1)}',
-    ].join(' • ');
-    return Column(
+    final library = widget.library;
+    return KeyedSubtree(
       key: const ValueKey('hero-banner'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(OmniTheme.heroRadius),
-          child: SizedBox(
-            height: height,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                PageView.builder(
-                  controller: _heroController,
-                  itemCount: featured.length,
-                  onPageChanged: (value) => setState(() => _heroIndex = value),
-                  itemBuilder: (context, slideIndex) {
-                    final slide = featured[slideIndex];
-                    Widget fallback() => DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            theme.colorScheme.primaryContainer,
-                            theme.colorScheme.surfaceContainerHigh,
-                          ],
-                        ),
-                      ),
-                    );
-                    final Widget artwork;
-                    if (slide.hasBackdrop) {
-                      artwork = Image.network(
-                        slide.backdropUrl,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => fallback(),
-                      );
-                    } else {
-                      artwork = ImageFiltered(
-                        imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                        child: Image.network(
-                          slide.posterUrl,
-                          fit: BoxFit.cover,
-                          alignment: Alignment.topCenter,
-                          errorBuilder: (_, _, _) => fallback(),
-                        ),
-                      );
-                    }
-                    return Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        artwork,
-                        const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.centerLeft,
-                              end: Alignment.centerRight,
-                              stops: [0.0, 0.55, 1.0],
-                              colors: [
-                                Color(0xF208090E),
-                                Color(0xB308090E),
-                                Color(0x1A08090E),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              stops: [0.5, 1.0],
-                              colors: [Color(0x00000000), Color(0xCC08090E)],
-                            ),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-                Positioned(
-                  left: 18,
-                  right: 18,
-                  bottom: 16,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          MetaBadge(
-                            label: card.typeLabel,
-                            color: theme.colorScheme.secondary,
-                            filled: true,
-                          ),
-                          if (card.genres.isNotEmpty)
-                            MetaBadge(label: card.genres.take(2).join(' • ')),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        card.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.headlineSmall?.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w800,
-                          shadows: const [
-                            Shadow(color: Colors.black54, blurRadius: 12),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        meta,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          FilledButton.icon(
-                            key: ValueKey('hero-play-${card.id}'),
-                            onPressed: () => unawaited(_openCard(card)),
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: const Text('Смотреть'),
-                          ),
-                          const SizedBox(width: 8),
-                          if (widget.library != null)
-                            IconButton.filledTonal(
-                              key: const ValueKey('hero-bookmark-button'),
-                              tooltip: isBookmarked
-                                  ? 'Удалить из избранного'
-                                  : 'В избранное',
-                              onPressed: () =>
-                                  unawaited(_toggleHeroBookmark(card)),
-                              icon: Icon(
-                                isBookmarked
-                                    ? Icons.bookmark
-                                    : Icons.bookmark_border,
-                              ),
-                            ),
-                          const Spacer(),
-                          if (featured.length > 1)
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                for (var i = 0; i < featured.length; i++)
-                                  Container(
-                                    width: i == index ? 18 : 6,
-                                    height: 6,
-                                    margin: const EdgeInsets.only(left: 4),
-                                    decoration: BoxDecoration(
-                                      color: i == index
-                                          ? theme.colorScheme.secondary
-                                          : Colors.white38,
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+      child: SpotlightHero(
+        slides: featured,
+        index: index,
+        onIndexChanged: (value) {
+          if (mounted) setState(() => _heroIndex = value);
+        },
+        onPlay: (card) => _openCard(card),
+        onDetails: (card) => _openCard(card),
+        onBookmark: library == null ? null : _toggleHeroBookmark,
+        isBookmarked: library == null
+            ? null
+            : (card) => _bookmarks.any((b) => b.mediaId == card.id),
+        autoAdvanceEnabled: true,
+      ),
     );
   }
 
@@ -1539,79 +1459,9 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Widget _buildSearchResultsSliver(BuildContext context, CatalogController c) {
-    final theme = Theme.of(context);
-    if (c.searching && c.searchResults.isEmpty) {
-      return const SliverPadding(
-        padding: EdgeInsets.fromLTRB(20, 0, 20, 32),
-        sliver: SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.symmetric(vertical: 24),
-            child: Center(child: CircularProgressIndicator()),
-          ),
-        ),
-      );
-    }
-    if (c.searchResults.isEmpty) {
-      return SliverPadding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
-        sliver: SliverToBoxAdapter(
-          child: _emptyState(
-            context,
-            icon: Icons.search_off,
-            title: 'Ничего не найдено',
-            subtitle: 'Попробуйте другое название, профиль или категорию.',
-          ),
-        ),
-      );
-    }
-    return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
-      sliver: SliverMainAxisGroup(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Text(
-              'Результаты поиска: ${c.searchResults.length}',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-          const SliverToBoxAdapter(child: SizedBox(height: 12)),
-          SliverLayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.crossAxisExtent;
-              final columns = width < 520
-                  ? 2
-                  : (width < 800 ? 3 : (width < 1200 ? 4 : 6));
-              const spacing = 12.0;
-              final cardWidth = (width - spacing * (columns - 1)) / columns;
-              final artworkHeight = cardWidth * 1.45;
-              return SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  crossAxisSpacing: spacing,
-                  mainAxisSpacing: 16,
-                  mainAxisExtent: artworkHeight + 70,
-                ),
-                delegate: SliverChildBuilderDelegate((context, index) {
-                  final card = c.searchResults[index];
-                  return MediaPosterCard(
-                    key: ValueKey('search-${card.id}-$index'),
-                    card: card,
-                    width: cardWidth,
-                    artworkHeight: artworkHeight,
-                    meta: _cardMeta(card),
-                    onTap: () => unawaited(_openCard(card)),
-                  );
-                }, childCount: c.searchResults.length),
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
+  // --------------------------------------------------------------------------
+  // Home rows.
+  // --------------------------------------------------------------------------
 
   static (int, int) _parseEpisodeKey(String key) {
     final match = RegExp(r's(\d+)e(\d+)').firstMatch(key.trim());
@@ -1625,7 +1475,11 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Builds the home rows in the order/visibility configured by
   /// [TvPreferences] (continue watching, favorites, watch later, catalog
   /// shelves). Empty library rows are skipped; loading shows a skeleton.
-  List<Widget> _buildHomeRows(BuildContext context, CatalogController c) {
+  List<Widget> _buildHomeRows(
+    BuildContext context,
+    CatalogController c, {
+    required DeviceType device,
+  }) {
     final prefs = _tvPrefs.value;
     final library = widget.library;
     final libraryLoadingAndEmpty =
@@ -1653,32 +1507,53 @@ class _HomeScreenState extends State<HomeScreen> {
       switch (row) {
         case TvHomeRow.continueWatching:
           if (library != null && _continueWatching.isNotEmpty) {
-            out.add(_buildContinueSection(context));
+            out.add(_buildContinueSection(context, device: device));
             if (_becauseYouWatchedLoading || _becauseYouWatched.isNotEmpty) {
               out.add(_buildBecauseYouWatchedSection(context));
             }
           }
         case TvHomeRow.favorites:
           if (library != null && _bookmarks.isNotEmpty) {
-            out.add(_buildBookmarkSection(context, bookmarks: _bookmarks));
+            out.add(
+              _buildBookmarkSection(
+                context,
+                bookmarks: _bookmarks,
+                device: device,
+              ),
+            );
           }
         case TvHomeRow.watchlist:
           if (library != null && _watchlist.isNotEmpty) {
-            out.add(_buildBookmarkSection(context, bookmarks: _watchlist));
+            out.add(
+              _buildBookmarkSection(
+                context,
+                bookmarks: _watchlist,
+                device: device,
+              ),
+            );
           }
         case TvHomeRow.catalogShelves:
-          out.add(_buildShelves(context, c));
+          out.add(_buildShelves(context, c, device: device));
       }
     }
     return out;
   }
 
-  Widget _buildContinueSection(BuildContext context) {
-    const cardWidth = 138.0;
-    const artworkHeight = 200.0;
-    const railHeight = artworkHeight + 82;
+  // Адаптировано из stremio-web/src/components/ContinueWatchingItem/ContinueWatchingItem.js (docs/11_OPEN_SOURCE_DONORS.md §10)
+  // Карточка «Продолжить просмотр» с отклонением (убрать из истории) и
+  // переходом к серии.
+  Widget _buildContinueSection(
+    BuildContext context, {
+    required DeviceType device,
+  }) {
+    final isTv = device == DeviceType.tv;
+    final cardWidth = isTv
+        ? 400.0
+        : (device == DeviceType.desktop ? 360.0 : 320.0);
+    final largeCards = _kidsMode || isTv;
+    final height = cardWidth / OmniSizes.landscapeAspect;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.only(bottom: 22),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1689,36 +1564,19 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: railHeight,
+            height: height,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
+              scrollCacheExtent: const ScrollCacheExtent.pixels(600),
               itemCount: _continueWatching.length,
               separatorBuilder: (_, _) =>
                   const SizedBox(width: OmniTheme.shelfGap),
               itemBuilder: (context, index) {
                 final entry = _continueWatching[index];
-                final card = _cardFromProgress(entry);
-                final progress = entry.durationMs > 0
-                    ? (entry.positionMs / entry.durationMs).clamp(0.0, 1.0)
-                    : 0.0;
-                final remaining = entry.durationMs > entry.positionMs
-                    ? Duration(
-                        milliseconds: entry.durationMs - entry.positionMs,
-                      )
-                    : Duration.zero;
-                final (season, episode) = _parseEpisodeKey(entry.episodeKey);
-                return MediaPosterCard(
-                  key: ValueKey('continue-${entry.key}'),
-                  card: card,
+                return _buildContinueCard(
+                  entry,
                   width: cardWidth,
-                  artworkHeight: artworkHeight,
-                  progress: progress,
-                  meta: progress > 0
-                      ? 'Осталось ${formatPlaybackTime(remaining)}'
-                      : 'Продолжить',
-                  onTap: () => unawaited(
-                    _openCard(card, season: season, episode: episode),
-                  ),
+                  largeCards: largeCards,
                 );
               },
             ),
@@ -1726,6 +1584,56 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
+  }
+
+  Widget _buildContinueCard(
+    WatchProgressData entry, {
+    required double width,
+    required bool largeCards,
+  }) {
+    final progress = entry.durationMs > 0
+        ? (entry.positionMs / entry.durationMs).clamp(0.0, 1.0)
+        : 0.0;
+    final remaining = entry.durationMs > entry.positionMs
+        ? Duration(milliseconds: entry.durationMs - entry.positionMs)
+        : Duration.zero;
+    final (season, episode) = _parseEpisodeKey(entry.episodeKey);
+    final episodeLabel = season > 0 && episode > 0 ? 'S$season E$episode' : '';
+    final subtitle = remaining > Duration.zero
+        ? 'осталось ${formatPlaybackTime(remaining)}'
+        : 'Продолжить';
+    final card = _cardFromProgress(entry);
+    return ContinueWatchingCard(
+      key: ValueKey('continue-${entry.key}'),
+      title: entry.title,
+      backdropUrl: '',
+      posterUrl: entry.posterUrl,
+      progress: progress,
+      subtitle: subtitle,
+      episodeLabel: episodeLabel,
+      width: width,
+      largeCards: largeCards,
+      removeKey: ValueKey('continue-remove-${entry.key}'),
+      onTap: () => unawaited(_openCard(card, season: season, episode: episode)),
+      onRemove: () => unawaited(_removeContinueEntry(entry)),
+    );
+  }
+
+  Future<void> _removeContinueEntry(WatchProgressData entry) async {
+    final library = widget.library;
+    if (library == null) return;
+    final profile = widget.catalogController?.profileType ?? _libraryProfile;
+    try {
+      await library.clearProgress(
+        profile,
+        entry.mediaId,
+        episodeKey: entry.episodeKey,
+      );
+    } catch (_) {
+      if (mounted) _showSnack('Не удалось убрать из истории');
+      return;
+    }
+    if (mounted) await _reloadLibrary();
   }
 
   /// "Потому что вы смотрели" rail based on the last continued title.
@@ -1766,6 +1674,7 @@ class _HomeScreenState extends State<HomeScreen> {
               height: railHeight,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
+                scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                 itemCount: _becauseYouWatched.length,
                 separatorBuilder: (_, _) =>
                     const SizedBox(width: OmniTheme.shelfGap),
@@ -1790,10 +1699,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildBookmarkSection(
     BuildContext context, {
     required List<Bookmark> bookmarks,
+    required DeviceType device,
   }) {
-    const cardWidth = 138.0;
-    const artworkHeight = 200.0;
-    const railHeight = artworkHeight + 82;
+    final largeCards = _kidsMode || device == DeviceType.tv;
+    final cardWidth = largeCards ? 176.0 : 142.0;
+    final artworkHeight = cardWidth * OmniSizes.posterAspect;
+    final railHeight = artworkHeight + 82;
     final isWatchlist =
         bookmarks.isNotEmpty &&
         bookmarks.first.listType == LibraryRepository.listWatchlist;
@@ -1814,6 +1725,7 @@ class _HomeScreenState extends State<HomeScreen> {
             height: railHeight,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
+              scrollCacheExtent: const ScrollCacheExtent.pixels(600),
               itemCount: bookmarks.length,
               separatorBuilder: (_, _) =>
                   const SizedBox(width: OmniTheme.shelfGap),
@@ -1836,7 +1748,11 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildShelves(BuildContext context, CatalogController c) {
+  Widget _buildShelves(
+    BuildContext context,
+    CatalogController c, {
+    required DeviceType device,
+  }) {
     if (c.loading && c.shelves.isEmpty) {
       return const Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1849,20 +1765,17 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
     if (c.shelves.isEmpty) {
-      return _emptyState(
-        context,
+      return OmniEmptyState(
         icon: Icons.movie_outlined,
         title: 'Витрины пока пусты',
         subtitle: 'Проверьте подключение к Hub и повторите обновление.',
-        action: OutlinedButton.icon(
-          onPressed: c.loadHome,
-          icon: const Icon(Icons.refresh),
-          label: const Text('Обновить'),
-        ),
+        actionLabel: 'Обновить',
+        onAction: () => unawaited(c.loadHome()),
       );
     }
-    final cardWidth = _kidsMode ? 176.0 : 142.0;
-    final artworkHeight = cardWidth * 1.45;
+    final largeCards = _kidsMode || device == DeviceType.tv;
+    final cardWidth = largeCards ? 176.0 : 142.0;
+    final artworkHeight = cardWidth * OmniSizes.posterAspect;
     final railHeight = artworkHeight + 82;
     // "Топ-10" numbers go to the `trending` shelf, or to the first shelf when
     // the Hub has no trending shelf.
@@ -1894,6 +1807,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   height: railHeight,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                     itemCount: shelf.items.length,
                     separatorBuilder: (_, _) =>
                         const SizedBox(width: OmniTheme.shelfGap),
@@ -1930,56 +1844,6 @@ class _HomeScreenState extends State<HomeScreen> {
       if (card.displayRating > 0) '★ ${card.displayRating.toStringAsFixed(1)}',
     ];
     return parts.join(' • ');
-  }
-
-  Widget _emptyState(
-    BuildContext context, {
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    Widget? action,
-  }) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 28),
-      child: Center(
-        child: Column(
-          children: [
-            Icon(icon, size: 44, color: theme.colorScheme.onSurfaceVariant),
-            const SizedBox(height: 10),
-            Text(title, style: theme.textTheme.titleMedium),
-            const SizedBox(height: 4),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            if (action != null) ...[const SizedBox(height: 12), action],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _banner(BuildContext context, String text, {required bool isError}) {
-    final theme = Theme.of(context);
-    final bg = isError
-        ? theme.colorScheme.errorContainer
-        : theme.colorScheme.secondaryContainer;
-    final fg = isError
-        ? theme.colorScheme.onErrorContainer
-        : theme.colorScheme.onSecondaryContainer;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(text, style: theme.textTheme.bodyMedium?.copyWith(color: fg)),
-    );
   }
 
   Widget _buildLegacy(BuildContext context) {
@@ -2072,995 +1936,73 @@ String _pluralRu(int count, String one, String few, String many) {
   return many;
 }
 
-class _CardSheet extends StatefulWidget {
-  const _CardSheet({
-    required this.controller,
-    required this.localizationAvailable,
-    required this.localizationController,
-    required this.translationPreferencesStore,
-    required this.profileType,
-    required this.initialSeason,
-    required this.initialEpisode,
-    required this.onClose,
-    required this.onOpenLocalization,
-    required this.onOpenCard,
-    required this.onPlay,
-    this.library,
-    this.onLibraryChanged,
-    this.downloadsAvailable = false,
-    this.onDownload,
+/// Translucent glass search pill of the home header. Shows the «Поиск…»
+/// label and the Ctrl/Cmd+K shortcut hint on wide layouts.
+class _SearchPillButton extends StatelessWidget {
+  const _SearchPillButton({
+    required this.fullWidth,
+    required this.showShortcutHint,
+    required this.onPressed,
   });
 
-  final CatalogController controller;
-  final bool localizationAvailable;
-  final LocalizationController? localizationController;
-  final TranslationPreferencesStore translationPreferencesStore;
-  final String profileType;
-  final int initialSeason;
-  final int initialEpisode;
-  final LibraryRepository? library;
-  final VoidCallback onClose;
-  final ValueChanged<MediaCard> onOpenLocalization;
-  final ValueChanged<MediaCard> onOpenCard;
-  final ValueChanged<PlaybackRequest> onPlay;
-  final VoidCallback? onLibraryChanged;
-  final bool downloadsAvailable;
-  final ValueChanged<StreamOption>? onDownload;
-
-  @override
-  State<_CardSheet> createState() => _CardSheetState();
-}
-
-class _CardSheetState extends State<_CardSheet> {
-  late final TextEditingController _seasonController;
-  late final TextEditingController _episodeController;
-  bool _bookmarked = false;
-  bool _inWatchlist = false;
-  bool _bookmarkBusy = false;
-  int _progressPositionMs = 0;
-  String _streamFilter = 'all';
-  String _status = LibraryRepository.statusNone;
-  bool _translating = false;
-  String? _translationError;
-  String? _translatedTitle;
-  String? _translatedOverview;
-  bool _showTranslation = false;
-  bool _translationRequested = false;
-
-  static const _seriesTypes = {'series', 'dorama', 'anime', 'ai_series'};
-
-  @override
-  void initState() {
-    super.initState();
-    _seasonController = TextEditingController(
-      text: widget.initialSeason > 0 ? '${widget.initialSeason}' : '1',
-    );
-    _episodeController = TextEditingController(
-      text: widget.initialEpisode > 0 ? '${widget.initialEpisode}' : '1',
-    );
-    unawaited(_loadLibraryState());
-    unawaited(_initTranslation());
-  }
-
-  @override
-  void dispose() {
-    _seasonController.dispose();
-    _episodeController.dispose();
-    super.dispose();
-  }
-
-  /// Starts the opt-in automatic translation (settings → «Каталог и перевод»)
-  /// for foreign titles/overviews without blocking the sheet. Failures stay
-  /// silent and keep the original text.
-  Future<void> _initTranslation() async {
-    final card = widget.controller.selectedCard;
-    final loc = widget.localizationController;
-    if (card == null || loc == null) return;
-    if (!needsRussianTranslation(card.title) &&
-        !needsRussianTranslation(card.overview)) {
-      return;
-    }
-    TranslationPreferences prefs;
-    try {
-      prefs = await widget.translationPreferencesStore.load();
-    } catch (_) {
-      return;
-    }
-    if (!mounted || !prefs.autoTranslate) return;
-    if (!loc.settings.hasConnection) return;
-    unawaited(_translate(auto: true));
-  }
-
-  Future<void> _translate({required bool auto}) async {
-    if (_translating || _translationRequested) return;
-    final card = widget.controller.selectedCard;
-    final loc = widget.localizationController;
-    if (card == null || loc == null) return;
-    final title = card.title.trim();
-    final overview = card.overview.trim();
-    final needTitle = needsRussianTranslation(title);
-    final needOverview = needsRussianTranslation(overview);
-    if (!needTitle && !needOverview) return;
-    if (!loc.settings.hasConnection) {
-      if (auto) return;
-      setState(() {
-        _translationError =
-            'Не удалось перевести: не настроено подключение к Hub';
-      });
-      return;
-    }
-    _translationRequested = true;
-    setState(() {
-      _translating = true;
-      _translationError = null;
-    });
-    String? translatedTitle;
-    String? translatedOverview;
-    try {
-      final settings = loc.settings;
-      if (needTitle) {
-        translatedTitle = (await loc.api.translateText(settings, title)).trim();
-      }
-      if (needOverview) {
-        translatedOverview = (await loc.api.translateText(
-          settings,
-          overview,
-        )).trim();
-      }
-      if (!mounted) return;
-      setState(() {
-        _translating = false;
-        _translationError = null;
-        if (translatedTitle != null && translatedTitle.isNotEmpty) {
-          _translatedTitle = translatedTitle;
-        }
-        if (translatedOverview != null && translatedOverview.isNotEmpty) {
-          _translatedOverview = translatedOverview;
-        }
-        _showTranslation =
-            _translatedTitle != null || _translatedOverview != null;
-      });
-    } on LocalizationApiException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _translating = false;
-        _translationError = auto
-            ? null
-            : (error.message.trim().isEmpty
-                  ? 'Не удалось перевести текст'
-                  : error.message);
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _translating = false;
-        _translationError = auto ? null : 'Не удалось перевести текст';
-      });
-    } finally {
-      _translationRequested = false;
-    }
-  }
-
-  Future<void> _loadLibraryState() async {
-    final library = widget.library;
-    final card = widget.controller.selectedCard;
-    if (library == null || card == null) return;
-    try {
-      final isSeries = _seriesTypes.contains(card.mediaType);
-      final season = widget.initialSeason > 0 ? widget.initialSeason : 1;
-      final episode = widget.initialEpisode > 0 ? widget.initialEpisode : 1;
-      final episodeKey = isSeries ? 's${season}e$episode' : '';
-      final favorite = await library.isBookmarked(
-        widget.profileType,
-        card.id,
-        listType: LibraryRepository.listFavorite,
-      );
-      final watchlist = await library.isBookmarked(
-        widget.profileType,
-        card.id,
-        listType: LibraryRepository.listWatchlist,
-      );
-      final progress = await library.getProgress(
-        widget.profileType,
-        card.id,
-        episodeKey: episodeKey,
-      );
-      final bookmark = await library.getBookmark(widget.profileType, card.id);
-      if (!mounted) return;
-      setState(() {
-        _bookmarked = favorite;
-        _inWatchlist = watchlist;
-        _progressPositionMs = progress?.positionMs ?? 0;
-        _status = bookmark?.status ?? LibraryRepository.statusNone;
-      });
-    } catch (_) {
-      // local storage errors do not block the card
-    }
-  }
-
-  Future<void> _setStatus(MediaCard card, String status) async {
-    final library = widget.library;
-    if (library == null || _bookmarkBusy) return;
-    final next = _status == status ? LibraryRepository.statusNone : status;
-    setState(() => _bookmarkBusy = true);
-    try {
-      await library.setBookmarkStatus(
-        widget.profileType,
-        card.id,
-        next,
-        title: card.title,
-        mediaType: card.mediaType,
-        posterUrl: card.posterUrl,
-        category: card.category,
-        imdbId: card.imdbId,
-        year: card.year,
-      );
-      if (!mounted) return;
-      final bookmark = await library.getBookmark(widget.profileType, card.id);
-      if (!mounted) return;
-      setState(() {
-        _status = bookmark?.status ?? next;
-        if (bookmark != null) {
-          _bookmarked = bookmark.listType == LibraryRepository.listFavorite;
-          _inWatchlist = bookmark.listType == LibraryRepository.listWatchlist;
-        }
-      });
-      widget.onLibraryChanged?.call();
-      final label = next == LibraryRepository.statusNone
-          ? 'Статус сброшен'
-          : 'Статус: ${LibraryRepository.statusLabel(next)}';
-      ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(SnackBar(content: Text(label)));
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('Не удалось изменить статус: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _bookmarkBusy = false);
-    }
-  }
-
-  Future<void> _toggleBookmark(
-    MediaCard card, {
-    String listType = LibraryRepository.listFavorite,
-  }) async {
-    final library = widget.library;
-    if (library == null || _bookmarkBusy) return;
-    setState(() => _bookmarkBusy = true);
-    final isFavorite = listType == LibraryRepository.listFavorite;
-    try {
-      final added = await library.toggleBookmark(
-        profileType: widget.profileType,
-        mediaId: card.id,
-        title: card.title,
-        mediaType: card.mediaType,
-        posterUrl: card.posterUrl,
-        category: card.category,
-        imdbId: card.imdbId,
-        year: card.year,
-        listType: listType,
-      );
-      if (!mounted) return;
-      setState(() {
-        if (isFavorite) {
-          _bookmarked = added;
-          if (added) _inWatchlist = false;
-        } else {
-          _inWatchlist = added;
-          if (added) _bookmarked = false;
-        }
-      });
-      widget.onLibraryChanged?.call();
-      final label = isFavorite ? 'избранное' : '«Смотреть позже»';
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.showSnackBar(
-        SnackBar(
-          content: Text(added ? 'Добавлено в $label' : 'Удалено из $label'),
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('Не удалось изменить список: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _bookmarkBusy = false);
-    }
-  }
-
-  void _applyEpisode(MediaCard card) {
-    final season = int.tryParse(_seasonController.text.trim()) ?? 0;
-    final episode = int.tryParse(_episodeController.text.trim()) ?? 0;
-    if (season <= 0 || episode <= 0) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          content: Text('Укажите сезон и серию положительными числами'),
-        ),
-      );
-      return;
-    }
-    widget.controller.resolveCard(card, season: season, episode: episode);
-    unawaited(_loadLibraryState());
-  }
-
-  List<int> _visibleStreamIndices(List<StreamOption> streams) {
-    final indices = <int>[];
-    for (var i = 0; i < streams.length; i++) {
-      final option = streams[i];
-      final matches = switch (_streamFilter) {
-        'ru' => option.hasRuSubs || option.hasRuVoice,
-        'torrent' => option.isTorrent,
-        'online' => !option.isTorrent,
-        _ => true,
-      };
-      if (matches) indices.add(i);
-    }
-    return indices;
-  }
-
-  int get _selectedSeason => int.tryParse(_seasonController.text.trim()) ?? 0;
-  int get _selectedEpisode => int.tryParse(_episodeController.text.trim()) ?? 0;
+  final bool fullWidth;
+  final bool showShortcutHint;
+  final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.controller,
-      builder: (context, _) {
-        final controller = widget.controller;
-        final card = controller.selectedCard;
-        if (card == null) {
-          return const SizedBox(
-            height: 120,
-            child: Center(child: Text('Карточка закрыта')),
-          );
-        }
-        final theme = Theme.of(context);
-        final isSeries = _seriesTypes.contains(card.mediaType);
-        final sources = controller.streams
-            .map(PlayableSource.fromStreamOption)
-            .toList(growable: false);
-        final cardSource = CardSource.forId(card.id);
-        final canTranslate =
-            widget.localizationController != null &&
-            (needsRussianTranslation(card.title) ||
-                needsRussianTranslation(card.overview));
-        final hasTranslation =
-            _translatedTitle != null || _translatedOverview != null;
-        final shownTitle = _showTranslation && _translatedTitle != null
-            ? _translatedTitle!
-            : card.title;
-        final originalOverview = card.overview.trim();
-        final shownOverview = _showTranslation && _translatedOverview != null
-            ? _translatedOverview!
-            : originalOverview;
-        return SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.9,
-            ),
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-              children: [
-                if (card.hasBackdrop)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
-                      child: SizedBox(
-                        height: 150,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Image.network(
-                              card.backdropUrl,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) =>
-                                  const SizedBox.shrink(),
-                            ),
-                            const DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  stops: [0.3, 1.0],
-                                  colors: [
-                                    Color(0x11000000),
-                                    Color(0xE608090E),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            if (card.genres.isNotEmpty)
-                              Positioned(
-                                left: 12,
-                                bottom: 10,
-                                right: 12,
-                                child: Wrap(
-                                  spacing: 6,
-                                  runSpacing: 4,
-                                  children: [
-                                    for (final genre in card.genres.take(4))
-                                      MetaBadge(label: genre),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            shownTitle,
-                            key: const ValueKey('card-title-text'),
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            [
-                              card.typeLabel,
-                              if (card.year > 0) '${card.year}',
-                              if (card.ageRating.isNotEmpty) card.ageRating,
-                              if (card.displayRating > 0)
-                                '★ ${card.displayRating.toStringAsFixed(1)}',
-                            ].join(' • '),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          if (card.originalTitle.isNotEmpty &&
-                              card.originalTitle != card.title) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              card.originalTitle,
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
-                          if (hasTranslation) ...[
-                            const SizedBox(height: 4),
-                            TextButton.icon(
-                              key: const ValueKey('detail-translation-toggle'),
-                              onPressed: () => setState(
-                                () => _showTranslation = !_showTranslation,
-                              ),
-                              icon: const Icon(Icons.translate, size: 16),
-                              label: Text(
-                                _showTranslation ? 'Оригинал' : 'Перевод',
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    if (widget.library != null)
-                      IconButton(
-                        key: const ValueKey('card-bookmark-button'),
-                        tooltip: _bookmarked
-                            ? 'Удалить из избранного'
-                            : 'Добавить в избранное',
-                        onPressed: _bookmarkBusy
-                            ? null
-                            : () => unawaited(_toggleBookmark(card)),
-                        icon: Icon(
-                          _bookmarked ? Icons.bookmark : Icons.bookmark_border,
-                        ),
-                      ),
-                    if (widget.library != null)
-                      IconButton(
-                        key: const ValueKey('card-watchlist-button'),
-                        tooltip: _inWatchlist
-                            ? 'Убрать из «Смотреть позже»'
-                            : 'Смотреть позже',
-                        onPressed: _bookmarkBusy
-                            ? null
-                            : () => unawaited(
-                                _toggleBookmark(
-                                  card,
-                                  listType: LibraryRepository.listWatchlist,
-                                ),
-                              ),
-                        icon: Icon(
-                          _inWatchlist
-                              ? Icons.watch_later
-                              : Icons.watch_later_outlined,
-                        ),
-                      ),
-                    IconButton(
-                      tooltip: 'Закрыть',
-                      icon: const Icon(Icons.close),
-                      onPressed: widget.onClose,
-                    ),
-                  ],
-                ),
-                if (_progressPositionMs > 5000)
-                  Container(
-                    margin: const EdgeInsets.only(top: 8),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.secondaryContainer.withValues(
-                        alpha: 0.7,
-                      ),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.play_circle_outline,
-                          size: 18,
-                          color: theme.colorScheme.onSecondaryContainer,
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            'Вы остановились на '
-                            '${formatPlaybackTime(Duration(milliseconds: _progressPositionMs))}',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: theme.colorScheme.onSecondaryContainer,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (widget.library != null) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.flag_outlined,
-                        size: 18,
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'В библиотеке: ${_status.isEmpty ? 'без статуса' : LibraryRepository.statusLabel(_status)}',
-                          key: const ValueKey('card-status-label'),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final status in LibraryRepository.statusValues)
-                        ChoiceChip(
-                          key: ValueKey('card-status-$status'),
-                          label: Text(LibraryRepository.statusLabel(status)),
-                          selected: _status == status,
-                          onSelected: _bookmarkBusy
-                              ? null
-                              : (_) => unawaited(_setStatus(card, status)),
-                        ),
-                    ],
-                  ),
-                ],
-                if (card.genres.isNotEmpty && !card.hasBackdrop) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final genre in card.genres.take(5))
-                        MetaBadge(label: genre),
-                    ],
-                  ),
-                ],
-                if (cardSource != null) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Icon(
-                        cardSource.icon,
-                        size: 16,
-                        color: cardSource.color(context),
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          'Источник: ${cardSource.label}',
-                          key: const ValueKey('card-source-label'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-                if (canTranslate) ...[
-                  const SizedBox(height: 8),
-                  if (_translating) ...[
-                    const LinearProgressIndicator(
-                      key: ValueKey('detail-translate-progress'),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Перевод описания…',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ] else if (_translationError != null) ...[
-                    Text(
-                      _translationError!,
-                      key: const ValueKey('detail-translate-error'),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.error,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    OutlinedButton.icon(
-                      key: const ValueKey('detail-translate-retry'),
-                      onPressed: () => unawaited(_translate(auto: false)),
-                      icon: const Icon(Icons.refresh, size: 18),
-                      label: const Text('Повторить'),
-                    ),
-                  ] else if (!hasTranslation) ...[
-                    OutlinedButton.icon(
-                      key: const ValueKey('detail-translate-button'),
-                      onPressed: () => unawaited(_translate(auto: false)),
-                      icon: const Icon(Icons.translate, size: 18),
-                      label: const Text('Перевести на русский'),
-                    ),
-                  ],
-                ],
-                if (shownOverview.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    shownOverview,
-                    key: const ValueKey('card-overview-text'),
-                    maxLines: 6,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      height: 1.35,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                if (isSeries) ...[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      SizedBox(
-                        width: 92,
-                        child: TextField(
-                          controller: _seasonController,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Сезон',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      SizedBox(
-                        width: 92,
-                        child: TextField(
-                          controller: _episodeController,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Серия',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                          onSubmitted: (_) => _applyEpisode(card),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: controller.resolving
-                              ? null
-                              : () => _applyEpisode(card),
-                          icon: const Icon(Icons.refresh, size: 18),
-                          label: const Text('Найти потоки'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                if (widget.localizationAvailable) ...[
-                  if (controller.selectedNeedsLocalization &&
-                      !controller.resolving)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(
-                        'Русская озвучка или субтитры не найдены в потоках — '
-                        'включите RU-локализацию.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.error,
-                        ),
-                      ),
-                    ),
-                  FilledButton.tonalIcon(
-                    onPressed: () => widget.onOpenLocalization(card),
-                    icon: const Icon(Icons.translate),
-                    label: const Text('RU-локализация (субтитры / голос)'),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                if (controller.resolving)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 16),
-                    child: Column(
-                      children: [
-                        LinearProgressIndicator(),
-                        SizedBox(height: 8),
-                        Text('Подбор потоков…'),
-                      ],
-                    ),
-                  ),
-                if (!controller.resolving && controller.streamError != null)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    margin: const EdgeInsets.only(bottom: 8),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.errorContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      controller.streamError!,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onErrorContainer,
-                      ),
-                    ),
-                  ),
-                if (!controller.resolving &&
-                    controller.streams.isEmpty &&
-                    controller.streamError == null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      'Потоки не найдены. Можно сгенерировать русские субтитры '
-                      'или озвучку по субтитрам.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                if (!controller.resolving && controller.streams.length > 1) ...[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final entry in const [
-                        ('all', 'Все'),
-                        ('ru', 'С RU'),
-                        ('torrent', 'Торренты'),
-                        ('online', 'Онлайн'),
-                      ])
-                        ChoiceChip(
-                          key: ValueKey('stream-filter-${entry.$1}'),
-                          label: Text(entry.$2),
-                          selected: _streamFilter == entry.$1,
-                          onSelected: (_) =>
-                              setState(() => _streamFilter = entry.$1),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                for (final index in _visibleStreamIndices(
-                  controller.streams,
-                ).where((index) => index < 30))
-                  _buildStreamCard(
-                    context,
-                    theme,
-                    card,
-                    controller.streams[index],
-                    sources,
-                    index,
-                  ),
-                if (controller.relatedLoading)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8, bottom: 4),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                        SizedBox(width: 8),
-                        Text('Подбираем похожее…'),
-                      ],
-                    ),
-                  ),
-                if (!controller.relatedLoading &&
-                    controller.related.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  const Divider(),
-                  const SizedBox(height: 12),
-                  SectionHeader(title: 'Похожее'),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    height: 232,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: controller.related.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 12),
-                      itemBuilder: (context, index) {
-                        final relatedCard = controller.related[index];
-                        return MediaPosterCard(
-                          key: ValueKey('related-${relatedCard.id}'),
-                          card: relatedCard,
-                          width: 122,
-                          artworkHeight: 172,
-                          meta: [
-                            relatedCard.typeLabel,
-                            if (relatedCard.year > 0) '${relatedCard.year}',
-                          ].join(' • '),
-                          onTap: () => widget.onOpenCard(relatedCard),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ],
+    final theme = Theme.of(context);
+    final palette = OmniTheme.paletteOf(context);
+    final labelStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      fontWeight: FontWeight.w600,
+    );
+    final label = Text(
+      'Поиск…',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: labelStyle,
+    );
+    final rowChildren = <Widget>[
+      Icon(
+        Icons.search_rounded,
+        size: 20,
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+      const SizedBox(width: 8),
+      if (fullWidth) Expanded(child: label) else Flexible(child: label),
+      if (showShortcutHint) ...[
+        const SizedBox(width: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: palette.glassFill,
+            borderRadius: BorderRadius.circular(OmniRadii.badge),
+            border: Border.all(color: palette.glassBorder),
+          ),
+          child: Text(
+            'Ctrl K',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontSize: 10,
             ),
           ),
-        );
-      },
-    );
-  }
-
-  void _playSource(MediaCard card, List<PlayableSource> sources, int index) {
-    final isSeries = _seriesTypes.contains(card.mediaType);
-    widget.onPlay(
-      PlaybackRequest(
-        card: card,
-        sources: sources,
-        initialIndex: index,
-        season: isSeries ? _selectedSeason : 0,
-        episode: isSeries ? _selectedEpisode : 0,
-        profileType: widget.profileType,
-      ),
-    );
-  }
-
-  Widget _buildStreamCard(
-    BuildContext context,
-    ThemeData theme,
-    MediaCard card,
-    StreamOption option,
-    List<PlayableSource> sources,
-    int index,
-  ) {
-    final playable = PlayableSource.fromStreamOption(option).canPlay;
-    final copyValue = (option.magnetUri?.trim().isNotEmpty ?? false)
-        ? option.magnetUri!.trim()
-        : option.playUrl.trim();
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: Padding(
-        padding: const EdgeInsets.all(10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              option.title.isEmpty ? option.sourceId : option.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  label: Text(option.providerName),
-                ),
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  label: Text('${option.sourceType} ${option.quality}'),
-                ),
-                if (option.seeders != null)
-                  Chip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text('сиды ${option.seeders}'),
-                  ),
-                if (option.hasRuSubs)
-                  const Chip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text('RU субтитры'),
-                  ),
-                if (option.hasRuVoice)
-                  Chip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text('RU: ${option.voiceStudio}'),
-                  ),
-                if (option.sizeBytes > 0)
-                  Text(
-                    _sizeLabel(option.sizeBytes),
-                    style: theme.textTheme.bodySmall,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (widget.downloadsAvailable && widget.onDownload != null)
-                  IconButton(
-                    tooltip: 'Скачать для офлайна',
-                    onPressed: playable && !widget.controller.resolving
-                        ? () => widget.onDownload!(option)
-                        : null,
-                    icon: const Icon(Icons.download_outlined, size: 20),
-                  ),
-                if (copyValue.isNotEmpty)
-                  IconButton(
-                    tooltip: 'Копировать ссылку',
-                    onPressed: () =>
-                        _copy(context, 'Ссылка на поток', copyValue),
-                    icon: const Icon(Icons.copy_outlined, size: 20),
-                  ),
-                const SizedBox(width: 4),
-                FilledButton.icon(
-                  onPressed: playable && !widget.controller.resolving
-                      ? () => _playSource(card, sources, index)
-                      : null,
-                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                  label: Text(playable ? 'Смотреть' : 'Нет ссылки'),
-                ),
-              ],
-            ),
-          ],
         ),
+      ],
+    ];
+    return OutlinedButton(
+      key: const ValueKey('home-search-button'),
+      onPressed: onPressed,
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(48, OmniSizes.minTouchTarget),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        alignment: Alignment.centerLeft,
+      ),
+      child: Row(
+        mainAxisSize: fullWidth ? MainAxisSize.max : MainAxisSize.min,
+        children: rowChildren,
       ),
     );
-  }
-
-  Future<void> _copy(BuildContext context, String label, String value) async {
-    if (value.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: value));
-    if (!context.mounted) return;
-    ScaffoldMessenger.maybeOf(context)
-        ?.showSnackBar(SnackBar(content: Text('$label скопирована')));
-  }
-
-  static String _sizeLabel(int bytes) {
-    if (bytes <= 0) return '';
-    const gb = 1024 * 1024 * 1024;
-    const mb = 1024 * 1024;
-    if (bytes >= gb) return '${(bytes / gb).toStringAsFixed(2)} ГБ';
-    return '${(bytes / mb).toStringAsFixed(0)} МБ';
   }
 }
 

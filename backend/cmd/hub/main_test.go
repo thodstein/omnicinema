@@ -9,6 +9,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/config"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
+	"github.com/thodstein/omnicinema/backend/internal/subtitles"
 	"github.com/thodstein/omnicinema/backend/internal/torrents"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
 )
@@ -90,6 +91,80 @@ func TestBuildSearchersFromManifest(t *testing.T) {
 	}
 	if searchers := buildSearchers(cfg, nil, split, zap.NewNop()); len(searchers) != 0 {
 		t.Fatalf("nil manifest must return no searchers: %v", searchers)
+	}
+}
+
+func TestBuildSearchersRegistersTorrentsCSV(t *testing.T) {
+	split, err := transport.New("", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer split.CloseIdleConnections()
+	m := &manifest.Manifest{
+		TorrentProviders: manifest.TorrentProviders{
+			Aggregators: []manifest.Aggregator{
+				{ID: "torrents_csv_public", Type: "torrents_csv", BaseURL: "https://torrents-csv.com", Priority: 5, Enabled: true},
+				{ID: "csv_no_url", Type: "torrents_csv", Priority: 6, Enabled: true},
+				{ID: "csv_placeholder", Type: "torrents_csv", BaseURL: "REPLACE_WITH_TORRENTS_CSV_URL", Priority: 7, Enabled: true},
+				{ID: "csv_disabled", Type: "torrents_csv", BaseURL: "https://disabled.example", Priority: 8, Enabled: false},
+			},
+		},
+	}
+	searchers := buildSearchers(config.Config{}, m, split, zap.NewNop())
+	if len(searchers) != 1 {
+		t.Fatalf("searchers = %d, want 1: %v", len(searchers), searchers)
+	}
+	if searchers[0].ID() != "torrents_csv_public" {
+		t.Fatalf("searcher ID = %q, want torrents_csv_public", searchers[0].ID())
+	}
+	if _, ok := searchers[0].(*torrents.TorrentsCSVClient); !ok {
+		t.Fatalf("searcher type = %T, want *torrents.TorrentsCSVClient", searchers[0])
+	}
+	// Hot reload: clearing base_url removes the searcher on the next build.
+	m.TorrentProviders.Aggregators[0].BaseURL = ""
+	if searchers := buildSearchers(config.Config{}, m, split, zap.NewNop()); len(searchers) != 0 {
+		t.Fatalf("torrents_csv without base_url must be skipped: %v", searchers)
+	}
+}
+
+func TestBuildLocalizationComponentsRegistersOpenSubtitlesREST(t *testing.T) {
+	split, err := transport.New("", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer split.CloseIdleConnections()
+	m := &manifest.Manifest{
+		SubtitleSources: []manifest.SubtitleSource{
+			{ID: "opensubtitles_rest", Type: "opensubtitles_rest", BaseURL: "https://rest.opensubtitles.org", Priority: 2, Enabled: true},
+			{ID: "bad_rest_private", Type: "opensubtitles_rest", BaseURL: "http://127.0.0.1:9999", Priority: 3, Enabled: true},
+			{ID: "unknown_source", Type: "mystery", BaseURL: "https://example.org", Enabled: true},
+			{ID: "disabled_rest", Type: "opensubtitles_rest", BaseURL: "https://rest.opensubtitles.org", Enabled: false},
+		},
+		Localization: manifest.LocalizationConfig{
+			Enabled:               true,
+			TargetLanguage:        "ru",
+			DefaultSourceLanguage: "en",
+			Translation: manifest.LocalizationTranslation{
+				Engine: "bergamot",
+				Models: []manifest.LocalizationModel{{From: "en", To: "ru"}},
+			},
+			TTS: manifest.LocalizationTTS{
+				Engine:       "piper",
+				DefaultVoice: "ru-test",
+				Voices:       []manifest.LocalizationVoice{{ID: "ru-test", ArchiveURL: "https://voices.example/ru-test.tar.gz"}},
+			},
+			Limits: manifest.LocalizationLimits{MaxCues: 100, MaxSubtitleBytes: 2048, MaxJobs: 2, JobTTLHours: 3},
+		},
+	}
+	comp := buildLocalizationComponents(config.Config{LocalizationDir: t.TempDir()}, m, split, zap.NewNop())
+	if len(comp.Providers) != 1 {
+		t.Fatalf("subtitle providers = %d, want 1: %+v", len(comp.Providers), comp.Providers)
+	}
+	if comp.Providers[0].ID() != "opensubtitles_rest" {
+		t.Fatalf("provider ID = %q, want opensubtitles_rest", comp.Providers[0].ID())
+	}
+	if _, ok := comp.Providers[0].(*subtitles.OpenSubtitlesRESTProvider); !ok {
+		t.Fatalf("provider type = %T, want *subtitles.OpenSubtitlesRESTProvider", comp.Providers[0])
 	}
 }
 

@@ -28,7 +28,7 @@ const TYPED_PROVIDERS: &[&str] = &[
     "youtube",
 ];
 
-const TYPED_AGGREGATORS: &[&str] = &["jacred", "prowlarr", "knaben", "apibay"];
+const TYPED_AGGREGATORS: &[&str] = &["jacred", "prowlarr", "knaben", "apibay", "torrents_csv"];
 
 fn as_obj<'a>(value: &'a Value) -> Option<&'a Map<String, Value>> {
     value.as_object()
@@ -493,7 +493,7 @@ pub fn run(root: &Path) -> i32 {
                     if !TYPED_AGGREGATORS.contains(&kind) && enabled {
                         report.warn(format!("{who}: неизвестный type `{kind}` будет пропущен"));
                     }
-                    if matches!(kind, "knaben" | "apibay") && enabled {
+                    if matches!(kind, "knaben" | "apibay" | "torrents_csv") && enabled {
                         match str_field(obj, "base_url") {
                             Some(url) if is_placeholder(url) => report.warn(format!(
                                 "{who}: включён с заглушкой `{url}` — загрузчик должен пропускать"
@@ -833,12 +833,15 @@ pub fn run(root: &Path) -> i32 {
                 continue;
             }
             match str_field(obj, "type") {
-                Some("stremio_addons") | Some("opensubtitles_v3") | None => {}
+                Some("stremio_addons") | Some("opensubtitles_v3") | Some("opensubtitles_rest") | None => {}
                 Some(other) => report.err(format!(
-                    "{who}: неизвестный type `{other}` (ожидается stremio_addons)"
+                    "{who}: неизвестный type `{other}` (ожидается stremio_addons или opensubtitles_rest)"
                 )),
             }
             match str_field(obj, "base_url") {
+                Some(url) if is_placeholder(url) => {
+                    report.err(format!("{who}: base_url содержит заглушку `{url}`"))
+                }
                 Some(url) if url.starts_with("http://") || url.starts_with("https://") => {}
                 _ => report.err(format!("{who}: base_url должен начинаться с http(s)://")),
             }

@@ -26,17 +26,35 @@ class IptvCatchup {
 }
 
 class IptvMirror {
-  const IptvMirror({required this.url, this.source = '', this.priority = 0});
+  const IptvMirror({
+    required this.url,
+    this.source = '',
+    this.priority = 0,
+    this.headers = const {},
+  });
 
   final String url;
   final String source;
   final int priority;
 
+  /// Optional HTTP headers required by the mirror CDN (Origin/Referer/etc.).
+  final Map<String, String> headers;
+
   factory IptvMirror.fromJson(Map<String, dynamic> json) {
+    final rawHeaders = json['headers'];
+    final headers = <String, String>{};
+    if (rawHeaders is Map) {
+      for (final entry in rawHeaders.entries) {
+        final key = entry.key.toString().trim();
+        final value = entry.value?.toString() ?? '';
+        if (key.isNotEmpty) headers[key] = value;
+      }
+    }
     return IptvMirror(
       url: (json['url'] ?? '').toString(),
       source: (json['source'] ?? '').toString(),
       priority: (json['priority'] as num?)?.toInt() ?? 0,
+      headers: headers,
     );
   }
 }

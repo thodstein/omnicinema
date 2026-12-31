@@ -56,10 +56,12 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/providers/wikipedia"
 	"github.com/thodstein/omnicinema/backend/internal/providers/youtube"
 	"github.com/thodstein/omnicinema/backend/internal/providers/yts"
+	"github.com/thodstein/omnicinema/backend/internal/scrobble"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles/bergamot"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles/llm"
+	"github.com/thodstein/omnicinema/backend/internal/syncplay"
 	"github.com/thodstein/omnicinema/backend/internal/torrents"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
 	"github.com/thodstein/omnicinema/backend/internal/tts"
@@ -286,9 +288,11 @@ func run() error {
 		ClientFor: func(rawURL string) *http.Client {
 			client, err := split.ClientForURL(rawURL)
 			if err != nil {
-				return split.Proxied()
+				return transport.NewRedirectGuardedClient(split.Proxied())
 			}
-			return client
+			// Every redirect hop of a subtitle download is re-validated so an
+			// upstream source cannot funnel the Hub to LAN/loopback services.
+			return transport.NewRedirectGuardedClient(client)
 		},
 		Logger: logger,
 	})
@@ -301,6 +305,26 @@ func run() error {
 			localizationService.Close(ctx)
 		}()
 	}
+
+	// Scrobbling providers (Trakt/Shikimori) are built from the manifest
+	// endpoints + environment tokens; the holder lets manifest hot reloads
+	// swap endpoints without rebuilding the router.
+	buildScrobble := func(m *manifest.Manifest) *scrobble.Service {
+		sc := m.Scrobbling
+		return scrobble.New(scrobble.Options{
+			Enabled:          sc.Enabled,
+			TraktBaseURL:     sc.TraktBaseURL,
+			ShikimoriBaseURL: sc.ShikimoriBaseURL,
+			TraktClientID:    cfg.TraktClientID,
+			TraktAccessToken: cfg.TraktAccessToken,
+			ShikimoriToken:   cfg.ShikimoriToken,
+			Timeout:          time.Duration(sc.TimeoutMS) * time.Millisecond,
+			HTTPClient:       transport.NewRedirectGuardedClient(split.Proxied()),
+			Logger:           logger,
+		})
+	}
+	scrobbleHolder := api.NewScrobbleHolder(buildScrobble(snap.Manifest))
+	syncplayService := syncplay.New(syncplay.Options{})
 
 	// Cache generation + strict tracker isolation are derived from the active
 	// manifest so hot reloads never serve stale cached responses or leak
@@ -326,6 +350,7 @@ func run() error {
 		if localizationService != nil {
 			localizationService.SetComponents(buildLocalizationComponents(cfg, m, split, logger))
 		}
+		scrobbleHolder.Set(buildScrobble(m))
 		return namespace
 	}
 	applyManifestRuntime(snap.Manifest, snap.Raw)
@@ -368,6 +393,8 @@ func run() error {
 		VaultToken:          cfg.VaultToken,
 		Localization:        localizationService,
 		Intro:               introService,
+		Scrobble:            scrobbleHolder,
+		SyncPlay:            syncplayService,
 		Logger:              logger,
 		HealthProvidersFunc: healthRegistry.names,
 	})
@@ -646,6 +673,13 @@ func buildSearchers(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 				continue
 			}
 			searchers = append(searchers, torrents.NewApibay(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
+		case "torrents_csv":
+			if strings.TrimSpace(agg.BaseURL) == "" || manifest.IsPlaceholder(agg.BaseURL) {
+				logger.Warn("агрегатор torrents_csv не зарегистрирован: не задан base_url", zap.String("id", agg.ID))
+				continue
+			}
+			searchers = append(searchers, torrents.NewTorrentsCSV(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
 			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
 		default:
 			logger.Warn("неизвестный торрент-агрегатор в манифесте",
@@ -1023,16 +1057,27 @@ func buildLocalizationComponents(cfg config.Config, m *manifest.Manifest, split 
 			continue
 		}
 		kind := strings.ToLower(strings.TrimSpace(src.Type))
-		if kind != "stremio_addons" && kind != "opensubtitles_v3" {
+		var provider subtitles.Provider
+		var err error
+		switch kind {
+		case "stremio_addons", "opensubtitles_v3":
+			provider, err = subtitles.NewStremioProvider(subtitles.StremioOptions{
+				ID:           src.ID,
+				BaseURL:      src.BaseURL,
+				HTTPClient:   transport.NewRedirectGuardedClient(split.Proxied()),
+				AllowPrivate: false,
+			})
+		case "opensubtitles_rest":
+			provider, err = subtitles.NewOpenSubtitlesREST(subtitles.OpenSubtitlesRestOptions{
+				ID:           src.ID,
+				BaseURL:      src.BaseURL,
+				HTTPClient:   transport.NewRedirectGuardedClient(split.Proxied()),
+				AllowPrivate: false,
+			})
+		default:
 			logger.Warn("неизвестный источник субтитров пропущен", zap.String("id", src.ID), zap.String("type", src.Type))
 			continue
 		}
-		provider, err := subtitles.NewStremioProvider(subtitles.StremioOptions{
-			ID:           src.ID,
-			BaseURL:      src.BaseURL,
-			HTTPClient:   split.Proxied(),
-			AllowPrivate: false,
-		})
 		if err != nil {
 			logger.Warn("источник субтитров не зарегистрирован", zap.String("id", src.ID), zap.Error(err))
 			continue

@@ -46,6 +46,10 @@ class MediaKitBackend extends PlaybackBackend {
   double _subtitleBackgroundOpacity =
       PlaybackPreferences.defaultSubtitleBackgroundOpacity;
   VideoFitMode _videoFit = VideoFitMode.contain;
+  int _audioDelayMs = 0;
+  int _subtitleDelayMs = 0;
+  double _subtitlePosition = PlaybackPreferences.defaultSubtitlePosition;
+  double _subtitleOutline = PlaybackPreferences.defaultSubtitleOutline;
 
   @override
   PlaybackSnapshot get snapshot => _snapshot;
@@ -173,22 +177,58 @@ class MediaKitBackend extends PlaybackBackend {
     final subtitleBackground = _subtitleBackgroundOpacity <= 0
         ? Colors.transparent
         : Colors.black.withValues(alpha: _subtitleBackgroundOpacity);
-    return Video(
-      controller: controller,
-      controls: NoVideoControls,
-      fit: fit,
-      fill: Colors.black,
-      wakelock: true,
-      subtitleViewConfiguration: SubtitleViewConfiguration(
-        style: TextStyle(
-          height: 1.35,
-          fontSize: _subtitleFontSize,
-          color: Colors.white,
-          fontWeight: FontWeight.w600,
-          backgroundColor: subtitleBackground,
-        ),
-        padding: const EdgeInsets.fromLTRB(24, 0, 24, 36),
-      ),
+    final outline = _subtitleOutline;
+    final shadows = outline <= 0
+        ? null
+        : <Shadow>[
+            for (final offset in const <Offset>[
+              Offset(-1, -1),
+              Offset(0, -1),
+              Offset(1, -1),
+              Offset(-1, 0),
+              Offset(1, 0),
+              Offset(-1, 1),
+              Offset(0, 1),
+              Offset(1, 1),
+            ])
+              Shadow(
+                offset: Offset(offset.dx * outline, offset.dy * outline),
+                color: Colors.black,
+              ),
+          ];
+    // The HTML <video> path (web) renders subtitles with this configuration;
+    // on native libmpv renders ASS/WebVTT itself and receives `sub-pos` /
+    // `sub-outline-size` through mpv properties instead.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height =
+            constraints.maxHeight.isFinite && constraints.maxHeight > 0
+            ? constraints.maxHeight
+            : MediaQuery.maybeSizeOf(context)?.height ?? 0;
+        final bottomPadding =
+            height *
+                (PlaybackPreferences.clampSubtitlePosition(_subtitlePosition) /
+                    100) +
+            16;
+        return Video(
+          controller: controller,
+          controls: NoVideoControls,
+          fit: fit,
+          fill: Colors.black,
+          wakelock: true,
+          subtitleViewConfiguration: SubtitleViewConfiguration(
+            style: TextStyle(
+              height: 1.35,
+              fontSize: _subtitleFontSize,
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+              backgroundColor: subtitleBackground,
+              shadows: shadows,
+            ),
+            padding: EdgeInsets.fromLTRB(24, 0, 24, bottomPadding),
+          ),
+        );
+      },
     );
   }
 
@@ -207,6 +247,85 @@ class MediaKitBackend extends PlaybackBackend {
   Future<void> setVideoFit(VideoFitMode fit) async {
     _videoFit = fit;
     if (!_closed) notifyListeners();
+  }
+
+  @override
+  Future<void> setAudioDelay(int milliseconds) async {
+    _audioDelayMs = PlaybackPreferences.clampAudioDelayMs(milliseconds);
+    await _applyAudioDelayProperty();
+    if (!_closed) notifyListeners();
+  }
+
+  @override
+  Future<void> setSubtitleDelay(int milliseconds) async {
+    _subtitleDelayMs = PlaybackPreferences.clampSubtitleDelayMs(milliseconds);
+    await _applySubtitleDelayProperty();
+    if (!_closed) notifyListeners();
+  }
+
+  @override
+  Future<void> setSubtitlePresentation({
+    double position = 10,
+    double outline = 1,
+  }) async {
+    _subtitlePosition = PlaybackPreferences.clampSubtitlePosition(position);
+    _subtitleOutline = PlaybackPreferences.clampSubtitleOutline(outline);
+    await _applySubtitleLayoutProperties();
+    if (!_closed) notifyListeners();
+  }
+
+  // Адаптировано из plezy/lib/services/player_sync_offsets.dart (docs/11_OPEN_SOURCE_DONORS.md §10)
+  /// Formats a millisecond offset as mpv seconds (`-0.15`, `0.5`, `0`).
+  static String formatMpvSeconds(int milliseconds) {
+    var raw = (milliseconds / 1000.0).toStringAsFixed(3);
+    raw = raw.replaceFirst(RegExp(r'0+$'), '');
+    if (raw.endsWith('.')) raw = raw.substring(0, raw.length - 1);
+    if (raw.isEmpty || raw == '-0') return '0';
+    return raw;
+  }
+
+  /// `sub-pos` is measured from the top of the frame (0..100), while the
+  /// stored preference is the distance from the bottom edge (0..50%).
+  static double mpvSubPosition(double positionFromBottom) =>
+      100 - PlaybackPreferences.clampSubtitlePosition(positionFromBottom);
+
+  Future<void> _applyAudioDelayProperty() async {
+    if (!_videoEnabled || _closed) return;
+    await setMpvProperty(
+      _player,
+      'audio-delay',
+      formatMpvSeconds(_audioDelayMs),
+    );
+  }
+
+  Future<void> _applySubtitleDelayProperty() async {
+    if (!_videoEnabled || _closed) return;
+    await setMpvProperty(
+      _player,
+      'sub-delay',
+      formatMpvSeconds(_subtitleDelayMs),
+    );
+  }
+
+  Future<void> _applySubtitleLayoutProperties() async {
+    if (!_videoEnabled || _closed) return;
+    await setMpvProperty(
+      _player,
+      'sub-pos',
+      mpvSubPosition(_subtitlePosition).toString(),
+    );
+    await setMpvProperty(
+      _player,
+      'sub-outline-size',
+      _subtitleOutline.toStringAsFixed(2),
+    );
+  }
+
+  Future<void> _applyStoredMpvProperties() async {
+    if (!_videoEnabled || _closed) return;
+    await _applyAudioDelayProperty();
+    await _applySubtitleDelayProperty();
+    await _applySubtitleLayoutProperties();
   }
 
   @override
@@ -269,6 +388,10 @@ class MediaKitBackend extends PlaybackBackend {
           : null,
     );
     await _player.open(media, play: autoPlay);
+    // Re-apply user sync offsets and subtitle layout: mpv keeps runtime
+    // properties across items in most builds, but a fresh backend/open must
+    // always start with the values persisted in playback preferences.
+    await _applyStoredMpvProperties();
     _emit();
     unawaited(_observeChapters());
     unawaited(_observeFps());

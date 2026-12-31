@@ -11,6 +11,7 @@ import android.view.Display
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import com.thodstein.omnicinema.hub.EmbeddedHubBridge
+import com.thodstein.omnicinema.tv.TvBridge
 import com.thodstein.omnicinema.vpn.VpnBridge
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -24,6 +25,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private var embeddedHub: EmbeddedHubBridge? = null
+    private var tvBridge: TvBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -34,6 +36,12 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(messenger, EMBEDDED_HUB_CHANNEL).setMethodCallHandler { call, result ->
             hubBridge.handle(call, result)
         }
+
+        // Android TV: home-screen channels, voice/global search and deep links.
+        val bridge = TvBridge(applicationContext)
+        tvBridge = bridge
+        bridge.attach(messenger)
+        bridge.handleIntent(intent)
 
         VpnBridge.attach(this, messenger) { intent ->
             startActivityForResult(intent, VpnBridge.CONSENT_REQUEST_CODE)
@@ -223,7 +231,15 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        tvBridge?.handleIntent(intent)
+    }
+
     override fun onDestroy() {
+        tvBridge?.close()
+        tvBridge = null
         embeddedHub?.stop()
         super.onDestroy()
     }

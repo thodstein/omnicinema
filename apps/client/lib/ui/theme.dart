@@ -121,34 +121,34 @@ class OmniPalette extends ThemeExtension<OmniPalette> {
   /// Translucent accent wash used for dividers, borders and glass halos.
   final Color surfaceTint;
 
-  /// Palette of the dark "домашний кинотеатр" theme (violet accent).
+  /// Palette of the dark "OmniCinema Aurora" theme (violet accent).
   static const OmniPalette dark = OmniPalette(
-    ambientTop: Color(0xFF0E1024),
-    ambientBottom: Color(0xFF05060B),
-    ambientPrimaryGlow: Color(0x407C5CFF),
-    ambientSecondaryGlow: Color(0x2E2F4BFF),
-    glassFill: Color(0xB3121520),
-    glassBorder: Color(0x1FFFFFFF),
-    glassHighlight: Color(0x14FFFFFF),
-    focusRing: Color(0xFFFFC17D),
-    focusGlow: Color(0x8CFFB86B),
-    posterPlaceholderStart: Color(0xFF2B2352),
-    posterPlaceholderEnd: Color(0xFF141B2E),
-    posterPlaceholderGlyph: Color(0xCCD9D4FF),
-    posterBorder: Color(0x1FFFFFFF),
-    posterSheen: Color(0x1AFFFFFF),
+    ambientTop: Color(0xFF0B0D1E),
+    ambientBottom: Color(0xFF04050A),
+    ambientPrimaryGlow: Color(0x4DA48BFF),
+    ambientSecondaryGlow: Color(0x332F4BFF),
+    glassFill: Color(0xB80E1120),
+    glassBorder: Color(0x24FFFFFF),
+    glassHighlight: Color(0x1AFFFFFF),
+    focusRing: Color(0xFFFFD27A),
+    focusGlow: Color(0x8CFFC46B),
+    posterPlaceholderStart: Color(0xFF2A2360),
+    posterPlaceholderEnd: Color(0xFF111524),
+    posterPlaceholderGlyph: Color(0xCCE2DCFF),
+    posterBorder: Color(0x24FFFFFF),
+    posterSheen: Color(0x1FFFFFFF),
     badgeBackground: Color(0xB8000000),
     badgeForeground: Color(0xFFFFFFFF),
-    badgeBorder: Color(0x26FFFFFF),
+    badgeBorder: Color(0x2EFFFFFF),
     panelShadow: Color(0x8C000000),
-    skeletonBase: Color(0xFF1B2030),
-    skeletonHighlight: Color(0xFF2C3348),
-    heroGradientStart: Color(0xFF2B2069),
-    heroGradientEnd: Color(0xFF11131D),
-    ratingStar: Color(0xFFFFB86B),
+    skeletonBase: Color(0xFF151A2A),
+    skeletonHighlight: Color(0xFF242C45),
+    heroGradientStart: Color(0xFF1B1550),
+    heroGradientEnd: Color(0xFF0B0D16),
+    ratingStar: Color(0xFFFFC46B),
     accent: OmniAccentPalette.violet,
-    ambientTertiaryGlow: Color(0x2662E4D6),
-    surfaceTint: Color(0x149D8CFF),
+    ambientTertiaryGlow: Color(0x2A4FE3D0),
+    surfaceTint: Color(0x1FA48BFF),
   );
 
   /// Palette of the optional light theme (violet accent).
@@ -157,7 +157,7 @@ class OmniPalette extends ThemeExtension<OmniPalette> {
     ambientBottom: Color(0xFFEDEBF8),
     ambientPrimaryGlow: Color(0x295B43E0),
     ambientSecondaryGlow: Color(0x1F6C7BFF),
-    glassFill: Color(0xCCFFFFFF),
+    glassFill: Color(0xCCFBFAFF),
     glassBorder: Color(0x14101420),
     glassHighlight: Color(0x99FFFFFF),
     focusRing: Color(0xFF5B43E0),
@@ -174,7 +174,7 @@ class OmniPalette extends ThemeExtension<OmniPalette> {
     skeletonBase: Color(0xFFE6E4F2),
     skeletonHighlight: Color(0xFFF7F6FD),
     heroGradientStart: Color(0xFFE4DEFF),
-    heroGradientEnd: Color(0xFFF9F8FD),
+    heroGradientEnd: Color(0xFFFBFAFF),
     ratingStar: Color(0xFFFFB86B),
     accent: OmniAccentPalette.violet,
     ambientTertiaryGlow: Color(0x1462E4D6),
@@ -319,25 +319,26 @@ class OmniTheme {
   OmniTheme._();
 
   static const Color seedColor = Color(0xFF7C5CFF);
-  static const Color surfaceDark = Color(0xFF10121B);
-  static const Color scaffoldDark = Color(0xFF08090E);
-  static const Color amber = Color(0xFFFFB86B);
-  static const Color teal = Color(0xFF62E4D6);
+  static const Color surfaceDark = Color(0xFF0C0E18);
+  static const Color scaffoldDark = Color(0xFF05060B);
+  static const Color amber = Color(0xFFFFC46B);
+  static const Color teal = Color(0xFF4FE3D0);
 
   /// Brand violet (same as [seedColor]) and deep indigo used in gradients.
   static const Color violet = seedColor;
   static const Color indigo = Color(0xFF5B6BFF);
 
-  /// Neutral ink of the light theme and its scaffold color.
+  /// Neutral ink of the light theme and its scaffold/surface colors.
   static const Color inkLight = Color(0xFF191A22);
-  static const Color scaffoldLight = Color(0xFFF4F3FA);
+  static const Color scaffoldLight = Color(0xFFF5F4FB);
+  static const Color surfaceLight = Color(0xFFFBFAFF);
 
   // Layout tokens shared by catalog/library/player widgets.
-  static const double posterRadius = 14;
-  static const double panelRadius = 20;
-  static const double heroRadius = 26;
-  static const double contentMaxWidth = 1440;
-  static const double shelfGap = 14;
+  static const double posterRadius = 16;
+  static const double panelRadius = 24;
+  static const double heroRadius = 30;
+  static const double contentMaxWidth = 1560;
+  static const double shelfGap = 16;
 
   // Extended layout tokens (mirrors of design_tokens.dart so existing imports
   // of theme.dart stay sufficient).
@@ -347,17 +348,18 @@ class OmniTheme {
   static const double sheetRadius = OmniRadii.sheet;
   static const double minTouchTarget = OmniSizes.minTouchTarget;
   static const double focusRingWidth = OmniSizes.focusRingWidth;
-  static const double textButtonRadius = 12;
+  static const double textButtonRadius = OmniRadii.pill;
 
   static const List<Color> heroScrimColors = <Color>[
     Color(0x00000000),
-    Color(0x9908090E),
-    Color(0xF208090E),
+    Color(0x9905060B),
+    Color(0xF205060B),
   ];
 
   static const List<Color> posterScrimColors = <Color>[
     Color(0x00000000),
-    Color(0xCC000000),
+    Color(0xB3000000),
+    Color(0xE6000000),
   ];
 
   // Accent token sets. `OmniPalette.dark` / `OmniPalette.light` stay the
@@ -365,82 +367,82 @@ class OmniTheme {
   // palette derives from them so neutrals and contrast stay consistent.
   static final OmniPalette _amberDark = OmniPalette.dark.copyWith(
     accent: OmniAccentPalette.amber,
-    ambientTop: const Color(0xFF1A1408),
-    ambientBottom: const Color(0xFF070604),
-    ambientPrimaryGlow: const Color(0x40FFC857),
-    ambientSecondaryGlow: const Color(0x2E3F7BFF),
-    ambientTertiaryGlow: const Color(0x2662E4D6),
+    ambientTop: const Color(0xFF16110A),
+    ambientBottom: const Color(0xFF060503),
+    ambientPrimaryGlow: const Color(0x4DFFC857),
+    ambientSecondaryGlow: const Color(0x332F4BFF),
+    ambientTertiaryGlow: const Color(0x2A4FE3D0),
     surfaceTint: const Color(0x1FFFC857),
-    glassFill: const Color(0xB316140F),
+    glassFill: const Color(0xB816130D),
     focusRing: const Color(0xFFFFD98A),
     focusGlow: const Color(0x8CFFD98A),
     posterPlaceholderStart: const Color(0xFF3A2A0E),
-    posterPlaceholderEnd: const Color(0xFF1B1710),
+    posterPlaceholderEnd: const Color(0xFF17130C),
     posterPlaceholderGlyph: const Color(0xCCFFE3B0),
     skeletonBase: const Color(0xFF211E16),
     skeletonHighlight: const Color(0xFF343021),
-    heroGradientStart: const Color(0xFF3B2A08),
-    heroGradientEnd: const Color(0xFF14110A),
+    heroGradientStart: const Color(0xFF3A2806),
+    heroGradientEnd: const Color(0xFF100D07),
   );
 
   static final OmniPalette _emeraldDark = OmniPalette.dark.copyWith(
     accent: OmniAccentPalette.emerald,
     ambientTop: const Color(0xFF08201A),
-    ambientBottom: const Color(0xFF040A08),
-    ambientPrimaryGlow: const Color(0x406EE7B7),
-    ambientSecondaryGlow: const Color(0x2EFFC978),
+    ambientBottom: const Color(0xFF030806),
+    ambientPrimaryGlow: const Color(0x4D6EE7B7),
+    ambientSecondaryGlow: const Color(0x33FFC978),
     ambientTertiaryGlow: const Color(0x267DD3FC),
     surfaceTint: const Color(0x1F6EE7B7),
-    glassFill: const Color(0xB30E1714),
+    glassFill: const Color(0xB80C1714),
     focusRing: const Color(0xFF8FF0C7),
     focusGlow: const Color(0x8C8FF0C7),
     posterPlaceholderStart: const Color(0xFF123A2E),
-    posterPlaceholderEnd: const Color(0xFF0F1E1B),
+    posterPlaceholderEnd: const Color(0xFF0C1A17),
     posterPlaceholderGlyph: const Color(0xCCB8FFE0),
-    skeletonBase: const Color(0xFF172420),
-    skeletonHighlight: const Color(0xFF273A34),
-    heroGradientStart: const Color(0xFF0E3B2E),
-    heroGradientEnd: const Color(0xFF0E1614),
+    skeletonBase: const Color(0xFF152420),
+    skeletonHighlight: const Color(0xFF243A34),
+    heroGradientStart: const Color(0xFF0D3328),
+    heroGradientEnd: const Color(0xFF0B1210),
   );
 
   static final OmniPalette _crimsonDark = OmniPalette.dark.copyWith(
     accent: OmniAccentPalette.crimson,
-    ambientTop: const Color(0xFF210812),
-    ambientBottom: const Color(0xFF0A0406),
-    ambientPrimaryGlow: const Color(0x40FF8FA3),
-    ambientSecondaryGlow: const Color(0x2EFFB86B),
-    ambientTertiaryGlow: const Color(0x26FFD08A),
+    ambientTop: const Color(0xFF1E0711),
+    ambientBottom: const Color(0xFF090306),
+    ambientPrimaryGlow: const Color(0x4DFF8FA3),
+    ambientSecondaryGlow: const Color(0x33FFC46B),
+    ambientTertiaryGlow: const Color(0x2AFFD08A),
     surfaceTint: const Color(0x1FFF8FA3),
-    glassFill: const Color(0xB3171116),
+    glassFill: const Color(0xB8171015),
     focusRing: const Color(0xFFFF9FB5),
     focusGlow: const Color(0x8CFF9FB5),
     posterPlaceholderStart: const Color(0xFF3E1726),
-    posterPlaceholderEnd: const Color(0xFF1E1218),
+    posterPlaceholderEnd: const Color(0xFF1A1117),
     posterPlaceholderGlyph: const Color(0xCCFFD0DA),
     skeletonBase: const Color(0xFF241A20),
     skeletonHighlight: const Color(0xFF392A34),
-    heroGradientStart: const Color(0xFF4A0F24),
-    heroGradientEnd: const Color(0xFF161016),
+    heroGradientStart: const Color(0xFF3E0C1E),
+    heroGradientEnd: const Color(0xFF120B10),
   );
 
   static final OmniPalette _oceanDark = OmniPalette.dark.copyWith(
     accent: OmniAccentPalette.ocean,
-    ambientTop: const Color(0xFF07182B),
-    ambientBottom: const Color(0xFF04080D),
-    ambientPrimaryGlow: const Color(0x407CC7FF),
-    ambientSecondaryGlow: const Color(0x2E9DA8FF),
-    ambientTertiaryGlow: const Color(0x2662E4D6),
+    ambientTop: const Color(0xFF06172B),
+    ambientBottom: const Color(0xFF03070C),
+    ambientPrimaryGlow: const Color(0x4D7CC7FF),
+    ambientSecondaryGlow: const Color(0x339DA8FF),
+    ambientTertiaryGlow: const Color(0x2A4FE3D0),
     surfaceTint: const Color(0x1F7CC7FF),
-    glassFill: const Color(0xB30D151E),
+    glassFill: const Color(0xB80C131C),
     focusRing: const Color(0xFF8CD4FF),
     focusGlow: const Color(0x8C8CD4FF),
     posterPlaceholderStart: const Color(0xFF12304E),
-    posterPlaceholderEnd: const Color(0xFF101A26),
+    posterPlaceholderEnd: const Color(0xFF0D1824),
     posterPlaceholderGlyph: const Color(0xCCCFEAFF),
-    skeletonBase: const Color(0xFF172130),
-    skeletonHighlight: const Color(0xFF27384D),
-    heroGradientStart: const Color(0xFF0C2F55),
-    heroGradientEnd: const Color(0xFF0F141D),
+    skeletonBase: const Color(0xFF152130),
+    skeletonHighlight: const Color(0xFF24384D),
+    heroGradientStart: const Color(0xFF0B2540),
+    heroGradientEnd: const Color(0xFF0B1118),
   );
 
   static final OmniPalette _amberLight = OmniPalette.light.copyWith(
@@ -460,7 +462,7 @@ class OmniTheme {
     skeletonBase: const Color(0xFFF0EBE0),
     skeletonHighlight: const Color(0xFFFCF9F1),
     heroGradientStart: const Color(0xFFFFE9B8),
-    heroGradientEnd: const Color(0xFFFDFBF6),
+    heroGradientEnd: const Color(0xFFFFFDF8),
   );
 
   static final OmniPalette _emeraldLight = OmniPalette.light.copyWith(
@@ -480,7 +482,7 @@ class OmniTheme {
     skeletonBase: const Color(0xFFE0EFEA),
     skeletonHighlight: const Color(0xFFF6FCF9),
     heroGradientStart: const Color(0xFFCCF3E1),
-    heroGradientEnd: const Color(0xFFF6FDF9),
+    heroGradientEnd: const Color(0xFFF7FDF9),
   );
 
   static final OmniPalette _crimsonLight = OmniPalette.light.copyWith(
@@ -500,7 +502,7 @@ class OmniTheme {
     skeletonBase: const Color(0xFFF1E4E9),
     skeletonHighlight: const Color(0xFFFDF7F9),
     heroGradientStart: const Color(0xFFFFDCE5),
-    heroGradientEnd: const Color(0xFFFEF8F9),
+    heroGradientEnd: const Color(0xFFFFF9FA),
   );
 
   static final OmniPalette _oceanLight = OmniPalette.light.copyWith(
@@ -520,7 +522,7 @@ class OmniTheme {
     skeletonBase: const Color(0xFFE2EAF4),
     skeletonHighlight: const Color(0xFFF6FAFF),
     heroGradientStart: const Color(0xFFD3E7FF),
-    heroGradientEnd: const Color(0xFFF7FBFF),
+    heroGradientEnd: const Color(0xFFF8FCFF),
   );
 
   /// Dark theme ("домашний кинотеатр") with the selected [accent] palette.
@@ -593,15 +595,15 @@ class OmniTheme {
       errorContainer: const Color(0xFF5A1A1A),
       onErrorContainer: const Color(0xFFFFDAD6),
       surface: surfaceDark,
-      onSurface: const Color(0xFFF4F5FC),
-      onSurfaceVariant: const Color(0xFFB4BAD0),
-      surfaceContainerLowest: const Color(0xFF0A0C12),
-      surfaceContainerLow: const Color(0xFF11131C),
-      surfaceContainer: const Color(0xFF161925),
-      surfaceContainerHigh: const Color(0xFF1D2231),
-      surfaceContainerHighest: const Color(0xFF262D40),
-      outline: const Color(0xFF4A5269),
-      outlineVariant: const Color(0xFF2C3348),
+      onSurface: const Color(0xFFF5F6FC),
+      onSurfaceVariant: const Color(0xFFBDC3D9),
+      surfaceContainerLowest: const Color(0xFF0A0C15),
+      surfaceContainerLow: const Color(0xFF10131F),
+      surfaceContainer: const Color(0xFF161A29),
+      surfaceContainerHigh: const Color(0xFF1E2336),
+      surfaceContainerHighest: const Color(0xFF272E46),
+      outline: const Color(0xFF4D5670),
+      outlineVariant: const Color(0xFF2A3249),
       inverseSurface: const Color(0xFFE6E7F2),
       onInverseSurface: const Color(0xFF1B1D26),
       inversePrimary: spec.inversePrimary,
@@ -636,7 +638,7 @@ class OmniTheme {
       onError: Colors.white,
       errorContainer: const Color(0xFFFFDAD6),
       onErrorContainer: const Color(0xFF410002),
-      surface: const Color(0xFFF9F8FD),
+      surface: surfaceLight,
       onSurface: inkLight,
       onSurfaceVariant: const Color(0xFF52566A),
       surfaceContainerLowest: Colors.white,
@@ -831,92 +833,93 @@ class OmniTheme {
     return text.copyWith(
       displayLarge: tune(
         text.displayLarge,
-        size: 57,
-        height: 1.12,
-        weight: FontWeight.w800,
-        letterSpacing: -1.0,
+        size: 64,
+        height: 1.04,
+        weight: FontWeight.w900,
+        letterSpacing: -1.8,
       ),
       displayMedium: tune(
         text.displayMedium,
-        size: 45,
-        height: 1.16,
-        weight: FontWeight.w800,
-        letterSpacing: -0.8,
+        size: 52,
+        height: 1.07,
+        weight: FontWeight.w900,
+        letterSpacing: -1.4,
       ),
       displaySmall: tune(
         text.displaySmall,
-        size: 36,
-        height: 1.2,
+        size: 40,
+        height: 1.1,
         weight: FontWeight.w800,
-        letterSpacing: -0.5,
+        letterSpacing: -1.0,
       ),
       headlineLarge: tune(
         text.headlineLarge,
-        size: 32,
-        height: 1.22,
-        weight: FontWeight.w800,
-        letterSpacing: -0.4,
+        size: 34,
+        height: 1.14,
+        weight: FontWeight.w900,
+        letterSpacing: -0.8,
       ),
       headlineMedium: tune(
         text.headlineMedium,
-        size: 28,
-        height: 1.25,
+        size: 29,
+        height: 1.18,
         weight: FontWeight.w800,
-        letterSpacing: -0.5,
+        letterSpacing: -0.6,
       ),
       headlineSmall: tune(
         text.headlineSmall,
-        size: 24,
-        height: 1.28,
+        size: 25,
+        height: 1.22,
         weight: FontWeight.w800,
-        letterSpacing: -0.3,
+        letterSpacing: -0.5,
       ),
       titleLarge: tune(
         text.titleLarge,
         size: 22,
-        height: 1.28,
-        weight: FontWeight.w700,
-        letterSpacing: -0.2,
+        height: 1.26,
+        weight: FontWeight.w800,
+        letterSpacing: -0.3,
       ),
       titleMedium: tune(
         text.titleMedium,
         size: 16,
-        height: 1.35,
+        height: 1.32,
         weight: FontWeight.w700,
-        letterSpacing: -0.1,
+        letterSpacing: -0.15,
       ),
       titleSmall: tune(
         text.titleSmall,
         size: 14,
-        height: 1.35,
+        height: 1.34,
         weight: FontWeight.w700,
       ),
       bodyLarge: tune(
         text.bodyLarge,
         size: 16,
-        height: 1.5,
+        height: 1.55,
         weight: FontWeight.w400,
+        letterSpacing: 0.1,
       ),
       bodyMedium: tune(
         text.bodyMedium,
         size: 14,
-        height: 1.45,
+        height: 1.48,
         weight: FontWeight.w400,
-        letterSpacing: 0.05,
+        letterSpacing: 0.1,
       ),
       bodySmall: tune(
         text.bodySmall,
         size: 12,
-        height: 1.3,
+        height: 1.32,
         weight: FontWeight.w400,
-        letterSpacing: 0.1,
+        letterSpacing: 0.15,
       ),
       labelLarge: tune(
         text.labelLarge,
         size: 14,
         height: 1.3,
         weight: FontWeight.w700,
-        letterSpacing: 0.1,
+        letterSpacing: 0.2,
         features: numeric,
       ),
       labelMedium: tune(
@@ -924,7 +927,7 @@ class OmniTheme {
         size: 12,
         height: 1.3,
         weight: FontWeight.w600,
-        letterSpacing: 0.2,
+        letterSpacing: 0.4,
         features: numeric,
       ),
       labelSmall: tune(
@@ -932,9 +935,24 @@ class OmniTheme {
         size: 11,
         height: 1.25,
         weight: FontWeight.w600,
-        letterSpacing: 0.3,
+        letterSpacing: 0.5,
         features: numeric,
       ),
+    );
+  }
+
+  /// Uppercase-ish overline / eyebrow style (kickers above hero titles,
+  /// section eyebrows and badge captions). Accent-tinted by default and
+  /// AA-contrast safe on every surface container.
+  static TextStyle overlineStyle(BuildContext context, {Color? color}) {
+    final theme = Theme.of(context);
+    return (theme.textTheme.labelSmall ?? const TextStyle()).copyWith(
+      color: color ?? theme.colorScheme.primary,
+      fontSize: 11,
+      height: 1.2,
+      fontWeight: FontWeight.w800,
+      letterSpacing: 1.6,
+      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
     );
   }
 
@@ -955,16 +973,16 @@ class OmniTheme {
     final controlShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(OmniRadii.control),
     );
-    final textButtonShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(textButtonRadius),
+    final pillShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(OmniRadii.pill),
     );
     final tintedBorder = Color.alphaBlend(
       palette.surfaceTint,
       scheme.outlineVariant,
     );
     final navIndicatorShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(OmniRadii.control),
-      side: BorderSide(color: scheme.primary.withValues(alpha: 0.35)),
+      borderRadius: BorderRadius.circular(OmniRadii.pill),
+      side: BorderSide(color: scheme.primary.withValues(alpha: 0.42)),
     );
     final filledGradient = buttonGradient(scheme);
     final selectedSegmentEnd = scheme.brightness == Brightness.dark
@@ -972,11 +990,31 @@ class OmniTheme {
         : Color.lerp(scheme.primaryContainer, Colors.white, 0.35)!;
     final outlinedIdleSide = BorderSide(
       color: Color.alphaBlend(
-        scheme.primary.withValues(alpha: 0.28),
+        scheme.primary.withValues(alpha: 0.34),
         scheme.outline,
       ),
       width: 1,
     );
+    final glassFieldFill = Color.alphaBlend(
+      palette.glassFill.withValues(alpha: 0.55),
+      scheme.surfaceContainerHigh,
+    );
+    final glassButtonFill = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: <Color>[
+        scheme.surfaceContainerHigh.withValues(alpha: 0.72),
+        scheme.surfaceContainerHigh.withValues(alpha: 0.38),
+      ],
+    );
+    final filledGlow = <BoxShadow>[
+      BoxShadow(
+        color: scheme.primary.withValues(alpha: 0.34),
+        blurRadius: 20,
+        offset: const Offset(0, 6),
+        spreadRadius: -8,
+      ),
+    ];
 
     WidgetStateProperty<Color?> overlay(Color color, List<double> alphas) {
       return WidgetStateProperty.resolveWith<Color?>((states) {
@@ -1015,14 +1053,14 @@ class OmniTheme {
         actionsIconTheme: IconThemeData(color: scheme.onSurfaceVariant),
       ),
       cardTheme: CardThemeData(
-        color: scheme.surfaceContainer,
+        color: scheme.surfaceContainer.withValues(alpha: 0.88),
         shadowColor: palette.panelShadow,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(panelRadius),
-          side: BorderSide(color: tintedBorder.withValues(alpha: 0.8)),
+          side: BorderSide(color: tintedBorder.withValues(alpha: 0.85)),
         ),
       ),
       dividerTheme: DividerThemeData(
@@ -1080,18 +1118,18 @@ class OmniTheme {
         deleteIconColor: scheme.onSurfaceVariant,
         side: BorderSide(color: tintedBorder.withValues(alpha: 0.9)),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(chipRadius),
+          borderRadius: BorderRadius.circular(OmniRadii.pill),
         ),
         labelStyle: text.labelMedium?.copyWith(
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w700,
           color: scheme.onSurface,
         ),
         secondaryLabelStyle: text.labelMedium?.copyWith(
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w800,
           color: scheme.onPrimaryContainer,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        labelPadding: const EdgeInsets.symmetric(horizontal: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 8),
         elevation: 0,
         pressElevation: 0,
         showCheckmark: false,
@@ -1099,7 +1137,7 @@ class OmniTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: scheme.surfaceContainerHigh,
+        fillColor: glassFieldFill,
         hoverColor: scheme.primary.withValues(alpha: 0.06),
         focusColor: scheme.primary.withValues(alpha: 0.04),
         hintStyle: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
@@ -1144,9 +1182,9 @@ class OmniTheme {
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(48, 44)),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-            EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            EdgeInsets.symmetric(horizontal: 22, vertical: 12),
           ),
-          shape: WidgetStatePropertyAll<OutlinedBorder>(controlShape),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(pillShape),
           textStyle: WidgetStatePropertyAll<TextStyle?>(text.labelLarge),
           elevation: const WidgetStatePropertyAll<double>(0),
           backgroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
@@ -1166,7 +1204,11 @@ class OmniTheme {
               return child ?? const SizedBox.shrink();
             }
             return Ink(
-              decoration: BoxDecoration(gradient: filledGradient),
+              decoration: BoxDecoration(
+                gradient: filledGradient,
+                borderRadius: BorderRadius.circular(OmniRadii.pill),
+                boxShadow: filledGlow,
+              ),
               child: child ?? const SizedBox.shrink(),
             );
           },
@@ -1178,9 +1220,9 @@ class OmniTheme {
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(48, 44)),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-            EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+            EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           ),
-          shape: WidgetStatePropertyAll<OutlinedBorder>(controlShape),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(pillShape),
           textStyle: WidgetStatePropertyAll<TextStyle?>(text.labelLarge),
           elevation: const WidgetStatePropertyAll<double>(0),
           foregroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
@@ -1189,6 +1231,18 @@ class OmniTheme {
             }
             return scheme.primary;
           }),
+          backgroundBuilder: (context, states, child) {
+            if (states.contains(WidgetState.disabled)) {
+              return child ?? const SizedBox.shrink();
+            }
+            return Ink(
+              decoration: BoxDecoration(
+                gradient: glassButtonFill,
+                borderRadius: BorderRadius.circular(OmniRadii.pill),
+              ),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
           overlayColor: overlay(scheme.primary, <double>[0.14, 0.08, 0.18]),
           side: focusRingSide(ring: ring, idle: outlinedIdleSide),
         ),
@@ -1197,9 +1251,9 @@ class OmniTheme {
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(48, 44)),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
-            EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           ),
-          shape: WidgetStatePropertyAll<OutlinedBorder>(textButtonShape),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(pillShape),
           textStyle: WidgetStatePropertyAll<TextStyle?>(text.labelLarge),
           foregroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
             if (states.contains(WidgetState.disabled)) {
@@ -1393,7 +1447,7 @@ class OmniTheme {
         linearMinHeight: 4,
         strokeWidth: 4,
         strokeCap: StrokeCap.round,
-        borderRadius: const BorderRadius.all(Radius.circular(4)),
+        borderRadius: BorderRadius.circular(OmniRadii.pill),
       ),
       tooltipTheme: TooltipThemeData(
         textStyle: text.labelMedium?.copyWith(color: scheme.onInverseSurface),
@@ -1475,10 +1529,12 @@ class OmniTheme {
         ),
         actionTextColor: scheme.inversePrimary,
         closeIconColor: scheme.onInverseSurface.withValues(alpha: 0.8),
-        elevation: 6,
+        elevation: 8,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(OmniRadii.control),
-          side: BorderSide(color: scheme.inversePrimary.withValues(alpha: 0.4)),
+          borderRadius: BorderRadius.circular(OmniRadii.pill),
+          side: BorderSide(
+            color: scheme.inversePrimary.withValues(alpha: 0.45),
+          ),
         ),
         insetPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       ),
@@ -1529,7 +1585,7 @@ class OmniTheme {
         clipBehavior: Clip.antiAlias,
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: scheme.surfaceContainerLow,
+        backgroundColor: scheme.surfaceContainerLow.withValues(alpha: 0.94),
         indicatorColor: scheme.primaryContainer,
         surfaceTintColor: Colors.transparent,
         shadowColor: palette.panelShadow,
@@ -1569,7 +1625,7 @@ class OmniTheme {
         }),
       ),
       navigationRailTheme: NavigationRailThemeData(
-        backgroundColor: scheme.surfaceContainerLow,
+        backgroundColor: scheme.surfaceContainerLow.withValues(alpha: 0.94),
         elevation: 0,
         indicatorColor: scheme.primaryContainer,
         indicatorShape: navIndicatorShape,
@@ -1624,33 +1680,33 @@ class _AccentColors {
 const Map<OmniAccentPalette, _AccentColors> _darkAccentColors =
     <OmniAccentPalette, _AccentColors>{
       OmniAccentPalette.violet: _AccentColors(
-        primary: Color(0xFF9D8CFF),
+        primary: Color(0xFFA48BFF),
         onPrimary: Color(0xFF140A3D),
-        primaryContainer: Color(0xFF3B2D85),
-        onPrimaryContainer: Color(0xFFE8E2FF),
-        secondary: Color(0xFFFFB86B),
-        onSecondary: Color(0xFF2B1700),
-        secondaryContainer: Color(0xFF4A3420),
-        onSecondaryContainer: Color(0xFFFFE2C4),
-        tertiary: Color(0xFF62E4D6),
-        onTertiary: Color(0xFF00201C),
-        tertiaryContainer: Color(0xFF104B47),
-        onTertiaryContainer: Color(0xFFC7FFF8),
+        primaryContainer: Color(0xFF2E2170),
+        onPrimaryContainer: Color(0xFFEDE9FF),
+        secondary: Color(0xFFFFC46B),
+        onSecondary: Color(0xFF2E1B00),
+        secondaryContainer: Color(0xFF5A3A12),
+        onSecondaryContainer: Color(0xFFFFE0BC),
+        tertiary: Color(0xFF4FE3D0),
+        onTertiary: Color(0xFF002B27),
+        tertiaryContainer: Color(0xFF124A45),
+        onTertiaryContainer: Color(0xFFC9FFF7),
         inversePrimary: Color(0xFF5B43E0),
       ),
       OmniAccentPalette.amber: _AccentColors(
         primary: Color(0xFFFFC857),
         onPrimary: Color(0xFF3D2600),
-        primaryContainer: Color(0xFF5A3F00),
+        primaryContainer: Color(0xFF4F3600),
         onPrimaryContainer: Color(0xFFFFE2A6),
         secondary: Color(0xFF8CB8FF),
         onSecondary: Color(0xFF092348),
         secondaryContainer: Color(0xFF1D3A66),
         onSecondaryContainer: Color(0xFFD6E4FF),
-        tertiary: Color(0xFF62E4D6),
-        onTertiary: Color(0xFF00201C),
-        tertiaryContainer: Color(0xFF104B47),
-        onTertiaryContainer: Color(0xFFC7FFF8),
+        tertiary: Color(0xFF4FE3D0),
+        onTertiary: Color(0xFF002B27),
+        tertiaryContainer: Color(0xFF124A45),
+        onTertiaryContainer: Color(0xFFC9FFF7),
         inversePrimary: Color(0xFF7A4E00),
       ),
       OmniAccentPalette.emerald: _AccentColors(
@@ -1673,10 +1729,10 @@ const Map<OmniAccentPalette, _AccentColors> _darkAccentColors =
         onPrimary: Color(0xFF450014),
         primaryContainer: Color(0xFF7A1F3A),
         onPrimaryContainer: Color(0xFFFFD9E0),
-        secondary: Color(0xFFFFB86B),
-        onSecondary: Color(0xFF2B1700),
-        secondaryContainer: Color(0xFF4A3420),
-        onSecondaryContainer: Color(0xFFFFE2C4),
+        secondary: Color(0xFFFFC46B),
+        onSecondary: Color(0xFF2E1B00),
+        secondaryContainer: Color(0xFF5A3A12),
+        onSecondaryContainer: Color(0xFFFFE0BC),
         tertiary: Color(0xFFFFD08A),
         onTertiary: Color(0xFF3F2A00),
         tertiaryContainer: Color(0xFF5A4212),
@@ -1692,10 +1748,10 @@ const Map<OmniAccentPalette, _AccentColors> _darkAccentColors =
         onSecondary: Color(0xFF101A5C),
         secondaryContainer: Color(0xFF2B3478),
         onSecondaryContainer: Color(0xFFE0E4FF),
-        tertiary: Color(0xFF62E4D6),
-        onTertiary: Color(0xFF00201C),
-        tertiaryContainer: Color(0xFF104B47),
-        onTertiaryContainer: Color(0xFFC7FFF8),
+        tertiary: Color(0xFF4FE3D0),
+        onTertiary: Color(0xFF002B27),
+        tertiaryContainer: Color(0xFF124A45),
+        onTertiaryContainer: Color(0xFFC9FFF7),
         inversePrimary: Color(0xFF0B5FA5),
       ),
     };
@@ -1715,7 +1771,7 @@ const Map<OmniAccentPalette, _AccentColors> _lightAccentColors =
         onTertiary: Color(0xFFFFFFFF),
         tertiaryContainer: Color(0xFFC7F5EF),
         onTertiaryContainer: Color(0xFF00201C),
-        inversePrimary: Color(0xFF9D8CFF),
+        inversePrimary: Color(0xFFA48BFF),
       ),
       OmniAccentPalette.amber: _AccentColors(
         primary: Color(0xFF7A4E00),

@@ -194,6 +194,14 @@ class LocalSkipMarkers {
 
 enum LocalizationPhase { idle, running, ready, degraded, failed }
 
+/// Sends one watch-progress report to the Hub (`POST /scrobble`).
+typedef ScrobbleSender = Future<ScrobbleResult> Function(
+  ScrobbleRequest request,
+);
+
+/// Fetches the configured scrobbling providers (`GET /scrobble/status`).
+typedef ScrobbleStatusProvider = Future<ScrobbleStatus> Function();
+
 /// Controller for a single playback session: source failover, queue, tracks,
 /// RU-localization subtitles/voice with ducking, progress persistence and
 /// smart features (auto-next, buffer HUD).
@@ -215,6 +223,8 @@ class PlayerController extends ChangeNotifier {
     this.watchTickInterval = const Duration(seconds: 1),
     DateTime Function()? clock,
     DisplayModeService? displayMode,
+    this.scrobbleSender,
+    this.scrobbleStatusProvider,
   }) : _playbackPreferences =
            playbackPreferences ?? MemoryPlaybackPreferencesStore(),
        _clipCache = clipCache ?? MemoryLocalizationClipCache(),
@@ -244,6 +254,8 @@ class PlayerController extends ChangeNotifier {
   final VoiceTrackResolver? voiceResolver;
   final String? deviceClass;
   final Duration statsPollInterval;
+  final ScrobbleSender? scrobbleSender;
+  final ScrobbleStatusProvider? scrobbleStatusProvider;
 
   PlaybackBackend? _primary;
   PlaybackBackend? _voice;
@@ -287,6 +299,18 @@ class PlayerController extends ChangeNotifier {
   List<MediaTrackInfo> subtitleTracks = const [];
   String selectedAudioTrackId = 'auto';
   String selectedSubtitleTrackId = 'auto';
+
+  /// Audio sync offset in milliseconds (-5000..5000); applied to the engine.
+  int audioDelayMs = 0;
+
+  /// Subtitle sync offset in milliseconds (-5000..5000); applied to the engine.
+  int subtitleDelayMs = 0;
+
+  // Scrobbling state (Trakt/Shikimori via Hub).
+  Future<String?>? _scrobbleProviderFuture;
+  bool _scrobbleStartRequested = false;
+  bool _scrobbleStopped = false;
+  DateTime? _lastScrobblePauseAt;
 
   TorrentCacheStats? cacheStats;
   String? activeTorrentHash;
@@ -457,36 +481,66 @@ class PlayerController extends ChangeNotifier {
     );
   }
 
-  /// Pushes the persisted subtitle style and video fit mode to [backend].
-  /// Both hooks are invoked before the first await so callers may fire this
-  /// synchronously before open; failures never block playback.
+  /// Pushes the persisted subtitle style, video fit mode, sync delays and
+  /// subtitle presentation to [backend]. All hooks are invoked before the
+  /// first await so callers may fire this synchronously before open; failures
+  /// never block playback.
   Future<void> _applyPlaybackAppearance(PlaybackBackend backend) async {
     final prefs = playbackPreferences;
-    Future<void>? styleFuture;
-    Future<void>? fitFuture;
-    try {
-      styleFuture = backend.setSubtitleStyle(
+    audioDelayMs = PlaybackPreferences.clampAudioDelayMs(prefs.audioDelayMs);
+    subtitleDelayMs = PlaybackPreferences.clampSubtitleDelayMs(
+      prefs.subtitleDelayMs,
+    );
+    final subtitlePosition = PlaybackPreferences.clampSubtitlePosition(
+      prefs.subtitlePosition,
+    );
+    final subtitleOutline = PlaybackPreferences.clampSubtitleOutline(
+      prefs.subtitleOutline,
+    );
+    final futures = <Future<void>>[];
+    Future<void>? invoke(Future<void> Function() hook) {
+      try {
+        final future = hook();
+        futures.add(future);
+        return future;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    invoke(
+      () => backend.setSubtitleStyle(
         fontSize: prefs.subtitleFontSize,
         backgroundOpacity: prefs.subtitleBackgroundOpacity,
-      );
-    } catch (_) {}
-    try {
-      fitFuture = backend.setVideoFit(prefs.videoFit);
-    } catch (_) {}
-    if (styleFuture != null) {
+      ),
+    );
+    invoke(() => backend.setVideoFit(prefs.videoFit));
+    invoke(() => backend.setAudioDelay(audioDelayMs));
+    invoke(() => backend.setSubtitleDelay(subtitleDelayMs));
+    invoke(
+      () => backend.setSubtitlePresentation(
+        position: subtitlePosition,
+        outline: subtitleOutline,
+      ),
+    );
+    for (final future in futures) {
       try {
-        await styleFuture;
-      } catch (_) {}
-    }
-    if (fitFuture != null) {
-      try {
-        await fitFuture;
+        await future;
       } catch (_) {}
     }
   }
 
   /// Currently active video surface (view layer wraps it in AspectRatio etc.).
   PlaybackBackend? get backend => _primary;
+
+  /// Backend that can safely render video in a secondary surface (mini player):
+  /// not disposed, no fatal error and ready after its first open.
+  PlaybackBackend? get safeVideoBackend {
+    final backend = _primary;
+    if (backend == null || _disposed || fatalError != null) return null;
+    if (!backend.snapshot.ready) return null;
+    return backend;
+  }
 
   void _releaseTorrent(String? hash) {
     final clean = hash?.trim() ?? '';
@@ -503,6 +557,8 @@ class PlayerController extends ChangeNotifier {
   Future<void> open(PlaybackRequest next) async {
     final gen = ++_openGeneration;
     final continuingEpisode = _openingNextEpisode;
+    _finishScrobbleSession();
+    _resetScrobbleSessionState();
     _cancelStartupWatchdog();
     _resetStillWatchingForOpen(next, continuingEpisode: continuingEpisode);
     _releaseActiveTorrent();
@@ -666,6 +722,7 @@ class PlayerController extends ChangeNotifier {
     String path,
     Duration startPosition,
   ) async {
+    _restartScrobbleForNewSource();
     final backend = _ensurePrimary();
     _activePlaybackUrl = path;
     try {
@@ -692,6 +749,7 @@ class PlayerController extends ChangeNotifier {
   Future<void> _startSource(int index, {Duration? startPosition}) async {
     final req = request;
     if (req == null) return;
+    _restartScrobbleForNewSource();
     if (index < 0 || index >= req.sources.length) {
       preparing = false;
       fatalError = 'Источник недоступен';
@@ -906,6 +964,7 @@ class PlayerController extends ChangeNotifier {
         '${detail.isEmpty ? '' : ': $detail'}. '
         'Позиция сохранена — попробуйте другой источник или повторите позже.';
     await _saveProgress(force: true);
+    if (_disposed) return;
     notifyListeners();
   }
 
@@ -1030,6 +1089,11 @@ class PlayerController extends ChangeNotifier {
     _maybeAutoSkipIntro();
     _maybeStartAutoNext();
     _updateWatchTicker();
+    if (completed) {
+      _finishScrobbleSession();
+    } else {
+      _maybeScrobbleStart();
+    }
     notifyListeners();
   }
 
@@ -1105,6 +1169,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> pause() async {
+    final wasPlaying = playing;
     await _primary?.pause();
     if (_cueScheduler != null) {
       await _syncCueScheduler();
@@ -1112,6 +1177,7 @@ class PlayerController extends ChangeNotifier {
       await _voice?.pause();
     }
     await _saveProgress(force: true);
+    _maybeScrobblePause(wasPlaying: wasPlaying);
   }
 
   Future<void> togglePlay() async {
@@ -1403,6 +1469,16 @@ class PlayerController extends ChangeNotifier {
   }) async {
     final req = request;
     if (req == null) return;
+    // Vault media must never leave the isolated contour: localization asks the
+    // Hub for subtitles/jobs and caches artifacts in the shared Drift DB.
+    if (req.profileType == 'vault') {
+      const message = 'RU-локализация недоступна для Vault';
+      localizationPhase = LocalizationPhase.failed;
+      localizationError = message;
+      localizationMessage = message;
+      notifyListeners();
+      return;
+    }
     final chosen = mode ?? hub.settings.mode;
     if (chosen == LocalizationMode.off) {
       localizationPhase = LocalizationPhase.idle;
@@ -2327,6 +2403,55 @@ class PlayerController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  // Адаптировано из plezy/lib/widgets/video_controls/widgets/sync_offset_control.dart (docs/11_OPEN_SOURCE_DONORS.md §10)
+  /// Updates the audio delay (clamped to ±5000 ms), persists it and pushes it
+  /// to the active backend immediately.
+  Future<void> setAudioDelay(int milliseconds) async {
+    final next = PlaybackPreferences.clampAudioDelayMs(milliseconds);
+    audioDelayMs = next;
+    playbackPreferences = playbackPreferences.copyWith(audioDelayMs: next);
+    try {
+      await _playbackPreferences.save(playbackPreferences);
+    } catch (_) {}
+    try {
+      await _primary?.setAudioDelay(next);
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Updates the subtitle delay (clamped to ±5000 ms), persists it and pushes
+  /// it to the active backend immediately.
+  Future<void> setSubtitleDelay(int milliseconds) async {
+    final next = PlaybackPreferences.clampSubtitleDelayMs(milliseconds);
+    subtitleDelayMs = next;
+    playbackPreferences = playbackPreferences.copyWith(subtitleDelayMs: next);
+    try {
+      await _playbackPreferences.save(playbackPreferences);
+    } catch (_) {}
+    try {
+      await _primary?.setSubtitleDelay(next);
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Resets both audio and subtitle delays to zero.
+  Future<void> resetDelays() async {
+    audioDelayMs = 0;
+    subtitleDelayMs = 0;
+    playbackPreferences = playbackPreferences.copyWith(
+      audioDelayMs: 0,
+      subtitleDelayMs: 0,
+    );
+    try {
+      await _playbackPreferences.save(playbackPreferences);
+    } catch (_) {}
+    try {
+      await _primary?.setAudioDelay(0);
+      await _primary?.setSubtitleDelay(0);
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
   Future<void> _syncAfrRate(double fps) async {
     final desired = playbackPreferences.afrEnabled
         ? nearestStandardRefreshRate(fps)
@@ -2856,11 +2981,217 @@ class PlayerController extends ChangeNotifier {
     return ordered;
   }
 
+  // --------------------------------------------------------------- scrobbling
+
+  /// Whether the request is eligible for scrobbling: never for Kids or
+  /// trailers, and only when the card has an IMDb or TMDB identifier.
+  bool _scrobbleEligible(PlaybackRequest req) {
+    if (req.profileType == 'kids' || req.profileType == 'vault') return false;
+    final card = req.card;
+    if (card.id.startsWith('trailer:') ||
+        card.id.startsWith('vault:') ||
+        card.category == 'vault') {
+      return false;
+    }
+    return card.imdbId.trim().isNotEmpty || (card.tmdbId ?? 0) > 0;
+  }
+
+  Future<ScrobbleStatus> _defaultScrobbleStatus() async {
+    if (!hub.settings.hasConnection) return const ScrobbleStatus();
+    try {
+      return await api.scrobbleStatus(hub.settings);
+    } catch (_) {
+      return const ScrobbleStatus();
+    }
+  }
+
+  Future<ScrobbleResult> _defaultScrobbleSend(ScrobbleRequest request) async {
+    if (!hub.settings.hasConnection) {
+      return const ScrobbleResult(skipped: true, reason: 'not_configured');
+    }
+    try {
+      return await api.scrobble(hub.settings, request);
+    } catch (_) {
+      return const ScrobbleResult();
+    }
+  }
+
+  /// Resolves the configured scrobbling provider once per controller: prefers
+  /// Trakt when configured, falls back to Shikimori, otherwise `null`.
+  Future<String?> _resolveScrobbleProvider() {
+    final cached = _scrobbleProviderFuture;
+    if (cached != null) return cached;
+    final future = _loadScrobbleProvider();
+    _scrobbleProviderFuture = future;
+    return future;
+  }
+
+  Future<String?> _loadScrobbleProvider() async {
+    try {
+      final status = await (scrobbleStatusProvider ?? _defaultScrobbleStatus)();
+      if (!status.enabled) return null;
+      if (status.isConfigured('trakt')) return 'trakt';
+      if (status.isConfigured('shikimori')) return 'shikimori';
+    } catch (_) {
+      // Scrobbling must never affect playback.
+    }
+    return null;
+  }
+
+  double _scrobbleProgressValue(Duration current, Duration total) {
+    if (total <= Duration.zero) return 0;
+    final value = current.inMilliseconds / total.inMilliseconds * 100;
+    if (!value.isFinite) return 0;
+    return (value.clamp(0.0, 100.0) * 100).round() / 100;
+  }
+
+  /// Extracts the Shikimori anime id from cards produced by the Shikimori
+  /// provider (`shikimori:<id>` media ids or source URLs).
+  static int _shikimoriIdFromCard(MediaCard card) {
+    for (final raw in <String>[card.id, card.sourceUrl]) {
+      final value = raw.trim().toLowerCase();
+      if (!value.startsWith('shikimori:')) continue;
+      final tail = value.substring('shikimori:'.length).split(':').first;
+      final parsed = int.tryParse(tail.split('/').first);
+      if (parsed != null && parsed > 0) return parsed;
+    }
+    return 0;
+  }
+
+  ScrobbleRequest _buildScrobbleRequest({
+    required PlaybackRequest req,
+    required String provider,
+    required String action,
+    required Duration current,
+    required Duration total,
+  }) {
+    final card = req.card;
+    final isEpisode =
+        (req.season > 0 && req.episode > 0) ||
+        _episodeMediaTypes.contains(card.mediaType);
+    return ScrobbleRequest(
+      provider: provider,
+      action: action,
+      mediaType: isEpisode ? 'episode' : 'movie',
+      title: card.title,
+      year: card.year > 0 ? card.year : 0,
+      imdbId: card.imdbId.trim(),
+      tmdbId: card.tmdbId ?? 0,
+      season: req.season > 0 ? req.season : 0,
+      episode: req.episode > 0 ? req.episode : 0,
+      progress: _scrobbleProgressValue(current, total),
+      duration: total > Duration.zero ? total.inSeconds : 0,
+      shikimoriId: provider == 'shikimori' ? _shikimoriIdFromCard(card) : 0,
+    );
+  }
+
+  Future<void> _dispatchScrobble({
+    required PlaybackRequest req,
+    required String action,
+    required Duration current,
+    required Duration total,
+  }) async {
+    try {
+      final provider = await _resolveScrobbleProvider();
+      if (provider == null) return;
+      final request = _buildScrobbleRequest(
+        req: req,
+        provider: provider,
+        action: action,
+        current: current,
+        total: total,
+      );
+      final sender = scrobbleSender;
+      if (sender != null) {
+        await sender(request);
+      } else {
+        await _defaultScrobbleSend(request);
+      }
+    } catch (_) {
+      // Fire-and-forget: scrobbling errors never affect playback.
+    }
+  }
+
+  void _maybeScrobbleStart() {
+    if (_disposed) return;
+    if (_scrobbleStartRequested || _scrobbleStopped) return;
+    if (!playbackPreferences.scrobblingEnabled) return;
+    if (!playing || buffering || completed) return;
+    if (position <= const Duration(seconds: 2)) return;
+    final req = request;
+    if (req == null || !_scrobbleEligible(req)) return;
+    _scrobbleStartRequested = true;
+    unawaited(
+      _dispatchScrobble(
+        req: req,
+        action: 'start',
+        current: position,
+        total: duration,
+      ),
+    );
+  }
+
+  void _maybeScrobblePause({required bool wasPlaying}) {
+    if (_disposed || !wasPlaying) return;
+    if (!_scrobbleStartRequested || _scrobbleStopped) return;
+    if (!playbackPreferences.scrobblingEnabled) return;
+    final req = request;
+    if (req == null || !_scrobbleEligible(req)) return;
+    final now = _clock();
+    final last = _lastScrobblePauseAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 5)) {
+      return;
+    }
+    _lastScrobblePauseAt = now;
+    unawaited(
+      _dispatchScrobble(
+        req: req,
+        action: 'pause',
+        current: position,
+        total: duration,
+      ),
+    );
+  }
+
+  /// Sends the final `stop` report once for the active media (completion,
+  /// source switch, opening another title or dispose).
+  void _finishScrobbleSession() {
+    if (!_scrobbleStartRequested || _scrobbleStopped) return;
+    _scrobbleStopped = true;
+    _scrobbleStartRequested = false;
+    final req = request;
+    if (req == null ||
+        !playbackPreferences.scrobblingEnabled ||
+        !_scrobbleEligible(req)) {
+      return;
+    }
+    unawaited(
+      _dispatchScrobble(
+        req: req,
+        action: 'stop',
+        current: position,
+        total: duration,
+      ),
+    );
+  }
+
+  void _resetScrobbleSessionState() {
+    _scrobbleStartRequested = false;
+    _scrobbleStopped = false;
+    _lastScrobblePauseAt = null;
+  }
+
+  void _restartScrobbleForNewSource() {
+    _finishScrobbleSession();
+    _resetScrobbleSessionState();
+  }
+
   // --------------------------------------------------------------- dispose
 
   @override
   void dispose() {
     if (_disposed) return;
+    _finishScrobbleSession();
     _disposed = true;
     _locGeneration++;
     _openGeneration++;

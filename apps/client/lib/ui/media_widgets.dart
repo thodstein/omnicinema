@@ -153,22 +153,22 @@ class _PosterArtworkState extends State<PosterArtwork> {
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      stops: [0.55, 1.0],
+                      stops: [0.45, 0.78, 1.0],
                       colors: OmniTheme.posterScrimColors,
                     ),
                   ),
                 ),
               if (showRating && rating > 0)
                 Positioned(
-                  top: 6,
-                  left: 6,
+                  top: 7,
+                  left: 7,
                   child: _ArtworkBadge(
                     palette: palette,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 3,
+                      horizontal: 8,
+                      vertical: 4,
                     ),
-                    radius: OmniRadii.badge,
+                    radius: OmniRadii.pill,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -177,14 +177,15 @@ class _PosterArtworkState extends State<PosterArtwork> {
                           size: 13,
                           color: palette.ratingStar,
                         ),
-                        const SizedBox(width: 2),
+                        const SizedBox(width: 3),
                         Text(
                           rating.toStringAsFixed(1),
                           style: TextStyle(
                             color: palette.badgeForeground,
                             fontSize: 11,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w800,
                             height: 1.0,
+                            letterSpacing: 0.1,
                             fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
@@ -194,23 +195,23 @@ class _PosterArtworkState extends State<PosterArtwork> {
                 ),
               if (showAgeBadge && ageLabel.isNotEmpty)
                 Positioned(
-                  top: 6,
-                  right: 6,
+                  top: 7,
+                  right: 7,
                   child: _ArtworkBadge(
                     palette: palette,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 2,
+                      horizontal: 6,
+                      vertical: 3,
                     ),
-                    radius: 6,
+                    radius: OmniRadii.badge,
                     child: Text(
                       ageLabel,
                       style: TextStyle(
-                        color: palette.badgeForeground.withValues(alpha: 0.88),
+                        color: palette.badgeForeground.withValues(alpha: 0.9),
                         fontSize: 10,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w800,
                         height: 1.0,
-                        letterSpacing: 0.2,
+                        letterSpacing: 0.3,
                       ),
                     ),
                   ),
@@ -238,14 +239,11 @@ class _PosterArtworkState extends State<PosterArtwork> {
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       borderRadius: borderRadius,
-                      border: Border.all(
-                        color: palette.posterBorder,
-                        width: 0.8,
-                      ),
+                      border: Border.all(color: palette.posterBorder, width: 1),
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.34],
+                        stops: const [0.0, 0.38],
                         colors: [
                           palette.posterSheen,
                           palette.posterSheen.withValues(alpha: 0),
@@ -367,6 +365,13 @@ class _ArtworkBadge extends StatelessWidget {
         color: palette.badgeBackground,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: palette.badgeBorder, width: 0.8),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: palette.panelShadow.withValues(alpha: 0.45),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
       child: child,
     );
@@ -470,7 +475,7 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
     final ringColor = _focused
         ? palette.focusRing
         : hoveredInteractive
-        ? theme.colorScheme.primary.withValues(alpha: 0.55)
+        ? theme.colorScheme.primary.withValues(alpha: 0.62)
         : Colors.transparent;
     final displayGlow = _focused
         ? OmniTheme.focusGlow(palette)
@@ -478,10 +483,11 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
         ? <BoxShadow>[
             BoxShadow(
               color: theme.colorScheme.primary.withValues(
-                alpha: widget.highlight ? 0.38 : 0.26,
+                alpha: widget.highlight ? 0.42 : 0.30,
               ),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
+              blurRadius: 22,
+              offset: const Offset(0, 8),
+              spreadRadius: -4,
             ),
           ]
         : null;
@@ -497,9 +503,9 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
           if (_focused != value) setState(() => _focused = value);
         },
         child: AnimatedScale(
-          scale: _focused ? 1.035 : (hoveredInteractive ? 1.02 : 1.0),
+          scale: _focused ? 1.045 : (hoveredInteractive ? 1.025 : 1.0),
           duration: OmniMotion.fast,
-          curve: OmniMotion.standard,
+          curve: OmniMotion.emphasized,
           alignment: Alignment.center,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -557,14 +563,15 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
                     ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Text(
                 widget.card.title,
                 maxLines: widget.titleMaxLines,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontWeight: FontWeight.w700,
-                  height: 1.25,
+                  letterSpacing: -0.1,
+                  height: 1.28,
                 ),
               ),
               if (widget.meta != null && widget.meta!.trim().isNotEmpty) ...[
@@ -599,6 +606,10 @@ class _RankBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = OmniTheme.paletteOf(context);
+    final scheme = Theme.of(context).colorScheme;
+    final base = Color.lerp(scheme.primaryContainer, Colors.black, 0.38)!;
+    final deep = Color.lerp(scheme.surfaceContainerLowest, Colors.black, 0.3)!;
     return Semantics(
       label: 'Место $rank',
       container: true,
@@ -606,38 +617,39 @@ class _RankBadge extends StatelessWidget {
         child: MediaQuery.withClampedTextScaling(
           maxScaleFactor: 1.3,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: const BoxDecoration(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+            decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: <Color>[Color(0xFF3A2470), Color(0xFF121321)],
+                colors: <Color>[base, deep],
               ),
               borderRadius: BorderRadius.only(
-                topRight: Radius.circular(OmniRadii.badge),
+                topRight: const Radius.circular(OmniRadii.badge),
                 bottomLeft: Radius.circular(OmniTheme.posterRadius),
               ),
-              border: Border.fromBorderSide(
-                BorderSide(color: Color(0x99FFC17D), width: 1),
+              border: Border.all(
+                color: palette.focusRing.withValues(alpha: 0.6),
+                width: 1,
               ),
               boxShadow: <BoxShadow>[
                 BoxShadow(
-                  color: Color(0x99000000),
-                  blurRadius: 8,
-                  offset: Offset(0, 2),
+                  color: palette.panelShadow.withValues(alpha: 0.6),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
                 ),
               ],
             ),
             child: Text(
               '$rank',
-              style: const TextStyle(
-                color: Color(0xFFFFD08A),
+              style: TextStyle(
+                color: palette.ratingStar,
                 fontSize: 22,
                 fontWeight: FontWeight.w900,
                 height: 1.0,
                 letterSpacing: -0.5,
-                fontFeatures: [FontFeature.tabularFigures()],
-                shadows: <Shadow>[
+                fontFeatures: const [FontFeature.tabularFigures()],
+                shadows: const <Shadow>[
                   Shadow(color: Color(0xCC000000), blurRadius: 4),
                 ],
               ),
@@ -675,8 +687,8 @@ class SectionHeader extends StatelessWidget {
       children: [
         Container(
           width: 4,
-          height: 18,
-          margin: const EdgeInsets.only(right: 10),
+          height: 22,
+          margin: const EdgeInsets.only(right: 12),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(OmniRadii.pill),
             gradient: LinearGradient(
@@ -684,6 +696,13 @@ class SectionHeader extends StatelessWidget {
               end: Alignment.bottomCenter,
               colors: [theme.colorScheme.secondary, theme.colorScheme.primary],
             ),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: theme.colorScheme.primary.withValues(alpha: 0.32),
+                blurRadius: 10,
+                spreadRadius: -2,
+              ),
+            ],
           ),
         ),
         Expanded(
@@ -699,18 +718,20 @@ class SectionHeader extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w800,
+                    letterSpacing: -0.25,
                   ),
                 ),
               ),
               if (subtitle != null && subtitle!.trim().isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(top: 2),
+                  padding: const EdgeInsets.only(top: 3),
                   child: Text(
                     subtitle!,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
+                      letterSpacing: 0.1,
                     ),
                   ),
                 ),
@@ -904,16 +925,24 @@ class CardSourceBadge extends StatelessWidget {
         child: MediaQuery.withClampedTextScaling(
           maxScaleFactor: 1.3,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
             decoration: BoxDecoration(
               color: theme.colorScheme.surfaceContainerHighest.withValues(
-                alpha: 0.92,
+                alpha: 0.90,
               ),
-              borderRadius: BorderRadius.circular(OmniRadii.badge),
+              borderRadius: BorderRadius.circular(OmniRadii.pill),
               border: Border.all(
-                color: accent.withValues(alpha: 0.6),
-                width: 0.8,
+                color: accent.withValues(alpha: 0.62),
+                width: 0.9,
               ),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: OmniTheme.paletteOf(context).panelShadow
+                      .withValues(alpha: 0.4),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -930,7 +959,7 @@ class CardSourceBadge extends StatelessWidget {
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.onSurface,
                       fontSize: 10,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w800,
                       height: 1.0,
                     ),
                   ),
@@ -964,17 +993,17 @@ class MetaBadge extends StatelessWidget {
     final theme = Theme.of(context);
     final fg = color ?? theme.colorScheme.onSurfaceVariant;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: filled
             ? fg.withValues(alpha: 0.18)
             : theme.colorScheme.surfaceContainerHigh.withValues(alpha: 0.82),
-        borderRadius: BorderRadius.circular(OmniRadii.badge),
+        borderRadius: BorderRadius.circular(OmniRadii.pill),
         border: Border.all(
           color: filled
-              ? fg.withValues(alpha: 0.4)
-              : theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
-          width: 0.8,
+              ? fg.withValues(alpha: 0.42)
+              : theme.colorScheme.outlineVariant.withValues(alpha: 0.65),
+          width: 0.9,
         ),
       ),
       child: Row(

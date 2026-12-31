@@ -6,9 +6,11 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/hub_models.dart';
 import '../localization/localization_models.dart';
 import 'external_player.dart';
+import 'mini_player_controller.dart';
 import 'pip_platform.dart';
 import 'playback_backend.dart';
 import 'player_controller.dart';
+import 'syncplay_session.dart';
 import 'system_brightness.dart';
 
 /// Full-screen adaptive player UI (touch gestures, desktop hotkeys, D-Pad
@@ -21,6 +23,8 @@ class PlayerScreen extends StatefulWidget {
     this.pipPlatform = const MethodChannelPipPlatform(),
     this.systemBrightness = const MethodChannelSystemBrightness(),
     this.externalPlayer,
+    this.miniPlayer,
+    this.syncPlaySessionFactory,
   });
 
   final PlayerController controller;
@@ -30,6 +34,14 @@ class PlayerScreen extends StatefulWidget {
 
   /// Optional override for launching the current stream in mpv/VLC on Desktop.
   final ExternalPlayerLauncher? externalPlayer;
+
+  /// When provided, the controls offer "Свернуть в мини-плеер": playback keeps
+  /// running in the attached controller instead of being disposed with the
+  /// screen.
+  final MiniPlayerController? miniPlayer;
+
+  /// Optional factory for tests to inject a [SyncPlaySession].
+  final SyncPlaySession Function()? syncPlaySessionFactory;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -49,13 +61,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _pipSupported = false;
   bool _systemBrightnessActive = false;
   bool _controlsLocked = false;
+  bool _keepControllerAlive = false;
+  SyncPlaySession? _syncPlaySession;
   late final ExternalPlayerLauncher _externalPlayer;
 
   PlayerController get _c => widget.controller;
 
+  bool get _isTrailer => _c.card?.id.startsWith('trailer:') == true;
+
   @override
   void initState() {
     super.initState();
+    _keepControllerAlive = false;
     _externalPlayer = widget.externalPlayer ?? createExternalPlayerLauncher();
     _c.addListener(_onControllerChanged);
     _wasPlaying = _c.playing;
@@ -72,6 +89,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _c.removeListener(_onControllerChanged);
     _hideTimer?.cancel();
     _feedbackTimer?.cancel();
+    final session = _syncPlaySession;
+    _syncPlaySession = null;
+    if (session != null) {
+      unawaited(session.leave());
+      session.dispose();
+    }
     _rootFocus.dispose();
     _playFocus.dispose();
     if (_immersive) {
@@ -80,7 +103,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (_systemBrightnessActive) {
       unawaited(widget.systemBrightness.reset());
     }
-    _c.dispose();
+    if (!_keepControllerAlive) {
+      _c.dispose();
+    }
     super.dispose();
   }
 
@@ -104,6 +129,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _hideTimer?.cancel();
       if (!_controlsVisible) setState(() => _controlsVisible = true);
     }
+    _syncPlaySession?.onControllerChanged();
   }
 
   void _scheduleHide() {
@@ -309,6 +335,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               if (!_controlsLocked && _c.autoNextCountdown >= 0)
                                 _buildAutoNextBanner(context),
                               if (!_controlsLocked &&
+                                  !_isTrailer &&
                                   (_c.activeIntro != null ||
                                       _c.activeCredits != null))
                                 _buildSkipButtons(context),
@@ -1087,12 +1114,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             label: 'Дорожки',
                             onPressed: () => _openTracksSheet(context),
                           ),
-                          _controlButton(
-                            icon: Icons.translate,
-                            label: 'RU-локализация',
-                            onPressed: () => _openLocalizationSheet(context),
-                          ),
-                          if (c.request?.profileType != 'vault')
+                          if (!_isTrailer && c.request?.profileType != 'vault')
+                            _controlButton(
+                              icon: Icons.translate,
+                              label: 'RU-локализация',
+                              onPressed: () => _openLocalizationSheet(context),
+                            ),
+                          if (!_isTrailer && c.request?.profileType != 'vault')
                             _controlButton(
                               icon: Icons.content_cut,
                               label: 'Метки',
@@ -1162,6 +1190,37 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             onPressed: () =>
                                 unawaited(_openHotkeysSheet(context)),
                           ),
+                          _controlButton(
+                            key: const ValueKey('player-delay-button'),
+                            icon: Icons.sync,
+                            label: 'Синхр.',
+                            tooltip: 'Задержка звука и субтитров',
+                            onPressed: () =>
+                                unawaited(_openDelaySheet(context)),
+                          ),
+                          if (c.request?.profileType != 'vault' &&
+                              c.request?.profileType != 'kids')
+                            _controlButton(
+                              key: const ValueKey('player-syncplay-button'),
+                              icon: Icons.groups_outlined,
+                              label: 'SyncPlay',
+                              tooltip: 'Совместный просмотр (SyncPlay)',
+                              onPressed: () =>
+                                  unawaited(_openSyncPlaySheet(context)),
+                            ),
+                          if (widget.miniPlayer != null &&
+                              c.playbackPreferences.miniPlayerEnabled &&
+                              (c.request?.profileType ?? 'standard') ==
+                                  'standard' &&
+                              (c.activePlaybackUrl.isNotEmpty ||
+                                  c.request != null))
+                            _controlButton(
+                              key: const ValueKey('player-minimize-button'),
+                              icon: Icons.picture_in_picture_alt_outlined,
+                              label: 'Свернуть',
+                              tooltip: 'Свернуть в мини-плеер',
+                              onPressed: _minimizeToMiniPlayer,
+                            ),
                         ],
                       ),
                     ),
@@ -1176,18 +1235,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Widget _controlButton({
+    Key? key,
     required IconData icon,
     required String label,
     required VoidCallback onPressed,
+    String? tooltip,
   }) {
+    final button = TextButton.icon(
+      key: key,
+      style: TextButton.styleFrom(foregroundColor: Colors.white),
+      onPressed: onPressed,
+      icon: Icon(icon, size: 20),
+      label: Text(label),
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
-      child: TextButton.icon(
-        style: TextButton.styleFrom(foregroundColor: Colors.white),
-        onPressed: onPressed,
-        icon: Icon(icon, size: 20),
-        label: Text(label),
-      ),
+      child: tooltip == null
+          ? button
+          : Tooltip(message: tooltip, child: button),
     );
   }
 
@@ -1638,6 +1703,302 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ),
     );
     _showControls();
+  }
+
+  void _minimizeToMiniPlayer() {
+    final mini = widget.miniPlayer;
+    if (mini == null) return;
+    // Only the standard profile may keep a session alive over the shell:
+    // Vault media (18+) and Kids sessions must not leak into the mini-player.
+    if ((_c.request?.profileType ?? 'standard') != 'standard') return;
+    if (!_c.playbackPreferences.miniPlayerEnabled) return;
+    _hideTimer?.cancel();
+    _keepControllerAlive = true;
+    mini.attach(_c);
+    Navigator.of(context).maybePop();
+  }
+
+  // Адаптировано из plezy/lib/widgets/video_controls/widgets/sync_offset_control.dart (docs/11_OPEN_SOURCE_DONORS.md §10)
+  static String _formatDelayValue(int milliseconds) {
+    if (milliseconds == 0) return '+0 мс';
+    final sign = milliseconds > 0 ? '+' : '−';
+    return '$sign${milliseconds.abs()} мс';
+  }
+
+  Future<void> _openDelaySheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Задержка звука и субтитров',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Сдвигайте звук или субтитры, если они не совпадают с '
+                    'видео. Шаг — 50 мс.',
+                  ),
+                  const SizedBox(height: 12),
+                  _buildDelayRow(
+                    title: 'Звук',
+                    valueMs: _c.audioDelayMs,
+                    keyPrefix: 'player-delay-audio',
+                    onChanged: _c.setAudioDelay,
+                  ),
+                  const SizedBox(height: 10),
+                  _buildDelayRow(
+                    title: 'Субтитры',
+                    valueMs: _c.subtitleDelayMs,
+                    keyPrefix: 'player-delay-sub',
+                    onChanged: _c.setSubtitleDelay,
+                  ),
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('player-delay-reset'),
+                      onPressed: () => unawaited(_c.resetDelays()),
+                      icon: const Icon(Icons.restart_alt),
+                      label: const Text('Сбросить'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    _showControls();
+  }
+
+  Widget _buildDelayRow({
+    required String title,
+    required int valueMs,
+    required String keyPrefix,
+    required Future<void> Function(int) onChanged,
+  }) {
+    final compactStyle = OutlinedButton.styleFrom(
+      minimumSize: const Size(64, 40),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+    );
+    return Row(
+      children: [
+        SizedBox(
+          width: 76,
+          child: Text(
+            title,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        Expanded(
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              OutlinedButton(
+                key: ValueKey('$keyPrefix-minus'),
+                style: compactStyle,
+                onPressed: () => unawaited(onChanged(valueMs - 50)),
+                child: const Text('−50 мс'),
+              ),
+              SizedBox(
+                width: 80,
+                child: Text(
+                  _formatDelayValue(valueMs),
+                  key: ValueKey('$keyPrefix-value'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              OutlinedButton(
+                key: ValueKey('$keyPrefix-plus'),
+                style: compactStyle,
+                onPressed: () => unawaited(onChanged(valueMs + 50)),
+                child: const Text('+50 мс'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  SyncPlaySession _ensureSyncPlaySession() {
+    final existing = _syncPlaySession;
+    if (existing != null) return existing;
+    final factory = widget.syncPlaySessionFactory;
+    final session = factory != null
+        ? factory()
+        : SyncPlaySession(
+            api: _c.api,
+            settings: () => _c.hub.settings,
+            controller: () => _c,
+          );
+    _syncPlaySession = session;
+    return session;
+  }
+
+  // Адаптировано из plezy/lib/watch_together/widgets/watch_session_sheet.dart (docs/11_OPEN_SOURCE_DONORS.md §10)
+  Future<void> _openSyncPlaySheet(BuildContext context) async {
+    _hideTimer?.cancel();
+    if (widget.syncPlaySessionFactory == null &&
+        !_c.hub.settings.hasConnection) {
+      _showSnack('Hub не настроен — совместный просмотр недоступен');
+      _showControls();
+      return;
+    }
+    final session = _ensureSyncPlaySession();
+    final codeController = TextEditingController();
+    Future<void> submitJoin() async {
+      await session.joinRoom(codeController.text);
+    }
+
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (sheetContext) => AnimatedBuilder(
+          animation: session,
+          builder: (context, _) {
+            final theme = Theme.of(context);
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.viewInsetsOf(context).bottom,
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Совместный просмотр',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Создайте комнату или введите код, чтобы смотреть '
+                        'вместе. Ведущий управляет воспроизведением, '
+                        'остальные синхронизируются автоматически.',
+                      ),
+                      if (session.error != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          session.error!,
+                          key: const ValueKey('syncplay-error'),
+                          style: TextStyle(color: theme.colorScheme.error),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      if (!session.active) ...[
+                        FilledButton.icon(
+                          key: const ValueKey('syncplay-create-button'),
+                          onPressed: () => unawaited(session.createRoom()),
+                          icon: const Icon(Icons.add),
+                          label: const Text('Создать комнату'),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          key: const ValueKey('syncplay-room-field'),
+                          controller: codeController,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: const InputDecoration(
+                            labelText: 'Код комнаты',
+                            hintText: 'Например, ABC123',
+                            border: OutlineInputBorder(),
+                          ),
+                          onSubmitted: (_) => unawaited(submitJoin()),
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('syncplay-join-button'),
+                          onPressed: () => unawaited(submitJoin()),
+                          icon: const Icon(Icons.login),
+                          label: const Text('Присоединиться'),
+                        ),
+                      ] else ...[
+                        Center(
+                          child: Column(
+                            children: [
+                              Text(
+                                'Код комнаты',
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              SelectableText(
+                                session.roomId ?? '',
+                                key: const ValueKey('syncplay-room-code'),
+                                style: theme.textTheme.displaySmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 6,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                session.statusLabel,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Участники: ${session.members}',
+                                style: theme.textTheme.bodyMedium,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          key: const ValueKey('syncplay-leave-button'),
+                          onPressed: () => unawaited(session.leave()),
+                          icon: const Icon(Icons.logout),
+                          label: const Text('Выйти'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    } finally {
+      codeController.dispose();
+      if (!session.active && identical(_syncPlaySession, session)) {
+        _syncPlaySession = null;
+        session.dispose();
+      }
+      _showControls();
+    }
   }
 
   Future<void> _openLocalizationSheet(BuildContext context) async {

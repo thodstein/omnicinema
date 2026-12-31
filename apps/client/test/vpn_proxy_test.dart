@@ -499,12 +499,12 @@ void main() {
       await tester.tap(find.text('Поток с VPN'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
-        find.text('Смотреть'),
+        find.byKey(const ValueKey('stream-play-0')),
         200,
         scrollable: find.byType(Scrollable).last,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Смотреть'));
+      await tester.tap(find.byKey(const ValueKey('stream-play-0')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 

@@ -14,6 +14,34 @@ double _asDouble(dynamic value) {
 
 String _asString(dynamic value) => value == null ? '' : value.toString();
 
+bool _asBool(dynamic value) {
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  if (value is String) {
+    final lower = value.trim().toLowerCase();
+    return lower == 'true' || lower == '1' || lower == 'yes';
+  }
+  return false;
+}
+
+Map<String, dynamic>? _asJsonMap(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) {
+    return value.map((key, item) => MapEntry(key.toString(), item));
+  }
+  return null;
+}
+
+List<Map<String, dynamic>> _asJsonMapList(dynamic value) {
+  if (value is! List) return const [];
+  final out = <Map<String, dynamic>>[];
+  for (final item in value) {
+    final map = _asJsonMap(item);
+    if (map != null) out.add(map);
+  }
+  return out;
+}
+
 class MediaCard {
   const MediaCard({
     required this.id,
@@ -124,6 +152,33 @@ class MediaCard {
           .where((e) => e.isNotEmpty)
           .toList(growable: false),
     );
+  }
+
+  /// Inverse of [MediaCard.fromJson]; keeps the Hub API JSON key names so a
+  /// `MediaCard.fromJson(card.toJson())` round-trip preserves every field.
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'media_type': mediaType,
+      'category': category,
+      'title': title,
+      'tmdb_id': tmdbId,
+      'kp_id': kpId,
+      'imdb_id': imdbId,
+      'original_title': originalTitle,
+      'year': year,
+      'rating_tmdb': ratingTmdb,
+      'rating_kp': ratingKp,
+      'rating': rating,
+      'rating_source': ratingSource,
+      'poster_url': posterUrl,
+      'backdrop_url': backdropUrl,
+      'overview': overview,
+      'genres': List<String>.from(genres),
+      'age_rating': ageRating,
+      'source_url': sourceUrl,
+      'ai_engine_tags': List<String>.from(aiEngineTags),
+    };
   }
 }
 
@@ -440,6 +495,476 @@ class TorrentStreamResult {
       cacheStats: stats is Map<String, dynamic>
           ? TorrentCacheStats.fromJson(stats)
           : null,
+    );
+  }
+}
+
+/// Season of a series with its episode list (`/catalog/seasons`).
+class MediaSeason {
+  const MediaSeason({
+    required this.seasonNumber,
+    this.name = '',
+    this.episodeCount = 0,
+    this.airDate = '',
+    this.posterUrl = '',
+    this.episodes = const [],
+  });
+
+  final int seasonNumber;
+  final String name;
+  final int episodeCount;
+  final String airDate;
+  final String posterUrl;
+  final List<MediaEpisode> episodes;
+
+  factory MediaSeason.fromJson(Map<String, dynamic> json) {
+    return MediaSeason(
+      seasonNumber: _asInt(json['season_number']) ?? 0,
+      name: _asString(json['name']),
+      episodeCount: _asInt(json['episode_count']) ?? 0,
+      airDate: _asString(json['air_date']),
+      posterUrl: _asString(json['poster_url']),
+      episodes: _asJsonMapList(json['episodes'])
+          .map(MediaEpisode.fromJson)
+          .toList(growable: false),
+    );
+  }
+}
+
+/// Single episode of a [MediaSeason].
+class MediaEpisode {
+  const MediaEpisode({
+    required this.seasonNumber,
+    required this.episodeNumber,
+    this.name = '',
+    this.overview = '',
+    this.airDate = '',
+    this.stillUrl = '',
+    this.runtime = 0,
+    this.rating = 0,
+  });
+
+  final int seasonNumber;
+  final int episodeNumber;
+  final String name;
+  final String overview;
+  final String airDate;
+  final String stillUrl;
+  final int runtime;
+
+  /// Episode rating (TMDB-like 0..10 scale), 0 when unknown.
+  final double rating;
+
+  factory MediaEpisode.fromJson(Map<String, dynamic> json) {
+    return MediaEpisode(
+      seasonNumber: _asInt(json['season_number']) ?? 0,
+      episodeNumber: _asInt(json['episode_number']) ?? 0,
+      name: _asString(json['name']),
+      overview: _asString(json['overview']),
+      airDate: _asString(json['air_date']),
+      stillUrl: _asString(json['still_url']),
+      runtime: _asInt(json['runtime']) ?? 0,
+      rating: _asDouble(json['rating']),
+    );
+  }
+}
+
+/// Trailer/featurette/clip attached to a title (`/catalog/videos`).
+class MediaVideo {
+  const MediaVideo({
+    required this.key,
+    this.name = '',
+    this.site = '',
+    this.type = '',
+    this.official = false,
+    this.language = '',
+    this.publishedAt = '',
+  });
+
+  final String key;
+  final String name;
+  final String site;
+  final String type;
+  final bool official;
+  final String language;
+  final String publishedAt;
+
+  factory MediaVideo.fromJson(Map<String, dynamic> json) {
+    return MediaVideo(
+      key: _asString(json['key']),
+      name: _asString(json['name']),
+      site: _asString(json['site']),
+      type: _asString(json['type']),
+      official: _asBool(json['official']),
+      language: _asString(json['language']),
+      publishedAt: _asString(json['published_at']),
+    );
+  }
+}
+
+/// Person (actor/director) search result (`/catalog/people?q=`).
+class MediaPerson {
+  const MediaPerson({
+    required this.id,
+    this.name = '',
+    this.profileUrl = '',
+    this.knownForDepartment = '',
+    this.knownFor = const [],
+  });
+
+  final int id;
+  final String name;
+  final String profileUrl;
+  final String knownForDepartment;
+  final List<String> knownFor;
+
+  factory MediaPerson.fromJson(Map<String, dynamic> json) {
+    return MediaPerson(
+      id: _asInt(json['id']) ?? 0,
+      name: _asString(json['name']),
+      profileUrl: _asString(json['profile_url']),
+      knownForDepartment: _asString(json['known_for_department']),
+      knownFor: _asStringList(json['known_for']),
+    );
+  }
+}
+
+/// Person details together with their works (`/catalog/people?id=`).
+class PersonWorks {
+  const PersonWorks({this.person, this.items = const []});
+
+  final MediaPerson? person;
+  final List<MediaCard> items;
+
+  bool get isEmpty => person == null && items.isEmpty;
+  bool get isNotEmpty => !isEmpty;
+
+  factory PersonWorks.fromJson(Map<String, dynamic> json) {
+    final rawPerson = _asJsonMap(json['person']);
+    return PersonWorks(
+      person: rawPerson == null ? null : MediaPerson.fromJson(rawPerson),
+      items: _asJsonMapList(json['items'])
+          .map(MediaCard.fromJson)
+          .toList(growable: false),
+    );
+  }
+}
+
+/// Request entry of `/catalog/schedule` (one followed show).
+class ScheduleShowRequest {
+  const ScheduleShowRequest({
+    required this.title,
+    this.year = 0,
+    this.mediaId = '',
+  });
+
+  final String title;
+  final int year;
+  final String mediaId;
+
+  Map<String, dynamic> toJson() {
+    final map = <String, dynamic>{'title': title.trim()};
+    if (year > 0) map['year'] = year;
+    if (mediaId.trim().isNotEmpty) map['media_id'] = mediaId.trim();
+    return map;
+  }
+}
+
+/// Upcoming episode of a followed show (`/catalog/schedule`).
+class ScheduleEpisode {
+  const ScheduleEpisode({
+    required this.showTitle,
+    required this.mediaId,
+    required this.season,
+    required this.episode,
+    this.name = '',
+    this.airdate = '',
+    this.airtime = '',
+    this.network = '',
+    this.imageUrl = '',
+    this.overview = '',
+  });
+
+  final String showTitle;
+  final String mediaId;
+  final int season;
+  final int episode;
+  final String name;
+  final String airdate;
+  final String airtime;
+  final String network;
+  final String imageUrl;
+  final String overview;
+
+  factory ScheduleEpisode.fromJson(Map<String, dynamic> json) {
+    return ScheduleEpisode(
+      showTitle: _asString(json['show_title']),
+      mediaId: _asString(json['media_id']),
+      season: _asInt(json['season']) ?? 0,
+      episode: _asInt(json['episode']) ?? 0,
+      name: _asString(json['name']),
+      airdate: _asString(json['airdate']),
+      airtime: _asString(json['airtime']),
+      network: _asString(json['network']),
+      imageUrl: _asString(json['image_url']),
+      overview: _asString(json['overview']),
+    );
+  }
+}
+
+/// Episode release calendar plus popular titles (`/catalog/schedule`).
+class ScheduleResult {
+  const ScheduleResult({
+    this.from = '',
+    this.days = 0,
+    this.episodes = const [],
+    this.popular = const [],
+  });
+
+  final String from;
+  final int days;
+  final List<ScheduleEpisode> episodes;
+  final List<MediaCard> popular;
+
+  bool get isEmpty => episodes.isEmpty && popular.isEmpty;
+  bool get isNotEmpty => !isEmpty;
+
+  factory ScheduleResult.fromJson(Map<String, dynamic> json) {
+    return ScheduleResult(
+      from: _asString(json['from']),
+      days: _asInt(json['days']) ?? 0,
+      episodes: _asJsonMapList(json['episodes'])
+          .map(ScheduleEpisode.fromJson)
+          .toList(growable: false),
+      popular: _asJsonMapList(json['popular'])
+          .map(MediaCard.fromJson)
+          .toList(growable: false),
+    );
+  }
+}
+
+/// Configured state of one scrobble provider (`/scrobble/status`).
+class ScrobbleProviderStatus {
+  const ScrobbleProviderStatus({required this.id, this.configured = false});
+
+  final String id;
+  final bool configured;
+
+  factory ScrobbleProviderStatus.fromJson(Map<String, dynamic> json) {
+    return ScrobbleProviderStatus(
+      id: _asString(json['id']),
+      configured: _asBool(json['configured']),
+    );
+  }
+}
+
+/// Scrobble capabilities of the Hub (`/scrobble/status`).
+class ScrobbleStatus {
+  const ScrobbleStatus({this.enabled = false, this.providers = const []});
+
+  final bool enabled;
+  final List<ScrobbleProviderStatus> providers;
+
+  bool isConfigured(String providerId) => providers.any(
+    (provider) => provider.id == providerId.trim() && provider.configured,
+  );
+
+  factory ScrobbleStatus.fromJson(Map<String, dynamic> json) {
+    return ScrobbleStatus(
+      enabled: _asBool(json['enabled']),
+      providers: _asJsonMapList(json['providers'])
+          .map(ScrobbleProviderStatus.fromJson)
+          .toList(growable: false),
+    );
+  }
+}
+
+/// Watch-progress report sent to `/scrobble`.
+class ScrobbleRequest {
+  const ScrobbleRequest({
+    required this.provider,
+    required this.action,
+    this.mediaType = '',
+    this.title = '',
+    this.year = 0,
+    this.imdbId = '',
+    this.tmdbId = 0,
+    this.season = 0,
+    this.episode = 0,
+    this.progress = 0,
+    this.duration = 0,
+    this.shikimoriId = 0,
+  });
+
+  final String provider;
+  final String action;
+  final String mediaType;
+  final String title;
+  final int year;
+  final String imdbId;
+  final int tmdbId;
+  final int season;
+  final int episode;
+  final double progress;
+  final int duration;
+  final int shikimoriId;
+
+  Map<String, dynamic> toJson() {
+    final map = <String, dynamic>{
+      'provider': provider.trim(),
+      'action': action.trim(),
+    };
+    if (mediaType.trim().isNotEmpty) map['media_type'] = mediaType.trim();
+    if (title.trim().isNotEmpty) map['title'] = title.trim();
+    if (year > 0) map['year'] = year;
+    if (imdbId.trim().isNotEmpty) map['imdb_id'] = imdbId.trim();
+    if (tmdbId > 0) map['tmdb_id'] = tmdbId;
+    if (season > 0) map['season'] = season;
+    if (episode > 0) map['episode'] = episode;
+    if (progress > 0) map['progress'] = progress;
+    if (duration > 0) map['duration'] = duration;
+    if (shikimoriId > 0) map['shikimori_id'] = shikimoriId;
+    return map;
+  }
+}
+
+/// Result of a `/scrobble` report.
+class ScrobbleResult {
+  const ScrobbleResult({
+    this.provider = '',
+    this.sent = false,
+    this.skipped = false,
+    this.reason = '',
+  });
+
+  final String provider;
+  final bool sent;
+  final bool skipped;
+  final String reason;
+
+  factory ScrobbleResult.fromJson(Map<String, dynamic> json) {
+    return ScrobbleResult(
+      provider: _asString(json['provider']),
+      sent: _asBool(json['sent']),
+      skipped: _asBool(json['skipped']),
+      reason: _asString(json['reason']),
+    );
+  }
+}
+
+/// Shared playback state of a SyncPlay room.
+class SyncPlayState {
+  const SyncPlayState({
+    this.mediaTitle = '',
+    this.mediaUrl = '',
+    this.positionMs = 0,
+    this.isPlaying = false,
+    this.rate = 1,
+    this.action = 'progress',
+    this.updatedAtMs = 0,
+  });
+
+  final String mediaTitle;
+  final String mediaUrl;
+  final int positionMs;
+  final bool isPlaying;
+  final double rate;
+  final String action;
+  final int updatedAtMs;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'media_title': mediaTitle,
+      'media_url': mediaUrl,
+      'position_ms': positionMs,
+      'is_playing': isPlaying,
+      'rate': rate,
+      'action': action,
+      'updated_at_ms': updatedAtMs,
+    };
+  }
+
+  factory SyncPlayState.fromJson(Map<String, dynamic> json) {
+    final rawRate = json['rate'];
+    final parsedRate = rawRate == null ? 1.0 : _asDouble(rawRate);
+    final action = _asString(json['action']).trim();
+    return SyncPlayState(
+      mediaTitle: _asString(json['media_title']),
+      mediaUrl: _asString(json['media_url']),
+      positionMs: _asInt(json['position_ms']) ?? 0,
+      isPlaying: _asBool(json['is_playing']),
+      rate: parsedRate > 0 ? parsedRate : 1.0,
+      action: action.isEmpty ? 'progress' : action,
+      updatedAtMs: _asInt(json['updated_at_ms']) ?? 0,
+    );
+  }
+}
+
+/// SyncPlay room view (`/syncplay/rooms/{id}`).
+class SyncPlayRoom {
+  const SyncPlayRoom({
+    required this.roomId,
+    this.version = 0,
+    this.state = const SyncPlayState(),
+    this.members = 0,
+    this.updatedAt = '',
+    this.expiresAt = '',
+  });
+
+  final String roomId;
+  final int version;
+  final SyncPlayState state;
+  final int members;
+  final String updatedAt;
+  final String expiresAt;
+
+  factory SyncPlayRoom.fromJson(Map<String, dynamic> json) {
+    final rawState = _asJsonMap(json['state']);
+    return SyncPlayRoom(
+      roomId: _asString(json['room_id']),
+      version: _asInt(json['version']) ?? 0,
+      state: rawState == null
+          ? const SyncPlayState()
+          : SyncPlayState.fromJson(rawState),
+      members: _asInt(json['members']) ?? 0,
+      updatedAt: _asString(json['updated_at']),
+      expiresAt: _asString(json['expires_at']),
+    );
+  }
+}
+
+/// Response of `POST /syncplay/rooms`.
+class SyncPlayCreateResult {
+  const SyncPlayCreateResult({required this.room, required this.hostKey});
+
+  final SyncPlayRoom room;
+  final String hostKey;
+
+  factory SyncPlayCreateResult.fromJson(Map<String, dynamic> json) {
+    final rawRoom = _asJsonMap(json['room']);
+    return SyncPlayCreateResult(
+      room: rawRoom == null
+          ? const SyncPlayRoom(roomId: '')
+          : SyncPlayRoom.fromJson(rawRoom),
+      hostKey: _asString(json['host_key']),
+    );
+  }
+}
+
+/// Response of `POST /syncplay/rooms/{id}/join`.
+class SyncPlayJoinResult {
+  const SyncPlayJoinResult({required this.memberId, required this.room});
+
+  final String memberId;
+  final SyncPlayRoom room;
+
+  factory SyncPlayJoinResult.fromJson(Map<String, dynamic> json) {
+    final rawRoom = _asJsonMap(json['room']);
+    return SyncPlayJoinResult(
+      memberId: _asString(json['member_id']),
+      room: rawRoom == null
+          ? const SyncPlayRoom(roomId: '')
+          : SyncPlayRoom.fromJson(rawRoom),
     );
   }
 }

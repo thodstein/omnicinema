@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
+	"github.com/thodstein/omnicinema/backend/internal/transport"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -220,12 +221,14 @@ func (c *Client) getJSON(ctx context.Context, endpoint string, params url.Values
 	fullURL := c.baseURL + endpoint + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("TMDB %s: %w", endpoint, transport.SafeNetworkError(err, c.apiKey))
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		// The request URL carries ?api_key=..., so never return the raw
+		// *url.Error (it would leak the key into logs via err.Error()).
+		return fmt.Errorf("TMDB %s: %w", endpoint, transport.SafeNetworkError(err, c.apiKey))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

@@ -2,6 +2,7 @@ package localization
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -946,5 +947,111 @@ func TestJobJSONSerializationRoundTrip(t *testing.T) {
 	if decoded.Result.VoiceManifestURL != job.Result.VoiceManifestURL ||
 		decoded.Result.VoiceManifestFormat != VoiceManifestFormatV1 || decoded.Result.VoiceCues != 2 {
 		t.Fatalf("voice manifest fields lost in roundtrip: %+v", decoded.Result)
+	}
+}
+
+func TestSearchSubtitlesMergesProvidersWithPartialFailure(t *testing.T) {
+	ruProvider := &fakeProvider{id: "opensubtitles_rest", list: []subtitles.Candidate{
+		{ID: "opensubtitles_rest:shared", Source: "opensubtitles_rest", Language: "ru", LanguageName: "Русский", DownloadURL: "https://example.com/ru.srt"},
+	}}
+	enProvider := &fakeProvider{id: "opensubtitles_v3", list: []subtitles.Candidate{
+		// Same Source+ID with a different mirror URL must be deduplicated.
+		{ID: "opensubtitles_rest:shared", Source: "opensubtitles_rest", Language: "ru", LanguageName: "Русский", DownloadURL: "https://mirror.example.com/ru.srt"},
+		{ID: "opensubtitles_v3:en", Source: "opensubtitles_v3", Language: "en", LanguageName: "Английский", DownloadURL: "https://example.com/en.srt"},
+	}}
+	brokenProvider := &fakeProvider{id: "broken", err: errors.New("provider down")}
+	svc := newTestService(t, Options{Components: Components{
+		Enabled: true, Providers: []subtitles.Provider{brokenProvider, enProvider, ruProvider}, Translator: &fakeTranslator{},
+	}})
+	cands, err := svc.SearchSubtitles(context.Background(), subtitles.Query{IMDBID: "tt0133093"})
+	if err != nil {
+		t.Fatalf("SearchSubtitles with partial failure: %v", err)
+	}
+	if len(cands) != 2 {
+		t.Fatalf("merged candidates = %d, want 2 (Source+ID duplicate dropped): %+v", len(cands), cands)
+	}
+	if cands[0].Language != "ru" || cands[0].Source != "opensubtitles_rest" {
+		t.Fatalf("Russian candidate must rank first: %+v", cands[0])
+	}
+	if cands[1].Language != "en" || cands[1].Source != "opensubtitles_v3" {
+		t.Fatalf("English candidate must rank second: %+v", cands[1])
+	}
+	if brokenProvider.last.IMDBID != "tt0133093" || ruProvider.last.IMDBID != "tt0133093" || enProvider.last.IMDBID != "tt0133093" {
+		t.Fatalf("all providers must be queried: broken=%+v ru=%+v en=%+v", brokenProvider.last, ruProvider.last, enProvider.last)
+	}
+
+	// When every provider fails, the error is propagated.
+	allFailed := newTestService(t, Options{Components: Components{
+		Enabled: true,
+		Providers: []subtitles.Provider{
+			&fakeProvider{id: "a", err: errors.New("a down")},
+			&fakeProvider{id: "b", err: errors.New("b down")},
+		},
+		Translator: &fakeTranslator{},
+	}})
+	if _, err := allFailed.SearchSubtitles(context.Background(), subtitles.Query{IMDBID: "tt0133093"}); err == nil || !strings.Contains(err.Error(), "недоступны") {
+		t.Fatalf("all providers failed error = %v", err)
+	}
+}
+
+func TestLocalizationJobGzipCP1251SubtitleSearchEndToEnd(t *testing.T) {
+	srt := "1\r\n00:00:01,000 --> 00:00:02,500\r\nПривет, мир!\r\n"
+	cp1251, err := charmap.Windows1251.NewEncoder().Bytes([]byte(srt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := zw.Write(cp1251); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dl/222.gz" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		downloads.Add(1)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(gz.Bytes())
+	}))
+	defer server.Close()
+	provider := &fakeProvider{id: "opensubtitles_rest", list: []subtitles.Candidate{
+		{
+			ID: "opensubtitles_rest:222", Source: "opensubtitles_rest", Language: "ru", LanguageName: "Русский",
+			FileName: "matrix.ru.srt", Encoding: "CP1251", DownloadURL: server.URL + "/dl/222.gz",
+		},
+	}}
+	svc := newTestService(t, Options{
+		AllowPrivateHosts: true,
+		ClientFor:         func(string) *http.Client { return server.Client() },
+		Components: Components{
+			Enabled: true, Providers: []subtitles.Provider{provider}, Translator: &fakeTranslator{},
+			Synthesizer: &fakeSynth{}, DefaultVoice: "ru-test", Voices: []string{"ru-test"},
+		},
+	})
+	job, err := svc.CreateJob(JobRequest{IMDBID: "tt0133093", Mode: "subtitles"})
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	done := waitJob(t, svc, job.ID)
+	if done.Status != StatusDone || done.Result == nil {
+		t.Fatalf("job failed: %+v", done)
+	}
+	if downloads.Load() != 1 {
+		t.Fatalf("download calls = %d, want 1", downloads.Load())
+	}
+	if done.Result.SourceLanguage != "ru" || done.Result.Translated {
+		t.Fatalf("unexpected result for Russian subtitle: %+v", done.Result)
+	}
+	if done.Result.SelectedSubtitle == nil || done.Result.SelectedSubtitle.Encoding != "CP1251" {
+		t.Fatalf("selected subtitle encoding lost: %+v", done.Result.SelectedSubtitle)
+	}
+	content, _ := readArtifact(t, svc, job.ID, "subs.ru.srt")
+	if !strings.Contains(string(content), "Привет, мир!") {
+		t.Fatalf("decoded subtitle mismatch: %q", string(content))
 	}
 }

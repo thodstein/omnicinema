@@ -112,6 +112,7 @@ void main() {
         final scheme = theme.colorScheme;
         final surfaces = <String, Color>{
           'surface': scheme.surface,
+          'surfaceContainerLowest': scheme.surfaceContainerLowest,
           'surfaceContainerLow': scheme.surfaceContainerLow,
           'surfaceContainer': scheme.surfaceContainer,
           'surfaceContainerHigh': scheme.surfaceContainerHigh,
@@ -327,6 +328,70 @@ void main() {
               reason: '$name labels use tabular figures',
             );
           }
+          // Cinema-forward display/headline scale: heavy weights and tight
+          // tracking on the biggest sizes.
+          for (final style in <TextStyle?>[
+            text.displayLarge,
+            text.displayMedium,
+            text.displaySmall,
+          ]) {
+            expect(
+              style!.fontWeight!.value,
+              greaterThanOrEqualTo(FontWeight.w800.value),
+              reason: '$name display weight',
+            );
+            expect(
+              style.letterSpacing!,
+              lessThanOrEqualTo(-0.5),
+              reason: '$name display tracking',
+            );
+          }
+          for (final style in <TextStyle?>[
+            text.headlineLarge,
+            text.headlineMedium,
+            text.headlineSmall,
+          ]) {
+            expect(
+              style!.fontWeight!.value,
+              greaterThanOrEqualTo(FontWeight.w800.value),
+              reason: '$name headline weight',
+            );
+            expect(
+              style.letterSpacing!,
+              lessThanOrEqualTo(-0.2),
+              reason: '$name headline tracking',
+            );
+          }
+
+          // Pill primary/secondary buttons, pill chips, pill navigation
+          // indicator and pill snackbar.
+          RoundedRectangleBorder borderShape(ShapeBorder? shape) =>
+              shape! as RoundedRectangleBorder;
+          for (final shape in <ShapeBorder?>[
+            theme.filledButtonTheme.style!.shape!.resolve(<WidgetState>{}),
+            theme.outlinedButtonTheme.style!.shape!.resolve(<WidgetState>{}),
+            theme.textButtonTheme.style!.shape!.resolve(<WidgetState>{}),
+            theme.chipTheme.shape,
+            theme.snackBarTheme.shape,
+            theme.navigationBarTheme.indicatorShape,
+          ]) {
+            final rounded = borderShape(shape);
+            expect(
+              rounded.borderRadius,
+              BorderRadius.circular(OmniRadii.pill),
+              reason: '$name pill shape',
+            );
+          }
+          // Glass card uses a translucent surface fill and 1 px border.
+          final cardColor = theme.cardTheme.color!;
+          expect(cardColor.a, lessThan(1.0), reason: '$name glass card');
+          final glassCardShape =
+              theme.cardTheme.shape! as RoundedRectangleBorder;
+          expect(
+            glassCardShape.side.width,
+            greaterThanOrEqualTo(1),
+            reason: '$name card border',
+          );
 
           // Buttons: >= 44 dp targets and a focus ring recolored on focus.
           for (final style in <ButtonStyle?>[
@@ -428,6 +493,21 @@ void main() {
       expect(OmniSpacing.md % 4, 0);
       expect(OmniSizes.minTouchTarget, greaterThanOrEqualTo(44));
       expect(OmniMotion.fast, lessThan(OmniMotion.medium));
+      expect(OmniMotion.heroSlide, const Duration(milliseconds: 7000));
+      expect(OmniSizes.landscapeAspect, closeTo(16 / 9, 0.0001));
+      expect(OmniSizes.spotlightMinHeight, 320);
+      expect(OmniRadii.badge, 9);
+      expect(OmniRadii.chip, 12);
+      expect(OmniRadii.control, 16);
+      expect(OmniRadii.panel, 24);
+      expect(OmniRadii.sheet, 28);
+      expect(OmniRadii.hero, 30);
+      expect(OmniRadii.pill, 999);
+      expect(OmniTheme.posterRadius, 16);
+      expect(OmniTheme.panelRadius, 24);
+      expect(OmniTheme.heroRadius, 30);
+      expect(OmniTheme.contentMaxWidth, 1560);
+      expect(OmniTheme.shelfGap, 16);
 
       // Mobile 2–3, tablet 4–5, desktop 6–7 columns; TV trades columns for
       // larger cards.
@@ -498,6 +578,11 @@ void main() {
           OmniPalette.dark.posterPlaceholderEnd,
         ],
       );
+      final overline = OmniTheme.overlineStyle(context);
+      expect(overline.fontWeight, FontWeight.w800);
+      expect(overline.letterSpacing, greaterThanOrEqualTo(1.2));
+      expect(overline.color, scheme.primary);
+      expect(overline.fontFeatures?.any((f) => f.feature == 'tnum'), isTrue);
     });
   });
 

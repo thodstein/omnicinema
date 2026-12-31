@@ -90,6 +90,8 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    // Android TV home-screen launcher channels (TvContractCompat, PreviewChannel, ChannelLogoUtils).
+    implementation("androidx.tvprovider:tvprovider:1.1.0")
     // Built-in VPN engine: sing-box libbox (v1.15 + AmneziaWG), ported from the NahemVPN project.
     implementation(files("libs/libbox.aar"))
 }

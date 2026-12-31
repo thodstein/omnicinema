@@ -23,6 +23,86 @@
 
 ## Журнал
 
+### 2027-01-01 — Волна «Aurora»: остаточный план P1–P3, доноры, редизайн, источники
+
+- **Go Hub (новые маршруты + контракт `openapi.yaml`, 29 путей):**
+  - `GET /catalog/seasons` (TMDB `/tv/{id}/season/{n}` с ru→en добором, TVMaze `?embed=episodes`, AniLibria episodes),
+    `GET /catalog/videos` (TMDB `/videos`, YouTube; kids — только official Trailer/Teaser), `GET /catalog/people`
+    (`/search/person`, `/person/{id}/combined_credits`; kids fail-closed), `POST /catalog/schedule` (TVMaze окно
+    `[from−1д, from+days−1]` + TMDB `airing_today`/`on_the_air`; kids fail-closed) — `catalog/extras.go`,
+    `providers/{tmdb,tvmaze,anilibria}/details.go`, `api/catalog_extra.go`; кэш in-memory+SQLite (namespace/version),
+    TTL 5 мин, `ErrCapabilityUnavailable` → 503, 400/413/502.
+  - `internal/scrobble` (Trakt `/scrobble/{start|pause|stop}`, 409 duplicate/422 ignored_progress — не ошибки;
+    Shikimori `/api/v2/user_rates` status=1; токены `TRAKT_ACCESS_TOKEN`/`SHIKIMORI_TOKEN` из env, `ScrobbleHolder`
+    hot-reload) и `internal/syncplay` (комнаты 6 симв., host key 32 hex constant-time, TTL 2 ч, до 16 участников/200
+    комнат, versioned state); `api/scrobble.go`, `api/syncplay.go`, маршруты `/scrobble/status`, `/scrobble`,
+    `/syncplay/rooms*`; манифест `scrobbling` + конфиг/`embedded_hub.dart`/workflow/compose.
+  - Новые источники: `torrents_csv_public` (`internal/torrents/torrentscsv.go`), `opensubtitles_rest`
+    (`internal/subtitles/rest_provider.go`, gzip в `DownloadSubtitle`, merge провайдеров в `localization/jobs.go`),
+    IPTV `iptv_series/iptv_kids/iptv_classic/iptv_documentary` + EPG teleguide.info; манифест 1.4.0 (+`scrobbling`),
+    guard Go+Rust, ассет синхронен.
+- **Flutter-клиент:**
+  - Дизайн-система «OmniCinema Aurora»: `theme.dart` (новые нейтрали/акценты/радиусы/типографика/компоненты,
+    AA-контраст ужесточён тестом), `design_tokens.dart`, `ambient_background.dart` (AuroraBeamsPainter),
+    `media_widgets.dart`, `omni_components.dart` (`SpotlightHero`, `ContinueWatchingCard`, `OmniEmptyState`,
+    `OmniBanner`/`OmniErrorBanner`, `OmniEyebrow`, `OmniPillButton`, `OmniGlassButton`).
+  - Экраны: `home_screen.dart` (spotlight, 16:9 continue watchers, быстрые действия, ряды/Топ-10, скрытый Vault),
+    `media_detail_screen.dart` + `ui/detail/*` (параллакс, сезоны/серии, трейлеры, потоки/фильтры, коллекции,
+    перевод, RU-локализация, похожее, скачивание серий), `search_screen.dart` (дебаунс 360 мс, история, люди и их
+    работы, категории), `schedule_screen.dart` (7 дней, эпизоды, популярные), `library_screen.dart` (редизайн,
+    коллекции), `collections_screen.dart` (CRUD коллекций и тайтлов), `catalog_browse_screen.dart`,
+    `settings_screen.dart` (секции, новые контролы: позиция/обводка субтитров, задержки ±2000 мс, скробблинг +
+    статус, умные загрузки, мини-плеер), `app_shell.dart` (5 вкладок, Kids скрывает IPTV, мини-плеер поверх вкладок,
+    TV-интеграция), `iptv_screen.dart` + `iptv_multiview_screen.dart` + `iptv_program_sheet.dart` +
+    `iptv_recordings_sheet.dart` + `dvr_recorder.dart` (мультиэкран 2×2, Go live/catch-up, DVR, публикация TV-каналов).
+  - Данные/API: `OmniHubClient`/`CatalogController` (seasons/videos/people/schedule/scrobble/syncplay, `trailerRequest`),
+    Drift schema **v6** (`Collections`/`CollectionItems` + миграция + экспорт/импорт), `PlaybackPreferences`
+    (subtitlePosition/Outline, audio/subtitleDelay, scrobblingEnabled, smartDownloadsEnabled, miniPlayerEnabled),
+    `SmartDownloadService` + completion-listener в `DownloadManager` + проводка в `main.dart`.
+  - Плеер: `PlaybackBackend`/`MediaKitBackend` (mpv `audio-delay`/`sub-delay`/`sub-pos`/`sub-outline-size`, Web
+    fallback), `PlayerController` (задержки, презентация субтитров, скробблинг-хуки Trakt/Shikimori, `safeVideoBackend`),
+    `PlayerScreen` (шторки «Задержка…» и «Совместный просмотр», кнопка мини-плеера, трейлер-режим), `MiniPlayerController`
+    /`MiniPlayerOverlay`, `SyncPlaySession`, `PlayerOpener`.
+  - Android TV: `TvBridge.kt`/`TvChannelsPublisher.kt` (`androidx.tvprovider:tvprovider:1.1.0`), `searchable.xml`,
+    интенты `SEARCH`/`MEDIA_PLAY_FROM_SEARCH`/`VIDEO_PLAY_FROM_SEARCH`/`VIEW omnicinema://`, ресиверы
+    `INITIALIZE_PROGRAMS`/`BROWSABLE_DISABLED`, `TvPlatform` (канал `com.thodstein.omnicinema/tv`) + 8 тестов.
+  - Доноры: 29 репозиториев проанализированы и склонированы локально; адаптированы компоненты/паттерны Moonfin,
+    plezy, Fladder, Kazumi, Stremio Web, debrify, Tiwee, Streamyfin, HTV, xplayer; см. `docs/11_OPEN_SOURCE_DONORS.md`
+    §10–11.
+- **Проверки (локально, финальный прогон после hardening):** Go `gofmt -l .` пусто, `go vet ./...` PASS,
+  `go test ./... -count=1` PASS (49 пакетов); Flutter `dart format --output=none --set-exit-if-changed lib test` —
+  0 изменений, `flutter analyze --no-pub` — 0 issues, `flutter test --no-pub` — **557/557 PASS**;
+  `node scripts/oc-guard.mjs all` — 7/7; live-smoke локального Hub (порт 18095): `/health` (`torrents_csv_public ok`,
+  `catalog:tmdb* ok`), `/catalog/seasons?media_id=tmdb:1399&season=1` (10 серий), `/catalog/videos?media_id=tmdb:603`
+  (3 трейлера), `/catalog/people?q=Нолан` (3, id 525 + 5 работ), `/catalog/schedule` (12 популярных),
+  `/scrobble/status` (не настроены), `/syncplay/rooms` create/join/state/delete — PASS. `docker compose config` —
+  BLOCKED (Docker не установлен).
+- **Финальная сборка (ключ из локального бэкапа `android-release.jks`, dart-define из `.env`):**
+  - `apps/client/dist/OmniCinema-0.3.0-android-universal.apk` — 286,3 МБ, versionName `0.3.0`, versionCode `5001`,
+    minSdk 29, targetSdk 36, leanback-activity; внутри `lib/{arm64-v8a,armeabi-v7a,x86_64}/libomnicinema_hub.so`
+    (80,9/79,7/78,6 МБ), `libtorrserver.so` (63,3/62,8/65,6 МБ), `libmpv.so`, `libgojni.so` (arm64, 38,2 МБ).
+  - `apps/client/dist/OmniCinema-0.3.0-android-tv.apk` — 286,1 МБ (`--dart-define=OMNI_VARIANT=tv`).
+  - `apps/client/dist/OmniCinema-0.3.0-web-pwa.zip` — 15,3 МБ (`flutter build web --release --no-pub
+--no-web-resources-cdn`).
+  - Подпись: `apksigner verify --verbose --print-certs --min-sdk-version 23` — v1(JAR)/v2/v3 = `true`, сертификат
+    SHA-256 `6f9cc7d8…4b2859` (CN=OmniCinema); `node scripts/oc-guard.mjs apk-signing` — 2/2 OK.
+- **Smoke на эмуляторе `lansync36` (x86_64, Android 16 / API 36, release universal APK):**
+  - `adb install -r` — Success (25 с), `versionCode=5001 versionName=0.3.0`, `minSdk=29 targetSdk=36`.
+  - Запуск `am start -n com.thodstein.omnicinema/.MainActivity`: splash с новой иконкой-хлопушкой; поднимаются
+    sidecar-процессы `libtorrserver.so` и `libomnicinema_hub.so` (встроенные TorrServer и Go Hub).
+  - Экраны с живыми данными встроенного Hub: **Главная** — Aurora-дизайн, «Доброе утро!», «В каталоге: 275 тайтлов
+    · 17 витрин», spotlight «Дюна: Часть третья» (2026, 7.4, описание), «Смотреть»/«Подробнее», профили/категории,
+    5 вкладок; **MediaDetailScreen** — «Диггер» (`Digger`), «Фильм · 2026 · ★ TMDB 7.4 · Комедия · Драма», описание,
+    «Смотреть»/«Трейлер»/«Скачать», статусы библиотеки, коллекция, «RU-локализация (субтитры / голос)», «Потоки»;
+    **Поиск** — категории и подсказки, запрос `matrix` → 150 результатов, блок «Люди» (Aurora Matrix, Tyler Matrix,
+    John Matrix…), «Матрица» (1999, 8.3); **Настройки** — «Профиль и доступ» (PIN, детский профиль), «Установлена
+    версия 0.3.0 (сборка 1) · Android», каналы Бета/Стабильные релизы; **IPTV** — «IPTV и EPG», «Мультиэкран 2×2»,
+    «Записи эфира», поиск канала/передачи, загрузка списка каналов.
+  - Примечание окружения: headless-эмулятор с `-gpu swiftshader_indirect`/`swiftshader` падает
+    (`qemu-system-x86_64-headless`, 0xc0000005) при рендере Flutter; рабочий запуск — `-gpu host -feature -Vulkan
+-memory 1536 -cores 2 -no-window -no-snapshot -no-audio -no-boot-anim` (host GPU NVIDIA RTX 3060). Воспроизведение
+    видео и VPN на эмуляторе не проверялись (libbox только arm64-v8a), физическое arm64/TV-устройство — BLOCKED.
+
 ### 2026-12-26 — Prep: подготовка репозитория и агентской среды
 
 - Проанализированы `01_AGENTS_…docx`, `02_ТЗ_…docx`, `docker-compose.yml`, `sources.manifest.json`, `openapi.yaml`.

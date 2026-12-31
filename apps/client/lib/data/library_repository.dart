@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:drift/drift.dart';
 
+import '../api/hub_models.dart';
 import 'app_database.dart';
 
 /// Local-first library repository over Drift (history, bookmarks, timecodes,
@@ -17,6 +19,13 @@ class LibraryRepository {
   static const String vaultProfile = 'vault';
   static const String listFavorite = 'favorite';
   static const String listWatchlist = 'watchlist';
+
+  // Collections (playlists) limits and validation.
+  static const int maxCollectionsPerProfile = 100;
+  static const int maxCollectionItems = 500;
+  static const int maxCollectionNameLength = 60;
+
+  static final Random _collectionRandom = Random.secure();
 
   // Library viewing statuses.
   static const String statusNone = '';
@@ -72,6 +81,63 @@ class LibraryRepository {
 
   static String settingKey(String profile, String scope, String name) =>
       '$profile|$scope|$name';
+
+  static String collectionKey(String profile, String id) => '$profile|$id';
+
+  static String collectionItemKey(
+    String profile,
+    String collectionId,
+    String mediaId,
+  ) => '$profile|$collectionId|$mediaId';
+
+  /// Serializes a [MediaCard] into the JSON snapshot stored with collection
+  /// items (wire-compatible with [MediaCard.fromJson]).
+  static Map<String, dynamic> mediaCardToJson(MediaCard card) => {
+    'id': card.id,
+    'media_type': card.mediaType,
+    'category': card.category,
+    'title': card.title,
+    if (card.tmdbId != null) 'tmdb_id': card.tmdbId,
+    if (card.kpId != null) 'kp_id': card.kpId,
+    'imdb_id': card.imdbId,
+    'original_title': card.originalTitle,
+    'year': card.year,
+    'rating_tmdb': card.ratingTmdb,
+    'rating_kp': card.ratingKp,
+    'rating': card.rating,
+    'rating_source': card.ratingSource,
+    'poster_url': card.posterUrl,
+    'backdrop_url': card.backdropUrl,
+    'age_rating': card.ageRating,
+    'source_url': card.sourceUrl,
+    'ai_engine_tags': card.aiEngineTags,
+    'overview': card.overview,
+    'genres': card.genres,
+  };
+
+  static String _generateCollectionId() {
+    final buffer = StringBuffer();
+    for (var i = 0; i < 8; i++) {
+      buffer.write(
+        _collectionRandom.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      );
+    }
+    return buffer.toString();
+  }
+
+  static String _validateCollectionName(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError('Название коллекции не может быть пустым');
+    }
+    if (trimmed.length > maxCollectionNameLength) {
+      throw ArgumentError(
+        'Название коллекции слишком длинное (максимум '
+        '$maxCollectionNameLength символов)',
+      );
+    }
+    return trimmed;
+  }
 
   // ---------------------------------------------------------------- progress
 
@@ -364,6 +430,351 @@ class LibraryRepository {
     _assertAllowedProfile(profile);
     final key = bookmarkKey(profile, mediaId);
     await (db.delete(db.bookmarks)..where((t) => t.key.equals(key))).go();
+  }
+
+  // ------------------------------------------------------------- collections
+
+  Future<int> _collectionItemCount(String profile, String collectionId) async {
+    final rows = await db
+        .customSelect(
+          'SELECT COUNT(*) AS total FROM collection_items '
+          'WHERE profile_type = ? AND collection_id = ?',
+          variables: [
+            Variable.withString(profile),
+            Variable.withString(collectionId),
+          ],
+        )
+        .get();
+    if (rows.isEmpty) return 0;
+    return rows.first.read<int>('total');
+  }
+
+  Future<Map<String, int>> _collectionItemCounts(String profile) async {
+    final rows = await db
+        .customSelect(
+          'SELECT collection_id, COUNT(*) AS total FROM collection_items '
+          'WHERE profile_type = ? GROUP BY collection_id',
+          variables: [Variable.withString(profile)],
+        )
+        .get();
+    return {
+      for (final row in rows)
+        row.read<String>('collection_id'): row.read<int>('total'),
+    };
+  }
+
+  static CollectionRecord _toCollectionRecord(
+    CollectionRow row,
+    int itemCount,
+  ) => CollectionRecord(
+    id: row.id,
+    name: row.name,
+    createdAtMs: row.createdAt,
+    updatedAtMs: row.updatedAt,
+    itemCount: itemCount,
+  );
+
+  static Map<String, dynamic> _decodeMediaJson(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      // Corrupt snapshot -> empty map; the item still renders from columns.
+    }
+    return const {};
+  }
+
+  static CollectionItem _toCollectionItem(CollectionItemRow row) =>
+      CollectionItem(
+        collectionId: row.collectionId,
+        mediaId: row.mediaId,
+        title: row.title,
+        mediaType: row.mediaType,
+        posterUrl: row.posterUrl,
+        backdropUrl: row.backdropUrl,
+        year: row.year,
+        addedAtMs: row.addedAt,
+        mediaJson: _decodeMediaJson(row.mediaJson),
+      );
+
+  static String _encodeMediaSnapshot(MediaCard card) {
+    var map = mediaCardToJson(card);
+    var encoded = jsonEncode(map);
+    if (encoded.length <= _maxMediaJsonLength) return encoded;
+    map = {...map, 'overview': ''};
+    encoded = jsonEncode(map);
+    if (encoded.length <= _maxMediaJsonLength) return encoded;
+    map = {
+      ...map,
+      'genres': const <String>[],
+      'ai_engine_tags': const <String>[],
+    };
+    encoded = jsonEncode(map);
+    if (encoded.length <= _maxMediaJsonLength) return encoded;
+    return jsonEncode({
+      'id': card.id,
+      'media_type': card.mediaType,
+      'category': card.category,
+      'title': _clip(card.title, _maxTitleLength),
+      'poster_url': _clip(card.posterUrl, _maxUrlLength),
+      'backdrop_url': _clip(card.backdropUrl, _maxUrlLength),
+      'year': card.year,
+      'imdb_id': _clip(card.imdbId, _maxShortLength),
+    });
+  }
+
+  /// Creates a named collection (playlist) for [profileType].
+  ///
+  /// Names are trimmed, must be 1..[maxCollectionNameLength] characters and
+  /// stay unique per profile (case-insensitive). Throws [ArgumentError] for an
+  /// invalid name/profile and [StateError] for a duplicate name or when the
+  /// profile already has [maxCollectionsPerProfile] collections.
+  Future<CollectionRecord> createCollection(
+    String profileType,
+    String name, {
+    int? nowMs,
+  }) async {
+    _assertAllowedProfile(profileType);
+    final cleanName = _validateCollectionName(name);
+    final rows = await (db.select(
+      db.collections,
+    )..where((t) => t.profileType.equals(profileType))).get();
+    final lowered = cleanName.toLowerCase();
+    if (rows.any((row) => row.name.trim().toLowerCase() == lowered)) {
+      throw StateError('Коллекция с таким названием уже есть');
+    }
+    if (rows.length >= maxCollectionsPerProfile) {
+      throw StateError('Достигнут лимит коллекций ($maxCollectionsPerProfile)');
+    }
+    var id = _generateCollectionId();
+    var attempts = 0;
+    while (attempts < 8) {
+      final clash = await (db.select(
+        db.collections,
+      )..where((t) => t.id.equals(id))).getSingleOrNull();
+      if (clash == null) break;
+      id = _generateCollectionId();
+      attempts++;
+    }
+    final timestamp = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    await db
+        .into(db.collections)
+        .insert(
+          CollectionsCompanion.insert(
+            key: collectionKey(profileType, id),
+            profileType: profileType,
+            id: id,
+            name: cleanName,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          ),
+        );
+    return CollectionRecord(
+      id: id,
+      name: cleanName,
+      createdAtMs: timestamp,
+      updatedAtMs: timestamp,
+      itemCount: 0,
+    );
+  }
+
+  /// Renames a collection; returns `null` when the collection is missing.
+  ///
+  /// Applies the same name validation and duplicate check as
+  /// [createCollection] (a collection may keep/change the case of its own
+  /// name). Refreshes `updatedAt`.
+  Future<CollectionRecord?> renameCollection(
+    String profileType,
+    String id,
+    String name, {
+    int? nowMs,
+  }) async {
+    _assertAllowedProfile(profileType);
+    final cleanName = _validateCollectionName(name);
+    final key = collectionKey(profileType, id);
+    final existing = await (db.select(
+      db.collections,
+    )..where((t) => t.key.equals(key))).getSingleOrNull();
+    if (existing == null) return null;
+    final siblings = await (db.select(
+      db.collections,
+    )..where((t) => t.profileType.equals(profileType))).get();
+    final lowered = cleanName.toLowerCase();
+    if (siblings.any(
+      (row) => row.id != id && row.name.trim().toLowerCase() == lowered,
+    )) {
+      throw StateError('Коллекция с таким названием уже есть');
+    }
+    final timestamp = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    await (db.update(db.collections)..where((t) => t.key.equals(key))).write(
+      CollectionsCompanion(name: Value(cleanName), updatedAt: Value(timestamp)),
+    );
+    final count = await _collectionItemCount(profileType, id);
+    return CollectionRecord(
+      id: id,
+      name: cleanName,
+      createdAtMs: existing.createdAt,
+      updatedAtMs: timestamp,
+      itemCount: count,
+    );
+  }
+
+  /// Deletes a collection and all of its items (transactional).
+  Future<void> deleteCollection(String profileType, String id) async {
+    _assertAllowedProfile(profileType);
+    await db.transaction(() async {
+      await (db.delete(db.collectionItems)..where(
+            (t) =>
+                t.profileType.equals(profileType) & t.collectionId.equals(id),
+          ))
+          .go();
+      await (db.delete(
+        db.collections,
+      )..where((t) => t.key.equals(collectionKey(profileType, id)))).go();
+    });
+  }
+
+  /// Lists the profile's collections newest-updated first with item counts.
+  Future<List<CollectionRecord>> listCollections(String profileType) async {
+    _assertAllowedProfile(profileType);
+    final rows =
+        await (db.select(db.collections)
+              ..where((t) => t.profileType.equals(profileType))
+              ..orderBy([
+                (t) => OrderingTerm.desc(t.updatedAt),
+                (t) => OrderingTerm.desc(t.createdAt),
+                (t) => OrderingTerm.asc(t.id),
+              ]))
+            .get();
+    if (rows.isEmpty) return const [];
+    final counts = await _collectionItemCounts(profileType);
+    return [
+      for (final row in rows) _toCollectionRecord(row, counts[row.id] ?? 0),
+    ];
+  }
+
+  /// Lists titles of a collection, newest-added first.
+  Future<List<CollectionItem>> listCollectionItems(
+    String profileType,
+    String collectionId,
+  ) async {
+    _assertAllowedProfile(profileType);
+    final rows =
+        await (db.select(db.collectionItems)
+              ..where(
+                (t) =>
+                    t.profileType.equals(profileType) &
+                    t.collectionId.equals(collectionId),
+              )
+              ..orderBy([
+                (t) => OrderingTerm.desc(t.addedAt),
+                (t) => OrderingTerm.asc(t.mediaId),
+              ]))
+            .get();
+    return rows.map(_toCollectionItem).toList(growable: false);
+  }
+
+  /// Adds [card] to a collection (idempotent).
+  ///
+  /// Returns `false` when the collection does not exist or the title is
+  /// already saved (existing snapshot and `addedAt` are kept). Throws
+  /// [StateError] when the collection already has [maxCollectionItems] items.
+  Future<bool> addToCollection(
+    String profileType,
+    String collectionId,
+    MediaCard card, {
+    int? nowMs,
+  }) async {
+    _assertAllowedProfile(profileType);
+    final collectionKeyValue = collectionKey(profileType, collectionId);
+    final collection = await (db.select(
+      db.collections,
+    )..where((t) => t.key.equals(collectionKeyValue))).getSingleOrNull();
+    if (collection == null) return false;
+    final mediaId = card.id.trim();
+    if (mediaId.isEmpty) {
+      throw ArgumentError('Не указан идентификатор тайтла');
+    }
+    final key = collectionItemKey(profileType, collectionId, mediaId);
+    final existing = await (db.select(
+      db.collectionItems,
+    )..where((t) => t.key.equals(key))).getSingleOrNull();
+    if (existing != null) return false;
+    final count = await _collectionItemCount(profileType, collectionId);
+    if (count >= maxCollectionItems) {
+      throw StateError(
+        'Достигнут лимит тайтлов в коллекции ($maxCollectionItems)',
+      );
+    }
+    final timestamp = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final snapshot = _encodeMediaSnapshot(card);
+    await db.transaction(() async {
+      await db
+          .into(db.collectionItems)
+          .insert(
+            CollectionItemsCompanion.insert(
+              key: key,
+              profileType: profileType,
+              collectionId: collectionId,
+              mediaId: mediaId,
+              title: card.title,
+              mediaType: Value(card.mediaType),
+              posterUrl: Value(card.posterUrl),
+              backdropUrl: Value(card.backdropUrl),
+              year: Value(card.year < 0 ? 0 : card.year),
+              mediaJson: Value(snapshot),
+              addedAt: timestamp,
+            ),
+          );
+      await (db.update(db.collections)
+            ..where((t) => t.key.equals(collectionKeyValue)))
+          .write(CollectionsCompanion(updatedAt: Value(timestamp)));
+    });
+    return true;
+  }
+
+  /// Removes a title from a collection; returns `true` when it was present.
+  Future<bool> removeFromCollection(
+    String profileType,
+    String collectionId,
+    String mediaId, {
+    int? nowMs,
+  }) async {
+    _assertAllowedProfile(profileType);
+    final key = collectionItemKey(profileType, collectionId, mediaId.trim());
+    final removed = await db.transaction(() async {
+      final count = await (db.delete(
+        db.collectionItems,
+      )..where((t) => t.key.equals(key))).go();
+      if (count > 0) {
+        final timestamp = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+        await (db.update(db.collections)..where(
+              (t) => t.key.equals(collectionKey(profileType, collectionId)),
+            ))
+            .write(CollectionsCompanion(updatedAt: Value(timestamp)));
+      }
+      return count;
+    });
+    return removed > 0;
+  }
+
+  /// IDs of collections of [profileType] that contain [mediaId].
+  Future<Set<String>> collectionsForMedia(
+    String profileType,
+    String mediaId,
+  ) async {
+    _assertAllowedProfile(profileType);
+    final rows =
+        await (db.select(db.collectionItems)..where(
+              (t) =>
+                  t.profileType.equals(profileType) &
+                  t.mediaId.equals(mediaId.trim()),
+            ))
+            .get();
+    return {for (final row in rows) row.collectionId};
   }
 
   // ----------------------------------------------------------- search history
@@ -700,18 +1111,21 @@ class LibraryRepository {
   static const int _maxUrlLength = 2048;
   static const int _maxShortLength = 128;
   static const int _maxSettingValueLength = 4096;
+  static const int _maxMediaJsonLength = 4096;
 
   static String _clip(String value, int maxLength) =>
       value.length <= maxLength ? value : value.substring(0, maxLength);
 
-  /// Exports watch progress, bookmarks (with statuses) and app settings of
-  /// [profile] as a versioned JSON document (`format: 1`).
+  /// Exports watch progress, bookmarks (with statuses), app settings and
+  /// collections (name + items with offline media snapshots) of [profile] as a
+  /// versioned JSON document (`format: 1`).
   ///
   /// Vault is rejected; service caches (download tasks, RU-localization
   /// cache) and device-bound settings (`sync` snapshot, `downloads` directory)
-  /// are not exported. Records are capped to [maxPortableRecords] per section
-  /// and string fields are clipped to stable limits so any export produced
-  /// here can be imported back.
+  /// are not exported. Records are capped to [maxPortableRecords] per section,
+  /// collections to [maxCollectionsPerProfile] with [maxCollectionItems] items
+  /// each, and string fields are clipped to stable limits so any export
+  /// produced here can be imported back.
   Future<String> exportLibrary(String profile) async {
     _assertAllowedProfile(profile);
     final progressRows =
@@ -798,6 +1212,55 @@ class LibraryRepository {
       if (!fits(entry)) break;
       settingList.add(entry);
     }
+    final collectionRows =
+        await (db.select(db.collections)
+              ..where((t) => t.profileType.equals(profile))
+              ..orderBy([
+                (t) => OrderingTerm.desc(t.updatedAt),
+                (t) => OrderingTerm.asc(t.id),
+              ])
+              ..limit(maxCollectionsPerProfile))
+            .get();
+    final collectionList = <Map<String, Object?>>[];
+    for (final collection in collectionRows) {
+      final itemRows =
+          await (db.select(db.collectionItems)
+                ..where(
+                  (t) =>
+                      t.profileType.equals(profile) &
+                      t.collectionId.equals(collection.id),
+                )
+                ..orderBy([
+                  (t) => OrderingTerm.desc(t.addedAt),
+                  (t) => OrderingTerm.asc(t.mediaId),
+                ])
+                ..limit(maxCollectionItems))
+              .get();
+      final items = <Map<String, Object?>>[];
+      for (final row in itemRows) {
+        items.add({
+          'media_id': _clip(row.mediaId, _maxIdLength),
+          'title': _clip(row.title, _maxTitleLength),
+          'media_type': _clip(row.mediaType, _maxShortLength),
+          'poster_url': _clip(row.posterUrl, _maxUrlLength),
+          'backdrop_url': _clip(row.backdropUrl, _maxUrlLength),
+          'year': row.year,
+          'media_json': row.mediaJson.length <= _maxMediaJsonLength
+              ? row.mediaJson
+              : '{}',
+          'added_at': row.addedAt,
+        });
+      }
+      final entry = <String, Object?>{
+        'id': _clip(collection.id, _maxIdLength),
+        'name': _clip(collection.name, maxCollectionNameLength),
+        'created_at': collection.createdAt,
+        'updated_at': collection.updatedAt,
+        'items': items,
+      };
+      if (!fits(entry)) break;
+      collectionList.add(entry);
+    }
 
     final payload = <String, Object?>{
       'format': exportFormatVersion,
@@ -806,6 +1269,7 @@ class LibraryRepository {
       'watch_progress': progressList,
       'bookmarks': bookmarkList,
       'settings': settingList,
+      'collections': collectionList,
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
@@ -989,13 +1453,173 @@ class LibraryRepository {
     );
   }
 
+  static List<_ImportCollection>? _parseCollectionsPayload(
+    Map<String, dynamic> root,
+  ) {
+    if (!root.containsKey('collections') || root['collections'] == null) {
+      return null;
+    }
+    final value = root['collections'];
+    if (value is! List) {
+      throw const FormatException('Поле collections должно быть массивом');
+    }
+    if (value.length > maxCollectionsPerProfile) {
+      throw FormatException(
+        'Слишком много коллекций: ${value.length} '
+        '(максимум $maxCollectionsPerProfile)',
+      );
+    }
+    final result = <_ImportCollection>[];
+    for (final rawCollection in value) {
+      if (rawCollection is! Map) {
+        throw const FormatException('Элемент collections должен быть объектом');
+      }
+      final map = Map<String, dynamic>.from(rawCollection);
+      final id = map['id'];
+      if (id is! String || id.trim().isEmpty || id.length > _maxIdLength) {
+        throw const FormatException('Некорректный идентификатор коллекции');
+      }
+      final rawName = map['name'];
+      if (rawName is! String || rawName.trim().isEmpty) {
+        throw const FormatException('Некорректное название коллекции');
+      }
+      final name = rawName.trim();
+      if (name.length > maxCollectionNameLength) {
+        throw FormatException(
+          'Название коллекции слишком длинное (максимум '
+          '$maxCollectionNameLength символов)',
+        );
+      }
+      final createdAt = _readInt(map, 'created_at');
+      final updatedAt = _readInt(map, 'updated_at');
+      if (createdAt == null || updatedAt == null) {
+        throw const FormatException('Некорректные метки времени коллекции');
+      }
+      final rawItems = map['items'];
+      final items = <_ImportCollectionItem>[];
+      if (rawItems != null) {
+        if (rawItems is! List) {
+          throw const FormatException(
+            'Поле items коллекции должно быть массивом',
+          );
+        }
+        if (rawItems.length > maxCollectionItems) {
+          throw FormatException(
+            'Слишком много тайтлов в коллекции: ${rawItems.length} '
+            '(максимум $maxCollectionItems)',
+          );
+        }
+        for (final rawItem in rawItems) {
+          if (rawItem is! Map) {
+            throw const FormatException(
+              'Элемент коллекции должен быть объектом',
+            );
+          }
+          final itemMap = Map<String, dynamic>.from(rawItem);
+          final mediaId = _readString(
+            itemMap,
+            'media_id',
+            maxLength: _maxIdLength,
+          );
+          if (mediaId == null || mediaId.trim().isEmpty) {
+            throw const FormatException(
+              'Некорректный идентификатор тайтла в коллекции',
+            );
+          }
+          final title = _readString(
+            itemMap,
+            'title',
+            maxLength: _maxTitleLength,
+          );
+          final mediaType = _readString(
+            itemMap,
+            'media_type',
+            maxLength: _maxShortLength,
+          );
+          final posterUrl = _readString(
+            itemMap,
+            'poster_url',
+            maxLength: _maxUrlLength,
+          );
+          final backdropUrl = _readString(
+            itemMap,
+            'backdrop_url',
+            maxLength: _maxUrlLength,
+          );
+          final mediaJson = _readString(
+            itemMap,
+            'media_json',
+            maxLength: _maxMediaJsonLength,
+          );
+          final year = _readInt(itemMap, 'year');
+          final addedAt = _readInt(itemMap, 'added_at');
+          if (title == null ||
+              mediaType == null ||
+              posterUrl == null ||
+              backdropUrl == null ||
+              mediaJson == null ||
+              year == null ||
+              addedAt == null) {
+            throw const FormatException(
+              'Некорректные данные тайтла в коллекции',
+            );
+          }
+          var validJson = true;
+          if (mediaJson.trim().isNotEmpty) {
+            try {
+              validJson = jsonDecode(mediaJson) is Map;
+            } catch (_) {
+              validJson = false;
+            }
+          }
+          if (!validJson) {
+            throw const FormatException(
+              'Некорректный снимок тайтла в коллекции',
+            );
+          }
+          items.add(
+            _ImportCollectionItem(
+              mediaId: mediaId.trim(),
+              title: title,
+              mediaType: mediaType,
+              posterUrl: posterUrl,
+              backdropUrl: backdropUrl,
+              year: year > 9999 ? 9999 : year,
+              mediaJson: mediaJson.trim().isEmpty ? '{}' : mediaJson,
+              addedAt: addedAt,
+            ),
+          );
+        }
+      }
+      result.add(
+        _ImportCollection(
+          id: id.trim(),
+          name: name,
+          createdAt: createdAt,
+          updatedAt: updatedAt,
+          items: items,
+        ),
+      );
+    }
+    return result;
+  }
+
   /// Imports a JSON document produced by [exportLibrary] into [profile].
   ///
   /// [importMode] is [importModeMerge] (last-write-wins by `updatedAt` for
-  /// progress/settings and `createdAt` for bookmarks; older incoming rows are
-  /// skipped) or [importModeReplace] (first drops the profile's progress,
-  /// bookmarks and settings, then inserts the incoming rows; device caches —
-  /// downloads and RU-localization cache — are kept).
+  /// progress/settings/collections, `createdAt` for bookmarks and `addedAt`
+  /// for collection items; older incoming rows are skipped) or
+  /// [importModeReplace] (first drops the profile's progress, bookmarks,
+  /// collection items, collections and non-device settings, then inserts the
+  /// incoming rows; device caches — downloads and RU-localization cache — are
+  /// kept).
+  ///
+  /// The `collections` section is optional in a dump: when the key is absent
+  /// (older exports) existing collections are left untouched in both modes;
+  /// when present, `replace` swaps the profile's collections/items and `merge`
+  /// merges them LWW. Structural violations inside `collections` (too many
+  /// collections/items, invalid name or oversized fields) throw
+  /// [FormatException] with a Russian message and import nothing.
   ///
   /// Throws [ArgumentError] for an invalid profile/mode and [FormatException]
   /// with a Russian message for malformed JSON, unsupported format version,
@@ -1067,6 +1691,7 @@ class LibraryRepository {
     final progressRaw = readList('watch_progress');
     final bookmarksRaw = readList('bookmarks');
     final settingsRaw = readList('settings');
+    final parsedCollections = _parseCollectionsPayload(root);
 
     return db.transaction(() async {
       if (importMode == importModeReplace) {
@@ -1084,6 +1709,16 @@ class LibraryRepository {
                   t.scope.isNotIn(_excludedSettingScopes.toList()),
             ))
             .go();
+        // Collections are only replaced when the dump contains the section;
+        // dumps without it leave existing collections intact.
+        if (parsedCollections != null) {
+          await (db.delete(
+            db.collectionItems,
+          )..where((t) => t.profileType.equals(profile))).go();
+          await (db.delete(
+            db.collections,
+          )..where((t) => t.profileType.equals(profile))).go();
+        }
       }
 
       var importedProgress = 0;
@@ -1154,6 +1789,108 @@ class LibraryRepository {
         importedSettings++;
       }
 
+      var importedCollections = 0;
+      var skippedCollections = 0;
+      var importedCollectionItems = 0;
+      var skippedCollectionItems = 0;
+      if (parsedCollections != null) {
+        for (final incoming in parsedCollections) {
+          final key = collectionKey(profile, incoming.id);
+          final existingCollection = await (db.select(
+            db.collections,
+          )..where((t) => t.key.equals(key))).getSingleOrNull();
+          var acceptCollection = true;
+          if (existingCollection != null) {
+            if (existingCollection.profileType != profile ||
+                (importMode == importModeMerge &&
+                    existingCollection.updatedAt > incoming.updatedAt)) {
+              acceptCollection = false;
+              skippedCollections++;
+            }
+          } else {
+            final profileCollections = await (db.select(
+              db.collections,
+            )..where((t) => t.profileType.equals(profile))).get();
+            if (profileCollections.length >= maxCollectionsPerProfile) {
+              acceptCollection = false;
+              skippedCollections++;
+            }
+          }
+          if (acceptCollection) {
+            await db
+                .into(db.collections)
+                .insertOnConflictUpdate(
+                  CollectionsCompanion(
+                    key: Value(key),
+                    profileType: Value(profile),
+                    id: Value(incoming.id),
+                    name: Value(incoming.name),
+                    createdAt: Value(
+                      existingCollection?.createdAt ?? incoming.createdAt,
+                    ),
+                    updatedAt: Value(incoming.updatedAt),
+                  ),
+                );
+            importedCollections++;
+          }
+          final collectionExists =
+              acceptCollection ||
+              existingCollection != null ||
+              (await (db.select(
+                    db.collections,
+                  )..where((t) => t.key.equals(key))).getSingleOrNull()) !=
+                  null;
+          if (!collectionExists) {
+            // The collection itself was rejected (e.g. profile limit) and
+            // does not exist — never leave orphaned items behind.
+            skippedCollectionItems += incoming.items.length;
+            continue;
+          }
+          for (final item in incoming.items) {
+            final itemKey = collectionItemKey(
+              profile,
+              incoming.id,
+              item.mediaId,
+            );
+            final existingItem = await (db.select(
+              db.collectionItems,
+            )..where((t) => t.key.equals(itemKey))).getSingleOrNull();
+            if (existingItem != null) {
+              if (existingItem.profileType != profile ||
+                  (importMode == importModeMerge &&
+                      existingItem.addedAt > item.addedAt)) {
+                skippedCollectionItems++;
+                continue;
+              }
+            } else {
+              final count = await _collectionItemCount(profile, incoming.id);
+              if (count >= maxCollectionItems) {
+                skippedCollectionItems++;
+                continue;
+              }
+            }
+            await db
+                .into(db.collectionItems)
+                .insertOnConflictUpdate(
+                  CollectionItemsCompanion(
+                    key: Value(itemKey),
+                    profileType: Value(profile),
+                    collectionId: Value(incoming.id),
+                    mediaId: Value(item.mediaId),
+                    title: Value(item.title),
+                    mediaType: Value(item.mediaType),
+                    posterUrl: Value(item.posterUrl),
+                    backdropUrl: Value(item.backdropUrl),
+                    year: Value(item.year),
+                    mediaJson: Value(item.mediaJson),
+                    addedAt: Value(item.addedAt),
+                  ),
+                );
+            importedCollectionItems++;
+          }
+        }
+      }
+
       return LibraryImportResult(
         profile: profile,
         importMode: importMode,
@@ -1163,6 +1900,10 @@ class LibraryRepository {
         skippedBookmarks: skippedBookmarks,
         importedSettings: importedSettings,
         skippedSettings: skippedSettings,
+        importedCollections: importedCollections,
+        skippedCollections: skippedCollections,
+        importedCollectionItems: importedCollectionItems,
+        skippedCollectionItems: skippedCollectionItems,
       );
     });
   }
@@ -1181,6 +1922,10 @@ class LibraryImportResult {
     this.skippedBookmarks = 0,
     this.importedSettings = 0,
     this.skippedSettings = 0,
+    this.importedCollections = 0,
+    this.skippedCollections = 0,
+    this.importedCollectionItems = 0,
+    this.skippedCollectionItems = 0,
   });
 
   final String profile;
@@ -1191,10 +1936,24 @@ class LibraryImportResult {
   final int skippedBookmarks;
   final int importedSettings;
   final int skippedSettings;
+  final int importedCollections;
+  final int skippedCollections;
+  final int importedCollectionItems;
+  final int skippedCollectionItems;
 
-  int get imported => importedProgress + importedBookmarks + importedSettings;
+  int get imported =>
+      importedProgress +
+      importedBookmarks +
+      importedSettings +
+      importedCollections +
+      importedCollectionItems;
 
-  int get skipped => skippedProgress + skippedBookmarks + skippedSettings;
+  int get skipped =>
+      skippedProgress +
+      skippedBookmarks +
+      skippedSettings +
+      skippedCollections +
+      skippedCollectionItems;
 
   /// Human-readable Russian summary for UI snackbars/dialogs.
   String summaryRu() {
@@ -1202,8 +1961,102 @@ class LibraryImportResult {
       'прогресс: $importedProgress',
       'закладки: $importedBookmarks',
       'настройки: $importedSettings',
+      'коллекции: $importedCollections',
     ];
     final skippedNote = skipped > 0 ? ' (пропущено $skipped)' : '';
     return 'Импорт завершён — ${parts.join(', ')}$skippedNote';
   }
+}
+
+/// A user collection (playlist) summary with its item count.
+class CollectionRecord {
+  const CollectionRecord({
+    required this.id,
+    required this.name,
+    required this.createdAtMs,
+    required this.updatedAtMs,
+    required this.itemCount,
+  });
+
+  final String id;
+  final String name;
+  final int createdAtMs;
+  final int updatedAtMs;
+  final int itemCount;
+}
+
+/// A title saved in a collection with an offline snapshot of its card.
+class CollectionItem {
+  const CollectionItem({
+    required this.collectionId,
+    required this.mediaId,
+    required this.title,
+    required this.mediaType,
+    required this.posterUrl,
+    required this.backdropUrl,
+    required this.year,
+    required this.addedAtMs,
+    required this.mediaJson,
+  });
+
+  final String collectionId;
+  final String mediaId;
+  final String title;
+  final String mediaType;
+  final String posterUrl;
+  final String backdropUrl;
+  final int year;
+  final int addedAtMs;
+  final Map<String, dynamic> mediaJson;
+
+  /// Parses the stored JSON snapshot back into a [MediaCard]; returns `null`
+  /// when the snapshot is missing or corrupt.
+  MediaCard? toMediaCard() {
+    if (mediaJson.isEmpty) return null;
+    try {
+      final card = MediaCard.fromJson(mediaJson);
+      if (card.id.trim().isEmpty) return null;
+      return card;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+class _ImportCollection {
+  const _ImportCollection({
+    required this.id,
+    required this.name,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.items,
+  });
+
+  final String id;
+  final String name;
+  final int createdAt;
+  final int updatedAt;
+  final List<_ImportCollectionItem> items;
+}
+
+class _ImportCollectionItem {
+  const _ImportCollectionItem({
+    required this.mediaId,
+    required this.title,
+    required this.mediaType,
+    required this.posterUrl,
+    required this.backdropUrl,
+    required this.year,
+    required this.mediaJson,
+    required this.addedAt,
+  });
+
+  final String mediaId;
+  final String title;
+  final String mediaType;
+  final String posterUrl;
+  final String backdropUrl;
+  final int year;
+  final String mediaJson;
+  final int addedAt;
 }

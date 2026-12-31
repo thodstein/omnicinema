@@ -665,3 +665,38 @@ Overview/Genres/IMDb/TMDB/KP/PosterURL/SourceURL`, классификация fi
 - **Остаточные внешние ограничения:** YouTube/Dailymotion-воспроизведение без VPN; Rezka-потоки без аккаунта; Vimeo
   (CAPTCHA/401); VK ID-ссылки IP-bound; публичные OSS-ключи OMDb/PoiskKino/Trakt/KP/HDVB/Alloha имеют суточные лимиты
   и могут быть отозваны; Piped-инстансы нестабильны (failover); Invidious API из РФ недоступен (401/gandalf).
+
+## Манифест 1.4.0 (2027-01-01): новые key-free источники, скробблинг, расписание и SyncPlay
+
+- **Torrents-CSV (`torrents_csv_public`, type `torrents_csv`):** `GET https://torrents-csv.com/service/search?q=<q>&size=20`
+  (200 JSON из РФ, RU-запросы работают) → `internal/torrents/torrentscsv.go`; `infohash` валидируется (40 hex),
+  магнит собирается из hash+name, дедупликация, трекер `Torrents-CSV`, приоритет 5. Валидация типа добавлена в Go и
+  Rust-guard (`TYPED_AGGREGATORS`).
+- **OpenSubtitles legacy REST (`opensubtitles_rest`, приоритет 2):**
+  `GET https://rest.opensubtitles.org/search/imdbid-{id}[/season-{s}/episode-{e}]/sublanguageid-rus,eng` (302 → 200 JSON;
+  `SubDownloadLink` отдаёт gzip SRT, кодировка CP1251). `internal/subtitles/rest_provider.go` маппит поля в `Candidate`
+  (ru-first сортировка), `DownloadSubtitle` автоматически распаковывает gzip с лимитом, `localization.SearchSubtitles`
+  опрашивает всех провайдеров параллельно (partial tolerance, дедуп по URL и Source+ID).
+- **IPTV/EPG:** добавлены `iptv_series` (457 каналов), `iptv_kids` (429), `iptv_classic` (86), `iptv_documentary` (236)
+  из iptv-org; третий EPG-источник `https://www.teleguide.info/download/new3/xmltv.xml.gz`. `ParseM3U` проверен на
+  5200 каналах (жёсткого лимита нет).
+- **Каталог/расписание/люди/трейлеры (Hub):** `GET /api/v1/catalog/seasons` (TMDB `/tv/{id}/season/{n}` с ru→en
+  добором, TVMaze `/shows/{id}?embed=episodes`, AniLibria episodes), `GET /catalog/videos` (TMDB `/videos`, YouTube,
+  Trailer→official→ru, kids только official Trailer/Teaser), `GET /catalog/people` (TMDB `/search/person` и
+  `/person/{id}/combined_credits`; kids fail-closed), `POST /catalog/schedule` (TVMaze расписание эпизодов в окне
+  `[from−1д, from+days−1]` + TMDB `airing_today`/`on_the_air`; kids fail-closed). Все ответы кэшируются (TTL 5 мин,
+  namespace манифеста), лимиты и русские ошибки 400/413/502/503, контракт — в `openapi.yaml`.
+- **Скробблинг (`scrobbling` в манифесте):** `enabled`, `trakt_base_url`, `shikimori_base_url`, `timeout_ms`; токены —
+  только env: `TRAKT_ACCESS_TOKEN` (+ `TRAKT_CLIENT_ID`), `SHIKIMORI_TOKEN`. `POST /api/v1/scrobble`
+  (`start/pause/stop`) → Trakt `POST /scrobble/{action}` (409 duplicate и 422 ignored-progress — не ошибки) и Shikimori
+  `POST /api/v2/user_rates` (status=1 watching, только episode+stop); не настроенный провайдер → `skipped:not_configured`
+  без сети; `GET /api/v1/scrobble/status` отдаёт только факт configured (без секретов). Kids/Vault не скробблятся
+  (проверка на клиенте, профиль kids запрещён к отправке). Hot reload пересоздаёт сервис через `ScrobbleHolder`.
+- **SyncPlay (`/api/v1/syncplay/rooms`):** in-memory комнаты (ID 6 символов без 0/O/1/I, host key 32 hex только в ответе
+  создания, TTL 2 ч, idle-таймаут, до 16 участников, до 200 комнат, versioned state play/pause/seek/media/progress);
+  эндпоинты create/get/state/join/leave/delete, 400/403/404/409, host key сравнивается constant-time и не попадает в
+  комнатные ответы/логи. Контракт — в `openapi.yaml`.
+- **Проверки:** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (49 пакетов, включая новые
+  `scrobble`, `syncplay`, `torrents`, `subtitles`, `catalog`, `api`); guard `manifest`/`openapi` PASS; манифест-ассет
+  синхронен (SHA-256 совпадает). `TRAKT_ACCESS_TOKEN`/`SHIKIMORI_TOKEN` проброшены в `.env.example`, `docker-compose.yml`,
+  embedded Hub (`--dart-define=OMNI_*`) и CI workflow.

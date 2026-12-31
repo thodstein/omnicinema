@@ -376,14 +376,23 @@ void main() {
     expect(find.text('Архивная передача'), findsWidgets);
     expect(find.text('Следующая передача'), findsWidgets);
 
-    // Tap current programme -> live playback.
+    // Tap current programme -> programme sheet -> «Смотреть» -> live playback.
     await tester.tap(find.text('Сейчас в эфире').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Сейчас в эфире'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('program-play-button')));
     await tester.pumpAndSettle();
     expect(played, hasLength(2));
     expect(played.last.sources, hasLength(2));
 
-    // Tap past programme with catchup -> archive URL.
+    // Tap past programme with catchup -> sheet -> «Смотреть» -> archive URL.
     await tester.tap(find.text('Архивная передача').first);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('program-catchup-button')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('program-play-button')));
     await tester.pumpAndSettle();
     expect(played, hasLength(3));
     expect(
@@ -391,14 +400,18 @@ void main() {
       contains('https://arch.example/ch1?start='),
     );
 
-    // Second channel has no catchup -> honest snackbar.
+    // Second channel has no catchup: no archive action, «Смотреть» plays live.
     await tester.tap(find.widgetWithText(ChoiceChip, 'Кино'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Архивная передача').first);
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('program-catchup-button')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('program-play-button')));
+    await tester.pumpAndSettle();
+    expect(played, hasLength(4));
     expect(
-      find.textContaining('Архив (catch-up) не поддерживается'),
-      findsOneWidget,
+      played.last.sources.first.playUrl,
+      'https://mirror1.example/ch3.m3u8',
     );
     controller.dispose();
     hub.dispose();

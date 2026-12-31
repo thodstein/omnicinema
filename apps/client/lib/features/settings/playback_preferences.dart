@@ -41,6 +41,13 @@ class PlaybackPreferences {
     this.subtitleFontSize = defaultSubtitleFontSize,
     this.subtitleBackgroundOpacity = defaultSubtitleBackgroundOpacity,
     this.videoFit = VideoFitMode.contain,
+    this.subtitlePosition = defaultSubtitlePosition,
+    this.subtitleOutline = defaultSubtitleOutline,
+    this.audioDelayMs = 0,
+    this.subtitleDelayMs = 0,
+    this.scrobblingEnabled = true,
+    this.smartDownloadsEnabled = false,
+    this.miniPlayerEnabled = true,
   });
 
   static const double defaultSubtitleFontSize = 30;
@@ -49,6 +56,16 @@ class PlaybackPreferences {
   static const double defaultSubtitleBackgroundOpacity = 0.6;
   static const double minSubtitleBackgroundOpacity = 0;
   static const double maxSubtitleBackgroundOpacity = 0.9;
+  static const double defaultSubtitlePosition = 10.0;
+  static const double minSubtitlePosition = 0;
+  static const double maxSubtitlePosition = 50;
+  static const double defaultSubtitleOutline = 1.0;
+  static const double minSubtitleOutline = 0;
+  static const double maxSubtitleOutline = 4;
+  static const int minAudioDelayMs = -5000;
+  static const int maxAudioDelayMs = 5000;
+  static const int minSubtitleDelayMs = -5000;
+  static const int maxSubtitleDelayMs = 5000;
 
   /// Clamps subtitle font size into the supported 16..48 range; non-finite
   /// input falls back to the default.
@@ -65,6 +82,28 @@ class PlaybackPreferences {
         .clamp(minSubtitleBackgroundOpacity, maxSubtitleBackgroundOpacity)
         .toDouble();
   }
+
+  /// Clamps the subtitle vertical position (percent from the bottom edge)
+  /// into 0..50; non-finite input falls back to the default.
+  static double clampSubtitlePosition(double value) {
+    if (!value.isFinite) return defaultSubtitlePosition;
+    return value.clamp(minSubtitlePosition, maxSubtitlePosition).toDouble();
+  }
+
+  /// Clamps the subtitle outline thickness into 0..4; non-finite input falls
+  /// back to the default.
+  static double clampSubtitleOutline(double value) {
+    if (!value.isFinite) return defaultSubtitleOutline;
+    return value.clamp(minSubtitleOutline, maxSubtitleOutline).toDouble();
+  }
+
+  /// Clamps the audio delay into -5000..5000 ms.
+  static int clampAudioDelayMs(int value) =>
+      value.clamp(minAudioDelayMs, maxAudioDelayMs).toInt();
+
+  /// Clamps the subtitle delay into -5000..5000 ms.
+  static int clampSubtitleDelayMs(int value) =>
+      value.clamp(minSubtitleDelayMs, maxSubtitleDelayMs).toInt();
 
   /// Preferred dubbing/fandub studio; sent to Hub as `preferred_studio`
   /// (adds Dub_Match +50 to the stream score).
@@ -103,6 +142,29 @@ class PlaybackPreferences {
   /// Video frame fitting mode inside the player surface.
   final VideoFitMode videoFit;
 
+  /// Subtitle vertical position as percent from the bottom edge (0..50,
+  /// default 10).
+  final double subtitlePosition;
+
+  /// Subtitle outline thickness in logical pixels (0..4, default 1).
+  final double subtitleOutline;
+
+  /// Audio delay in milliseconds (-5000..5000, default 0).
+  final int audioDelayMs;
+
+  /// Subtitle delay in milliseconds (-5000..5000, default 0).
+  final int subtitleDelayMs;
+
+  /// Report watched titles to the account scrobbling endpoint.
+  final bool scrobblingEnabled;
+
+  /// Automatically download the next episode of a series after a finished
+  /// episode download.
+  final bool smartDownloadsEnabled;
+
+  /// Show the mini player when playback continues in the background.
+  final bool miniPlayerEnabled;
+
   PlaybackPreferences copyWith({
     String? preferredStudio,
     String? preferredQuality,
@@ -115,6 +177,13 @@ class PlaybackPreferences {
     double? subtitleFontSize,
     double? subtitleBackgroundOpacity,
     VideoFitMode? videoFit,
+    double? subtitlePosition,
+    double? subtitleOutline,
+    int? audioDelayMs,
+    int? subtitleDelayMs,
+    bool? scrobblingEnabled,
+    bool? smartDownloadsEnabled,
+    bool? miniPlayerEnabled,
   }) {
     return PlaybackPreferences(
       preferredStudio: preferredStudio ?? this.preferredStudio,
@@ -130,6 +199,14 @@ class PlaybackPreferences {
       subtitleBackgroundOpacity:
           subtitleBackgroundOpacity ?? this.subtitleBackgroundOpacity,
       videoFit: videoFit ?? this.videoFit,
+      subtitlePosition: subtitlePosition ?? this.subtitlePosition,
+      subtitleOutline: subtitleOutline ?? this.subtitleOutline,
+      audioDelayMs: audioDelayMs ?? this.audioDelayMs,
+      subtitleDelayMs: subtitleDelayMs ?? this.subtitleDelayMs,
+      scrobblingEnabled: scrobblingEnabled ?? this.scrobblingEnabled,
+      smartDownloadsEnabled:
+          smartDownloadsEnabled ?? this.smartDownloadsEnabled,
+      miniPlayerEnabled: miniPlayerEnabled ?? this.miniPlayerEnabled,
     );
   }
 
@@ -146,7 +223,14 @@ class PlaybackPreferences {
       other.audioPassthrough == audioPassthrough &&
       other.subtitleFontSize == subtitleFontSize &&
       other.subtitleBackgroundOpacity == subtitleBackgroundOpacity &&
-      other.videoFit == videoFit;
+      other.videoFit == videoFit &&
+      other.subtitlePosition == subtitlePosition &&
+      other.subtitleOutline == subtitleOutline &&
+      other.audioDelayMs == audioDelayMs &&
+      other.subtitleDelayMs == subtitleDelayMs &&
+      other.scrobblingEnabled == scrobblingEnabled &&
+      other.smartDownloadsEnabled == smartDownloadsEnabled &&
+      other.miniPlayerEnabled == miniPlayerEnabled;
 
   @override
   int get hashCode => Object.hash(
@@ -161,6 +245,13 @@ class PlaybackPreferences {
     subtitleFontSize,
     subtitleBackgroundOpacity,
     videoFit,
+    subtitlePosition,
+    subtitleOutline,
+    audioDelayMs,
+    subtitleDelayMs,
+    scrobblingEnabled,
+    smartDownloadsEnabled,
+    miniPlayerEnabled,
   );
 }
 
@@ -190,6 +281,14 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
   static const String subtitleBackgroundOpacityKey =
       'playback.subtitle_background_opacity';
   static const String videoFitKey = 'playback.video_fit';
+  static const String subtitlePositionKey = 'playback.subtitle_position';
+  static const String subtitleOutlineKey = 'playback.subtitle_outline';
+  static const String audioDelayMsKey = 'playback.audio_delay_ms';
+  static const String subtitleDelayMsKey = 'playback.subtitle_delay_ms';
+  static const String scrobblingEnabledKey = 'playback.scrobbling_enabled';
+  static const String smartDownloadsEnabledKey =
+      'playback.smart_downloads_enabled';
+  static const String miniPlayerEnabledKey = 'playback.mini_player_enabled';
 
   static const int defaultStillWatchingMinutes = 120;
   static const int defaultStillWatchingEpisodes = 2;
@@ -215,16 +314,43 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
     return null;
   }
 
+  static int? _readInt(SharedPreferences prefs, String key) {
+    try {
+      final value = prefs.get(key);
+      if (value is int) return value;
+      if (value is num) return value.toInt();
+      if (value is String) return int.tryParse(value.trim());
+    } catch (_) {
+      // Corrupt value -> fall back to the default.
+    }
+    return null;
+  }
+
+  static bool _readBool(SharedPreferences prefs, String key, bool fallback) {
+    try {
+      final value = prefs.get(key);
+      if (value is bool) return value;
+    } catch (_) {
+      // Corrupt value -> fall back to the default.
+    }
+    return fallback;
+  }
+
   @override
   Future<PlaybackPreferences> load() async {
     final prefs = await _prefs();
     if (prefs == null) return const PlaybackPreferences();
     final minutes =
-        prefs.getInt(stillWatchingMinutesKey) ?? defaultStillWatchingMinutes;
+        _readInt(prefs, stillWatchingMinutesKey) ?? defaultStillWatchingMinutes;
     final episodes =
-        prefs.getInt(stillWatchingEpisodesKey) ?? defaultStillWatchingEpisodes;
+        _readInt(prefs, stillWatchingEpisodesKey) ??
+        defaultStillWatchingEpisodes;
     final rawFontSize = _readDouble(prefs, subtitleFontSizeKey);
     final rawOpacity = _readDouble(prefs, subtitleBackgroundOpacityKey);
+    final rawPosition = _readDouble(prefs, subtitlePositionKey);
+    final rawOutline = _readDouble(prefs, subtitleOutlineKey);
+    final rawAudioDelay = _readInt(prefs, audioDelayMsKey);
+    final rawSubtitleDelay = _readInt(prefs, subtitleDelayMsKey);
     return PlaybackPreferences(
       preferredStudio: (prefs.getString(studioKey) ?? '').trim(),
       preferredQuality: (prefs.getString(qualityKey) ?? '').trim(),
@@ -243,6 +369,21 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
           ? PlaybackPreferences.defaultSubtitleBackgroundOpacity
           : PlaybackPreferences.clampSubtitleBackgroundOpacity(rawOpacity),
       videoFit: VideoFitMode.parse(prefs.getString(videoFitKey)),
+      subtitlePosition: rawPosition == null
+          ? PlaybackPreferences.defaultSubtitlePosition
+          : PlaybackPreferences.clampSubtitlePosition(rawPosition),
+      subtitleOutline: rawOutline == null
+          ? PlaybackPreferences.defaultSubtitleOutline
+          : PlaybackPreferences.clampSubtitleOutline(rawOutline),
+      audioDelayMs: rawAudioDelay == null
+          ? 0
+          : PlaybackPreferences.clampAudioDelayMs(rawAudioDelay),
+      subtitleDelayMs: rawSubtitleDelay == null
+          ? 0
+          : PlaybackPreferences.clampSubtitleDelayMs(rawSubtitleDelay),
+      scrobblingEnabled: _readBool(prefs, scrobblingEnabledKey, true),
+      smartDownloadsEnabled: _readBool(prefs, smartDownloadsEnabledKey, false),
+      miniPlayerEnabled: _readBool(prefs, miniPlayerEnabledKey, true),
     );
   }
 
@@ -282,6 +423,28 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       ),
     );
     await prefs.setString(videoFitKey, preferences.videoFit.value);
+    await prefs.setDouble(
+      subtitlePositionKey,
+      PlaybackPreferences.clampSubtitlePosition(preferences.subtitlePosition),
+    );
+    await prefs.setDouble(
+      subtitleOutlineKey,
+      PlaybackPreferences.clampSubtitleOutline(preferences.subtitleOutline),
+    );
+    await prefs.setInt(
+      audioDelayMsKey,
+      PlaybackPreferences.clampAudioDelayMs(preferences.audioDelayMs),
+    );
+    await prefs.setInt(
+      subtitleDelayMsKey,
+      PlaybackPreferences.clampSubtitleDelayMs(preferences.subtitleDelayMs),
+    );
+    await prefs.setBool(scrobblingEnabledKey, preferences.scrobblingEnabled);
+    await prefs.setBool(
+      smartDownloadsEnabledKey,
+      preferences.smartDownloadsEnabled,
+    );
+    await prefs.setBool(miniPlayerEnabledKey, preferences.miniPlayerEnabled);
   }
 }
 

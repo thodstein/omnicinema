@@ -211,3 +211,131 @@ Kazumi/Lampa/LibreTV/Kodi/TVBox/Nova/Mihon.
 - **Клиент:** бейджи/фильтр источников, перевод описаний по кнопке/авто (`/subtitles/translate`), VPN-прокси для
   плеера/HTTP (только внешние URL). Проверки: Flutter 348 тестов, Go все пакеты PASS, live новых источников PASS,
   guard 7/7.
+
+## 10. Волна 2027-01-01: расширенный поиск доноров на GitHub и live-проверка источников
+
+По решению владельца копирование кода из открытых доноров разрешено без ограничений по лицензии; атрибуция
+сохранена в этом документе. Метаданные репозиториев проверены через `gh api`/`gh search repos` (2027-01-01),
+репозитории склонированы в `C:\Users\thods\AppData\Local\Temp\opencode\donors\` (29 клонов).
+
+### 10.1 Дополнительные GitHub-доноры (топ-12)
+
+| #   | Репозиторий                                                                                        | ★               | Язык / лицензия                     | Ключевые фичи и пути для порта                                                                                                                                                                                                                                                                              |
+| --- | -------------------------------------------------------------------------------------------------- | --------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `Predidit/Kazumi`                                                                                  | 47 384          | Dart / GPL-3.0                      | Расписание (`lib/pages/timeline/`), выбор серий (`lib/pages/video/episode_selection_panel.dart`), коллекции (`lib/modules/collect/`), настройки плеера/декодера/low-memory (`lib/pages/settings/`)                                                                                                          |
+| 2   | `edde746/plezy`                                                                                    | 4 522           | Dart / GPL-3.0                      | SyncPlay (`lib/watch_together/`), Live TV/DVR (`lib/screens/livetv/`, `record_options_sheet.dart`), синхронизация аудио/субтитров (`lib/services/player_sync_offsets.dart`, `lib/widgets/video_controls/`), детальный экран (`lib/screens/media_detail_screen.dart`), токены (`lib/theme/mono_tokens.dart`) |
+| 3   | `DonutWare/Fladder`                                                                                | 2 805           | Dart / GPL-3.0                      | Детальные экраны по типам (`lib/screens/details_screens/`), TV-плеер (`lib/screens/video_player/`), EPG-гид (`lib/screens/live_tv/live_tv_guide.dart`), плейлисты, поиск людей                                                                                                                              |
+| 4   | `Moonfin-Client/Moonfin-Core`                                                                      | 1 515           | Dart / GPL-3.0                      | SyncPlay/дрейф (`lib/syncplay/`), Watch Party (`lib/watch_party/`), календарь (`lib/ui/screens/calendar/`), detail-лейауты (`lib/ui/screens/detail/`), Live TV/EPG/записи (`lib/ui/screens/livetv/`), темы (`lib/ui/theme/`), загрузки/low-memory                                                           |
+| 5   | `htv` (HTWMedia/HTV)                                                                               | 915             | Dart / Apache-2.0                   | Flutter IPTV (`lib/pages/iptv/`, `lib/common/stores/`, `lib/common/api/`, `lib/common/style/app_theme.dart`)                                                                                                                                                                                                |
+| 6   | `debrify`                                                                                          | 698             | Dart / AGPL-3.0                     | IPTV multiview 2×2 (`lib/features/iptv_multiview/`), записи (`lib/features/recordings/`), spotlight (`lib/features/spotlight_board/`), авто-синхронизация субтитров (`vp_subtitle_auto_sync.dart`), hero-трейлер (`lib/widgets/hero_trailer_backdrop.dart`)                                                 |
+| 7   | `GhostenEditor/Ghosten-Player`                                                                     | 3 551           | Dart / AGPL-3.0                     | TV-детали и контролы плеера (`lib/pages_tv/`, `lib/pages/player/player_controls_*.dart`)                                                                                                                                                                                                                    |
+| 8   | `tiwee` (neffex97/Tiwee)                                                                           | 333             | Dart / GPL-3.0                      | Мультиэкран 2×2 (`lib/presentation/screens/multi_screen/`), тема (`lib/core/theme/app_colors.dart`)                                                                                                                                                                                                         |
+| 9   | `kbykb/CupO-X`                                                                                     | 595             | Dart / MIT                          | Треки/задержки субтитров (`lib/ui/widgets/player/player_tracks_sheet.dart`, `lib/core/player/subtitle_support.dart`), тема `cupo_theme.dart`                                                                                                                                                                |
+| 10  | `Stremio/stremio-web`                                                                              | 16 053          | TS / GPL-2.0                        | Continue Watching (`src/components/ContinueWatchingItem/`), расписание/Agenda, FloatingNavBar, горячие клавиши (`src/App/ShortcutsModal/`), EPG                                                                                                                                                             |
+| 11  | `jellyfin/jellyfin-web`, `streamyfin/streamyfin`                                                   | 4 078 / 5 478   | JS/MIT-совместимые открытые клиенты | Детали/плеер/EPG, умные загрузки, коллекции, дизайн карточек — UX-паттерны                                                                                                                                                                                                                                  |
+| 12  | `mihonapp/mihon`, `recloudstream/cloudstream`                                                      | 26 693 / 11 833 | Kotlin / Apache-2.0, GPL-3.0        | Категории/статусы библиотеки, бэкапы; провайдеры, качество, статусы                                                                                                                                                                                                                                         |
+| —   | `TNT-Likely/xplayer` (MIT), `nuvio-tvsmart` (GPL-3.0), `Wholphin` (GPL-2.0), `bitmagnet` (MIT, Go) | —               | —                                   | Токены темы/EPG-студия; Tizen/WebOS PWA; Android TV Compose; self-hosted DHT-индексер (кандидат в compose)                                                                                                                                                                                                  |
+
+### 10.2 Порт-карта (донор → OmniCinema)
+
+| Фича                                        | Донорские файлы                                                                                                                                                          | Куда в OmniCinema                                                                                                                                                                  |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Watch-together / SyncPlay                   | `moonfin/lib/syncplay/*`, `moonfin/lib/watch_party/*`, `plezy/lib/watch_together/*`                                                                                      | `backend/internal/syncplay` (комнаты, TTL, host key), `api/syncplay.go`, клиент `features/player/syncplay_session.dart` + шторка в плеере                                          |
+| Синхронизация аудио/субтитров               | `plezy/lib/services/player_sync_offsets.dart`, `plezy/lib/widgets/video_controls/widgets/sync_offset_control.dart`, `moonfin/lib/playback/media_kit_player_backend.dart` | `PlaybackBackend.setAudioDelay/setSubtitleDelay`, `MediaKitBackend` (`audio-delay`, `sub-delay`, `sub-pos`, `sub-outline-size`, `sub-margin-y`), UI-слайдеры в настройках и плеере |
+| Media Detail (полный экран)                 | `moonfin/lib/ui/screens/detail/*`, `fladder/lib/screens/details_screens/*`, `kazumi/lib/pages/video/episode_selection_panel.dart`                                        | `apps/client/lib/ui/media_detail_screen.dart` (Sliver-параллакс, сезоны/серии, трейлер, источники, похожее)                                                                        |
+| Расписание/календарь                        | `kazumi/lib/pages/timeline/*`, `moonfin/lib/ui/screens/calendar/*`, `stremio-web/src/components/Agenda/`                                                                 | `apps/client/lib/ui/schedule_screen.dart` + Hub `POST /api/v1/catalog/schedule`                                                                                                    |
+| IPTV Multiview 2×2                          | `debrify/lib/features/iptv_multiview/*`, `tiwee/lib/presentation/screens/multi_screen/*`                                                                                 | `apps/client/lib/features/iptv/iptv_multiview_screen.dart`                                                                                                                         |
+| DVR / записи                                | `moonfin/lib/ui/screens/livetv/live_tv_recordings_screen.dart`, `plezy/lib/screens/livetv/record_options_sheet.dart`                                                     | `apps/client/lib/features/iptv/dvr_recorder.dart` + кнопка записи в IPTV/плеере                                                                                                    |
+| EPG-поиск/карточка/«Go live»                | `fladder/lib/screens/live_tv/live_tv_guide.dart`, `plezy/lib/screens/livetv/*`                                                                                           | `apps/client/lib/features/iptv/iptv_screen.dart`                                                                                                                                   |
+| Плеер: трейлер/hero-фон, авто-синхронизация | `debrify/lib/widgets/hero_trailer_backdrop.dart`, `debrify/.../vp_subtitle_auto_sync.dart`                                                                               | Трейлер через `CatalogController.trailerRequest` → `PlayerScreen`; авто-подстройка задержки по кнопке                                                                              |
+| Дизайн-система                              | `plezy/lib/theme/{mono_tokens,palette_contrast}.dart`, `xplayer/lib/shared/theme/*`, `moonfin/lib/ui/theme/*`, `fladder/lib/theme/fonts.dart`                            | `apps/client/lib/ui/theme.dart`, `design_tokens.dart`, `omni_components.dart`                                                                                                      |
+| Continue Watching / Spotlight               | `stremio-web/src/components/ContinueWatchingItem/`, `debrify/lib/features/spotlight_board/`                                                                              | `omni_components.dart` (`SpotlightHero`, `ContinueWatchingCard`), `home_screen.dart`                                                                                               |
+| Коллекции                                   | `kazumi/lib/modules/collect/*`, `mihonapp/mihon` (категории)                                                                                                             | Drift v6 `Collections`/`CollectionItems`, `library_repository.dart`, UI библиотеки                                                                                                 |
+| Скробблинг                                  | `plezy/lib/services/trackers/{trakt,mal,anilist}/*`                                                                                                                      | `backend/internal/scrobble`, `POST /api/v1/scrobble`, `GET /api/v1/scrobble/status`                                                                                                |
+| Android TV каналы/поиск                     | `once-home`, `wholphin`, `stremio-channels` (идеи)                                                                                                                       | `android/.../tv/TvBridge.kt`, `TvChannelsPublisher.kt`, `searchable.xml`, `MEDIA_PLAY_FROM_SEARCH`                                                                                 |
+| Токены/настройки TV                         | `plezy`, `moonfin`, `Wholphin`                                                                                                                                           | `settings_screen.dart`, TV-настройки                                                                                                                                               |
+
+### 10.3 Live-проверка новых key-free источников (2027-01-01, RU-IP, без прокси)
+
+| Источник                                                                                              | Проба                                                                                            | Вердикт                                                                            |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| **Torrents-CSV** `https://torrents-csv.com/service/search?q=<q>&size=20`                              | 200 JSON (`torrents[].infohash/name/size_bytes/created_unix/seeders`), RU-запрос «матрица» — 200 | Добавлен агрегатор `torrents_csv_public` (`internal/torrents/torrentscsv.go`)      |
+| **OpenSubtitles legacy REST** `https://rest.opensubtitles.org/search/imdbid-133093/sublanguageid-rus` | 302 → 200 JSON (19 записей, `SubDownloadLink` → gzip SRT, CP1251)                                | Добавлен провайдер `opensubtitles_rest` + gzip-распаковка в `DownloadSubtitle`     |
+| iptv-org `series/kids/classic/documentary.m3u`                                                        | 200 (457/429/86/236 каналов)                                                                     | Добавлены плейлисты `iptv_series`, `iptv_kids`, `iptv_classic`, `iptv_documentary` |
+| teleguide.info XMLTV `https://www.teleguide.info/download/new3/xmltv.xml.gz`                          | HEAD 200 `application/gzip`                                                                      | Добавлен третий EPG-источник                                                       |
+| TVMaze `/schedule`                                                                                    | 200 JSON (90 КБ/день)                                                                            | Используется в `POST /api/v1/catalog/schedule`                                     |
+| AniList GraphQL `AiringSchedule`                                                                      | эндпоинт жив (400 на пустой запрос)                                                              | Кандидат для аниме-расписания (не входит в эту волну)                              |
+| BitSearch / SolidTorrents / LimeTorrents / Nyaa RSS / Sibnet / Rumble                                 | timeout/403/000 из РФ                                                                            | Отклонены (недоступны напрямую)                                                    |
+| SubDL, OpenSubtitles.com API, YIFY HTML                                                               | 403/401/HTML-скрейпинг                                                                           | Отклонены (нужен ключ/нестабильный скрейпинг)                                      |
+| Smotrim.ru (ВГТРК), Odysee                                                                            | HTML-поиск 200 / API не подтверждён                                                              | Кандидаты P3 (не добавлены: потоки не подтверждены)                                |
+| AnimeVost/AnimeGo, kino-сайты                                                                         | HTML 200                                                                                         | Отклонены (юридически спорные скрейперы)                                           |
+
+## 11. Волна 2027-01-01: что реально перенесено из доноров и что добавлено
+
+Копирование кода из доноров разрешено владельцем; в файлах, где код адаптирован, стоит комментарий
+`// Адаптировано из <путь> (docs/11_OPEN_SOURCE_DONORS.md §10)`.
+
+### Go Hub
+
+- **Torrents-CSV** (`torrents_csv_public`, `internal/torrents/torrentscsv.go`) и **OpenSubtitles REST**
+  (`opensubtitles_rest`, `internal/subtitles/rest_provider.go`, gzip в `DownloadSubtitle`, параллельный merge
+  провайдеров в `localization`) — новые key-free источники по итогам live-проб.
+- **IPTV/EPG:** плейлисты `iptv_series`/`iptv_kids`/`iptv_classic`/`iptv_documentary` + EPG teleguide.info.
+- **Каталог:** `GET /catalog/seasons` (TMDB/TVMaze/AniLibria), `GET /catalog/videos`, `GET /catalog/people`,
+  `POST /catalog/schedule` (TVMaze + TMDB) с кэшем, Kids fail-closed и контрактом OpenAPI.
+- **Скробблинг и SyncPlay:** `internal/scrobble` (Trakt `/scrobble/*`, Shikimori `/api/v2/user_rates`; 409/422 — не
+  ошибки; токены только env; hot-reload через `ScrobbleHolder`), `internal/syncplay` (комнаты, TTL, host key
+  constant-time, версионированное состояние), маршруты `/scrobble*`, `/syncplay/rooms*`; live-smoke на локальном Hub:
+  seasons/videos/people/schedule 200, create/join/update/delete комнаты, scrobble `not_configured` — PASS.
+
+### Flutter-клиент
+
+- **Дизайн-система «Aurora»** (`theme.dart`, `design_tokens.dart`, `media_widgets.dart`, `ambient_background.dart`,
+  `omni_components.dart`): токены/типографика/стекло/пилюли, `SpotlightHero`, `ContinueWatchingCard`, `OmniEmptyState`,
+  `OmniBanner` — идеи из `plezy/lib/theme/mono_tokens.dart`, `xplayer/lib/shared/theme/app_tokens.dart`,
+  `moonfin/lib/ui/theme/*`.
+- **Главная** (`home_screen.dart`): spotlight-баннер и 16:9 «Продолжить просмотр» — `Stremio/stremio-web`
+  (`ContinueWatchingItem`), `debrify/lib/features/spotlight_board/`, `plezy/lib/widgets/tv_spotlight_scaffold.dart`;
+  ряды/Топ-10/«Потому что вы смотрели» сохранены и переоформлены.
+- **Детальный экран** (`media_detail_screen.dart`, `ui/detail/*`): параллакс-backdrop, hero, кнопки действий,
+  сезоны/серии, коллекции, трейлеры, потоки — адаптировано из `moonfin/lib/ui/screens/detail/*` (`detail_backdrop`,
+  `nouveau_hero`, `detail_seasons_episodes`, `nouveau_episodes_section`, `nouveau_collection_section`),
+  `fladder/lib/screens/details_screens/{movie,series}_detail_screen.dart`, `kazumi/lib/pages/info/info_page.dart`,
+  `kazumi/lib/pages/video/episode_selection_panel.dart`, `plezy/lib/screens/media_detail_screen.dart`.
+- **Поиск и расписание** (`search_screen.dart`, `schedule_screen.dart`): дебаунс, люди/работы, история —
+  `fladder/lib/screens/search/*`, `streamyfin` TV search; расписание — `kazumi/lib/pages/timeline/*` (week selector)
+  и `moonfin/lib/ui/screens/calendar/calendar_countdown_view.dart`.
+- **Библиотека/коллекции** (`library_screen.dart`, `collections_screen.dart`): `kazumi/lib/pages/collect/*`,
+  `plezy/lib/screens/collection_detail_screen.dart`, `plezy/lib/widgets/collection_picker_dialog.dart`,
+  `fladder/lib/screens/favourites/favourites_screen.dart`, `mihon` (категории/бэкап-идеи). Drift schema v6
+  (`Collections`/`CollectionItems`), экспорт/импорт с коллекциями.
+- **Плеер** (`player_controller.dart`, `player_screen.dart`, `media_kit_backend.dart`, `syncplay_session.dart`,
+  `mini_player_*.dart`, `player_opener.dart`): задержки `audio-delay`/`sub-delay`, `sub-pos`/`sub-outline-size` —
+  `plezy/lib/services/player_sync_offsets.dart`, `plezy/lib/widgets/video_controls/widgets/sync_offset_control.dart`,
+  `moonfin/lib/playback/media_kit_player_backend.dart`; SyncPlay-коррекция — `moonfin/lib/syncplay/*`; мини-плеер и
+  скробблинг-хуки — собственная реализация поверх Hub API; шторка SyncPlay — `moonfin/lib/ui/screens/watch_party/*`.
+- **IPTV** (`iptv_screen.dart`, `iptv_multiview_screen.dart`, `iptv_program_sheet.dart`, `iptv_recordings_sheet.dart`,
+  `dvr_recorder.dart`): мультиэкран 2×2 — `debrify/lib/features/iptv_multiview/*`, `tiwee/.../multi_screen/*`; DVR —
+  `moonfin/lib/ui/screens/livetv/*`, `plezy/lib/screens/livetv/{record_options_sheet,livetv_recording_actions}.dart`;
+  sheet программы/EPG — `plezy/lib/screens/livetv/program_details_sheet.dart`,
+  `fladder/lib/screens/live_tv/live_tv_guide.dart`, `htv/lib/pages/iptv/*`.
+- **Настройки** (`settings_screen.dart`): слайдеры задержек/субтитров и скробблинг-статус — `plezy/.../
+sync_offset_control.dart`, `kazumi/lib/pages/settings/player_settings.dart`, `moonfin/.../
+subtitle_customization_screen.dart`, `fladder/.../settings_list_group.dart`.
+- **Android TV:** `TvBridge`/`TvChannelsPublisher` (`androidx.tvprovider`), поиск/voice-интенты, deep links; идеи из
+  `once-home`, `Wholphin`, `StremioChannels` (только идеи — у последнего нет лицензии).
+- **Новые тесты волны:** `catalog_extras_test`, `collections_test`, `smart_downloads_test`,
+  `playback_preferences_wave_test`, `tv_platform_test`, `omni_components_test`, `media_detail_screen_test`,
+  `home_redesign_test`, `shell_search_schedule_test`, `library_redesign_test`, `settings_redesign_test`,
+  `player_wave3_test`, `syncplay_session_test`, `mini_player_test`, `iptv_wave3_test`; всего **556 Flutter-тестов**,
+  Go — **49 пакетов** PASS.
+
+### Итог live-проверок волны
+
+- Локальный Hub (порт 18095, прямой режим): `/health` — `torrents_csv_public: ok`, `catalog:tmdb*: ok`;
+  `/catalog/seasons?media_id=tmdb:1399&season=1` — 10 серий; `/catalog/videos?media_id=tmdb:603` — 3 трейлера;
+  `/catalog/people?q=Нолан` — 3 человека (первый id 525), работы персоны — 5 карточек;
+  `/catalog/schedule` — 12 популярных; `/scrobble/status` — `enabled=false`, провайдеры не настроены;
+  `/syncplay/rooms` — создание/join/state(version 1)/delete PASS; `/scrobble` — `skipped:not_configured`.
+- Реальные скробблинг-запросы к Trakt/Shikimori без токенов владельца не выполнялись (нужны `TRAKT_ACCESS_TOKEN` и
+  `SHIKIMORI_TOKEN` в `.env`/Secrets); анимации/видео на устройстве проверяются на эмуляторе (см. `PROGRESS.md`).

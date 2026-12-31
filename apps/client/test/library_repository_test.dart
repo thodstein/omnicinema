@@ -234,7 +234,7 @@ void main() {
     );
   });
 
-  test('schema v1 upgrades to v5 and keeps existing rows', () async {
+  test('schema v1 upgrades to v6 and keeps existing rows', () async {
     final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/legacy.sqlite');
@@ -353,11 +353,14 @@ void main() {
     final version = await upgraded
         .customSelect('PRAGMA user_version')
         .getSingle();
-    expect(version.data.values.first, 5);
+    expect(version.data.values.first, 6);
+    final collection = await repo.createCollection('standard', 'Классика');
+    expect(collection.name, 'Классика');
+    expect(await repo.listCollections('standard'), hasLength(1));
   });
 
   test(
-    'schema v2 upgrades to v5 adding voice manifest columns, clips and status',
+    'schema v2 upgrades to v6 adding voice manifest columns, clips and status',
     () async {
       final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
       addTearDown(() => dir.delete(recursive: true));
@@ -471,16 +474,22 @@ void main() {
       final version = await upgraded
           .customSelect('PRAGMA user_version')
           .getSingle();
-      expect(version.data.values.first, 5);
+      expect(version.data.values.first, 6);
+      expect(
+        await repo.createCollection('standard', 'После миграции'),
+        isNotNull,
+      );
     },
   );
 
-  test('schema v4 upgrades to v5 adding bookmark status column', () async {
-    final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
-    addTearDown(() => dir.delete(recursive: true));
-    final file = File('${dir.path}/v4.sqlite');
-    final legacy = sqlite.sqlite3.open(file.path);
-    legacy.execute('''
+  test(
+    'schema v4 upgrades to v6 adding bookmark status and collections',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('omnicinema_drift_');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/v4.sqlite');
+      final legacy = sqlite.sqlite3.open(file.path);
+      legacy.execute('''
       CREATE TABLE watch_progress (
         key TEXT NOT NULL PRIMARY KEY,
         profile_type TEXT NOT NULL,
@@ -570,27 +579,33 @@ void main() {
       VALUES ('standard|yts:v4', 'standard', 'yts:v4', 'Закладка v4', 'watchlist', 555);
       PRAGMA user_version = 4;
     ''');
-    legacy.close();
+      legacy.close();
 
-    final upgraded = AppDatabase(NativeDatabase(file));
-    addTearDown(upgraded.close);
-    final repo = LibraryRepository(upgraded);
-    final bookmark = await repo.getBookmark('standard', 'yts:v4');
-    expect(bookmark, isNotNull);
-    expect(bookmark!.title, 'Закладка v4');
-    expect(bookmark.listType, LibraryRepository.listWatchlist);
-    expect(bookmark.status, '');
-    await repo.setBookmarkStatus('standard', 'yts:v4', 'watching');
-    expect((await repo.getBookmark('standard', 'yts:v4'))!.status, 'watching');
-    expect(
-      (await repo.getBookmark('standard', 'yts:v4'))!.listType,
-      'watchlist',
-    );
-    final version = await upgraded
-        .customSelect('PRAGMA user_version')
-        .getSingle();
-    expect(version.data.values.first, 5);
-  });
+      final upgraded = AppDatabase(NativeDatabase(file));
+      addTearDown(upgraded.close);
+      final repo = LibraryRepository(upgraded);
+      final bookmark = await repo.getBookmark('standard', 'yts:v4');
+      expect(bookmark, isNotNull);
+      expect(bookmark!.title, 'Закладка v4');
+      expect(bookmark.listType, LibraryRepository.listWatchlist);
+      expect(bookmark.status, '');
+      await repo.setBookmarkStatus('standard', 'yts:v4', 'watching');
+      expect(
+        (await repo.getBookmark('standard', 'yts:v4'))!.status,
+        'watching',
+      );
+      expect(
+        (await repo.getBookmark('standard', 'yts:v4'))!.listType,
+        'watchlist',
+      );
+      final version = await upgraded
+          .customSelect('PRAGMA user_version')
+          .getSingle();
+      expect(version.data.values.first, 6);
+      final created = await repo.createCollection('standard', 'v6 коллекция');
+      expect(created.name, 'v6 коллекция');
+    },
+  );
 
   test('watchlist, favorites and search history are profile-scoped', () async {
     expect(

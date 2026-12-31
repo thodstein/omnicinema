@@ -314,7 +314,70 @@ emerald, crimson, ocean }` с русскими подписями, отдель�
   `Icons.child_care`), в `leading` desktop-рейла (при ширине ≥1200 добавляется надпись «OmniCinema»), в заголовке
   mobile AppBar, в TV-заставке (88 px + акцентная градиентная черта под названием), в карточке «О приложении»
   («OmniCinema — Личный кинотеатр: фильмы, сериалы, ТВ и радио»).
-- **Оформление окна и PWA:** заголовок окна Windows `OmniCinema` (`main.cpp`), `Runner.rc`
+- **Оформление окна и PWA:** заголовок окна `OmniCinema` (`main.cpp`), `Runner.rc`
   (`ProductName`/`FileDescription`/`InternalName` = OmniCinema, `OriginalFilename` остаётся `omnicinema.exe` для
   апдейтера); `web/index.html` — `lang="ru"`, `theme-color #08090E`, `<title>OmniCinema</title>`;
   `web/manifest.json` — имя/описание на русском, `background_color`/`theme_color #08090E`, `orientation: any`.
+
+## 16. Волна 2027-01-01: полный редизайн «OmniCinema Aurora» и новые экраны
+
+- **Визуальное направление:** «Aurora» — глубокий обсидиан `#05060B` / поверхность `#0C0E18`, полярное сияние в
+  фоне (`AuroraBeamsPainter`: три диагональных луча + радиальные свечения + виньетка, статично), стеклянные панели
+  (`OmniGlassPanel`, `glassFill #B80E1120`, градиентная highlight-рамка), тёплое золото рейтингов `#FFC46B`,
+  бирюзовый третичный, пилюльные кнопки/чипы, крупные радиусы (`poster 16`, `panel 24`, `hero 30`, `sheet 28`),
+  плотная типографика (display 64/52/40 w800–900 tracking −1.8…−1.0, `OmniTheme.overlineStyle`). 5 акцентных палитр
+  сохранены и пересчитаны под новые нейтрали (AA-контраст проверяется тестами, пороги не снижены).
+- **Компоненты** (`lib/ui/omni_components.dart`): `SpotlightHero` (16:9-баннер с Ken Burns, автосменой 7 с,
+  прогресс-индикаторами, стрелками, D-Pad ←/→, кнопками «Смотреть»/«Подробнее»/закладка), `ContinueWatchingCard`
+  (16:9 с прогрессом, подписью серии и удалением), `OmniEyebrow`, `OmniPillButton`, `OmniGlassButton`,
+  `OmniEmptyState`, `OmniBanner`, `OmniErrorBanner`; обновлены `PosterArtwork`, `MediaPosterCard`, `SectionHeader`,
+  `MetaBadge`, `CardSourceBadge`.
+- **Навигация:** `AppShell` — 5 вкладок «Главная / Поиск / Библиотека / IPTV / Настройки» (Mobile `NavigationBar`,
+  Desktop `NavigationRail` с `maxWidth 1560`, TV Leanback-рейл 240 px/иконки 34); Kids скрывает IPTV; мини-плеер
+  (`MiniPlayerOverlay` поверх вкладок), TV-интеграция (`TvPlatform`: голосовой поиск/`onSearchQuery`, deep links
+  `omnicinema://channel/<id>` → IPTV, `omnicinema://search?q=` → поиск).
+- **Главная:** `SpotlightHero` по backdrop (Kids — без hero), приветствие/статистика, быстрые действия (поиск,
+  расписание, библиотека, ряды, загрузки, RU-локализация, IPTV), профильные и категорийные чипы, «Продолжить
+  просмотр» на `ContinueWatchingCard`, «Потому что вы смотрели», избранное/позже, витрины с Топ-10; скрытый Vault
+  (5 тапов по названию), PIN-флоу Kids и подключение Hub сохранены.
+- **Детальный экран (`MediaDetailScreen`, `ui/media_detail_screen.dart` + `ui/detail/*`):** полноэкранный
+  Sliver-параллакс backdrop с постельным фейдом, постер/название/метаданные/жанры/источник, раскрываемый синопсис
+  (`detail-overview-toggle`), кнопки «Смотреть», «Трейлер» (TMDB `/catalog/videos` → resolve `youtube:<key>`),
+  избранное/позже/статусы, коллекции (bottom sheet с чекбоксами и созданием), сезон/серии из `/catalog/seasons`
+  (16:9 still, номер, дата, рейтинг, прогресс, скачивание серии, «Скачать следующую» через умные загрузки),
+  потоки с фильтрами (Все/RU/Торренты/Онлайн) и glass-карточками (смотреть/скачать/копировать), RU-локализация,
+  перевод описаний (авто/вручную), «Похожее».
+- **Поиск (`SearchScreen`):** дебаунс 360 мс, параллельный поиск каталога и людей (`/catalog/people`), история
+  запросов, категорийные чипы, люди → работы персоны, lazy-сетка результатов, ошибки/пусто/повтор; фокус поля при
+  открытии вкладки/по Ctrl+K/из Home.
+- **Расписание (`ScheduleScreen`):** неделя дней (`schedule-day-*`), эпизоды моих сериалов из библиотеки через
+  `POST /catalog/schedule` (TVMaze), популярные онгоинги TMDB, переход в детальный экран с сезоном/серией, скелетон/
+  ошибка/пусто, Kids — «Расписание недоступно в детском профиле».
+- **Библиотека и коллекции:** редизайн `LibraryScreen` (glass-хедер, summary, поиск/сортировка, статусы,
+  прогресс-строки с 16:9-миниатюрой, экспорт/импорт с коллекциями) и новый `CollectionsScreen` (сетка коллекций,
+  создание/переименование/удаление, детальный экран с постерами, удаление тайтла, пустые состояния); Drift schema v6
+  (`Collections`/`CollectionItems`), экспорт/импорт JSON format 1 расширен секцией `collections`.
+- **Плеер:** кнопка/шторка «Задержка звука и субтитров» (±50 мс, сброс; mpv `audio-delay`/`sub-delay`), презентация
+  субтитров из настроек (`sub-pos`, `sub-outline-size`, padding/outline для Web), стили/кадр из v3, мини-плеер
+  (кнопка «Свернуть в мини-плеер», overlay с видео, play/pause, прогрессом, разворачиванием и закрытием),
+  SyncPlay-шторка (создать/присоединиться по коду, статус ведущего/участника, число участников, выход; опрос
+  1.5 с, допуск дрейфа 1200 мс, коррекция seek/play/pause), скробблинг Trakt/Shikimori (старт после 2 с, пауза с
+  дебаунсом 5 с, стоп при завершении/смене/выходе; Kids/Vault/трейлеры не отправляются), режим трейлера скрывает
+  RU-локализацию и метки пропуска.
+- **IPTV:** `IptvScreen` — sheet программы (`program-play-button`, `program-go-live-button`,
+  `program-catchup-button`, `program-reminder-button`), кнопка «В эфир» у канала, подсветка текущей передачи
+  «СЕЙЧАС» в EPG, мультиэкран 2×2 (`IptvMultiviewScreen`: 4 независимых `PlaybackBackend`, выбор каналов с поиском,
+  аудио-фокус активной панели, закрытие панели, разворот в полный плеер, retry), DVR-запись эфира (`DvrRecorder`:
+  HLS/HTTP-поток в файл `recordings/`, таймер 15/30/60/120 мин, sidecar-JSON, список/стоп/воспроизведение/удаление;
+  Web — честный unsupported), публикация избранных каналов на главный экран Android TV (`iptv-tv-publish-button`).
+- **Настройки:** секции «Профиль и доступ / Обновления / VPN и сеть / Локализация / Синхронизация / Оформление /
+  Каталог и перевод / Воспроизведение и субтитры / IPTV и ТВ / О приложении»; новые контролы: позиция субтитров
+  (0–50 %), обводка (0–4), задержки звука/субтитров (±2000 мс), скробблинг + статус провайдеров
+  (`GET /scrobble/status`), умные загрузки, мини-плеер; все прежние ключи/тексты/диалоги сохранены.
+- **Android TV:** `TvBridge`/`TvChannelsPublisher` (`androidx.tvprovider`), `WRITE_EPG_DATA`, ресиверы
+  `INITIALIZE_PROGRAMS`/`BROWSABLE_DISABLED`, `searchable.xml`, интенты `SEARCH`, `MEDIA_PLAY_FROM_SEARCH`,
+  `VIDEO_PLAY_FROM_SEARCH`, deep link `omnicinema://`; Flutter `TvPlatform` (канал
+  `com.thodstein.omnicinema/tv`).
+- **Проверки:** Flutter `dart format` 0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub`
+  **556/556 PASS**; Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (49 пакетов);
+  `node scripts/oc-guard.mjs all` 7/7; манифест-ассет синхронен.

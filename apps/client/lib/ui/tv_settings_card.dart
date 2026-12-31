@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../features/settings/tv_preferences.dart';
+import 'ambient_background.dart';
+import 'design_tokens.dart';
 
 /// Settings card for TV/10-foot behaviour: idle screensaver toggle and delay.
 ///
@@ -52,6 +54,7 @@ class _TvSettingsCardState extends State<TvSettingsCard> {
         widget.controller ?? TvPreferencesScope.maybeOf(context) ?? _fallback;
     if (controller == null) return const SizedBox.shrink();
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
@@ -60,56 +63,111 @@ class _TvSettingsCardState extends State<TvSettingsCard> {
           ..._presetMinutes,
           prefs.screensaverMinutes,
         }.toList()..sort();
-        return Card(
+        return OmniGlassPanel(
           key: const ValueKey('tv-settings-card'),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.tv_outlined, color: theme.colorScheme.primary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Экран и заставка',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+          radius: OmniRadii.panel,
+          padding: const EdgeInsets.all(OmniSpacing.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: <Color>[
+                          scheme.primary.withValues(alpha: 0.26),
+                          scheme.tertiary.withValues(alpha: 0.14),
+                        ],
+                      ),
+                      border: Border.all(
+                        color: scheme.primary.withValues(alpha: 0.36),
                       ),
                     ),
-                  ],
+                    child: Icon(
+                      Icons.tv_outlined,
+                      size: 20,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: OmniSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Экран и заставка',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Поведение интерфейса на телевизоре',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Заставка появляется на телевизоре при простое и '
+                'скрывается при любом нажатии.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'Заставка появляется на телевизоре при простое и '
-                  'скрывается при любом нажатии.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(height: 8),
+              Material(
+                color: scheme.surfaceContainerHigh.withValues(alpha: 0.30),
+                elevation: 0,
+                clipBehavior: Clip.antiAlias,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(OmniRadii.control + 4),
+                  side: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.55),
                   ),
                 ),
-                const SizedBox(height: 8),
-                SwitchListTile(
+                child: SwitchListTile(
                   key: const ValueKey('tv-screensaver-enabled-switch'),
-                  contentPadding: EdgeInsets.zero,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                  dense: true,
                   title: const Text('Заставка при простое'),
                   value: prefs.screensaverEnabled,
                   onChanged: (value) =>
                       unawaited(controller.setScreensaverEnabled(value)),
                 ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Показывать через',
-                        style: theme.textTheme.bodyMedium,
-                      ),
+              ),
+              const SizedBox(height: 8),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final stacked = constraints.maxWidth < 460;
+                  final label = Text(
+                    'Показывать через',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
                     ),
-                    DropdownButton<int>(
+                  );
+                  Widget dropdown({required bool expanded}) {
+                    return DropdownButton<int>(
                       key: const ValueKey('tv-screensaver-minutes-dropdown'),
+                      isExpanded: expanded,
                       value: prefs.screensaverMinutes,
+                      underline: const SizedBox.shrink(),
                       onChanged: (value) {
                         if (value != null) {
                           unawaited(controller.setScreensaverMinutes(value));
@@ -119,22 +177,40 @@ class _TvSettingsCardState extends State<TvSettingsCard> {
                         for (final value in minutes)
                           DropdownMenuItem<int>(
                             value: value,
-                            child: Text('$value мин'),
+                            child: Text(
+                              '$value мин',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                       ],
-                    ),
-                  ],
+                    );
+                  }
+
+                  if (stacked) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [label, dropdown(expanded: true)],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: label),
+                      const SizedBox(width: 8),
+                      dropdown(expanded: false),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Порядок и видимость рядов главного экрана настраиваются '
+                'кнопкой «Настроить ряды» на главной.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Порядок и видимость рядов главного экрана настраиваются '
-                  'кнопкой «Настроить ряды» на главной.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },

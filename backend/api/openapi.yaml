@@ -232,6 +232,248 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
+    Episode:
+      type: object
+      required: [season_number, episode_number, name, air_date]
+      properties:
+        season_number: { type: integer }
+        episode_number: { type: integer }
+        name: { type: string }
+        overview: { type: string }
+        air_date: { type: string }
+        still_url: { type: string }
+        runtime: { type: integer }
+        rating: { type: number }
+
+    Season:
+      type: object
+      required: [season_number, name, episode_count, episodes]
+      properties:
+        season_number: { type: integer }
+        name: { type: string }
+        episode_count: { type: integer }
+        air_date: { type: string }
+        poster_url: { type: string }
+        episodes:
+          type: array
+          items: { $ref: "#/components/schemas/Episode" }
+
+    SeasonsResponse:
+      type: object
+      required: [media_id, source, seasons]
+      properties:
+        media_id: { type: string }
+        source: { type: string }
+        seasons:
+          type: array
+          items: { $ref: "#/components/schemas/Season" }
+
+    Video:
+      type: object
+      required: [key, name, site, type, official, language, published_at]
+      properties:
+        key: { type: string }
+        name: { type: string }
+        site: { type: string }
+        type: { type: string }
+        official: { type: boolean }
+        language: { type: string }
+        published_at: { type: string }
+
+    VideosResponse:
+      type: object
+      required: [media_id, videos]
+      properties:
+        media_id: { type: string }
+        videos:
+          type: array
+          items: { $ref: "#/components/schemas/Video" }
+
+    Person:
+      type: object
+      required: [id, name, profile_url, known_for_department, known_for]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        profile_url: { type: string }
+        known_for_department: { type: string }
+        known_for:
+          type: array
+          items: { type: string }
+
+    PeopleSearchResponse:
+      type: object
+      required: [people, total]
+      properties:
+        people:
+          type: array
+          items: { $ref: "#/components/schemas/Person" }
+        total: { type: integer }
+
+    PersonWorksResponse:
+      type: object
+      required: [person, items, total]
+      properties:
+        person: { $ref: "#/components/schemas/Person" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/MediaCard" }
+        total: { type: integer }
+
+    ScheduleShow:
+      type: object
+      properties:
+        title: { type: string, maxLength: 300 }
+        year: { type: integer, minimum: 1800, maximum: 2200 }
+        media_id: { type: string, maxLength: 200 }
+
+    ScheduleEpisode:
+      type: object
+      required:
+        [
+          show_title,
+          media_id,
+          season,
+          episode,
+          name,
+          airdate,
+          airtime,
+          network,
+          image_url,
+          overview,
+        ]
+      properties:
+        show_title: { type: string }
+        media_id: { type: string }
+        season: { type: integer }
+        episode: { type: integer }
+        name: { type: string }
+        airdate: { type: string }
+        airtime: { type: string }
+        network: { type: string }
+        image_url: { type: string }
+        overview: { type: string }
+
+    ScheduleRequest:
+      type: object
+      required: [shows]
+      properties:
+        shows:
+          type: array
+          maxItems: 30
+          items: { $ref: "#/components/schemas/ScheduleShow" }
+        days:
+          type: integer
+          minimum: 0
+          maximum: 14
+          default: 7
+          description: 0 or omitted means the default 7 days.
+        profile_type: { type: string, enum: [standard, kids] }
+
+    ScheduleResponse:
+      type: object
+      required: [from, days, episodes, popular]
+      properties:
+        from: { type: string, format: date }
+        days: { type: integer }
+        episodes:
+          type: array
+          items: { $ref: "#/components/schemas/ScheduleEpisode" }
+        popular:
+          type: array
+          items: { $ref: "#/components/schemas/MediaCard" }
+
+    ScrobbleStatusResponse:
+      type: object
+      required: [enabled, providers]
+      properties:
+        enabled: { type: boolean }
+        providers:
+          type: array
+          items:
+            type: object
+            required: [id, configured]
+            properties:
+              id: { type: string, enum: [trakt, shikimori] }
+              configured: { type: boolean }
+
+    ScrobbleRequest:
+      type: object
+      required: [provider, action, media_type, title, progress]
+      properties:
+        provider: { type: string, enum: [trakt, shikimori] }
+        action: { type: string, enum: [start, pause, stop] }
+        media_type: { type: string, enum: [movie, episode] }
+        title: { type: string, maxLength: 300 }
+        year: { type: integer, minimum: 0 }
+        imdb_id: { type: string, maxLength: 32 }
+        tmdb_id: { type: integer, minimum: 0 }
+        season: { type: integer, minimum: 0 }
+        episode: { type: integer, minimum: 0 }
+        progress: { type: number, minimum: 0, maximum: 100 }
+        duration: { type: integer, minimum: 0 }
+        shikimori_id: { type: integer, minimum: 0 }
+        shikimori_user_id: { type: integer, minimum: 0 }
+
+    ScrobbleResult:
+      type: object
+      required: [provider, sent, skipped]
+      properties:
+        provider: { type: string }
+        sent: { type: boolean }
+        skipped: { type: boolean }
+        reason: { type: string }
+
+    SyncPlayState:
+      type: object
+      required:
+        [media_title, position_ms, is_playing, rate, action, updated_at_ms]
+      properties:
+        media_title: { type: string }
+        media_url: { type: string }
+        position_ms: { type: integer, minimum: 0 }
+        is_playing: { type: boolean }
+        rate: { type: number, minimum: 0.25, maximum: 4 }
+        action: { type: string, enum: [play, pause, seek, media, progress] }
+        updated_at_ms: { type: integer }
+
+    SyncPlayRoom:
+      type: object
+      required: [room_id, version, state, members, updated_at, expires_at]
+      properties:
+        room_id: { type: string, pattern: "^[A-Z0-9]{4,12}$" }
+        version: { type: integer, minimum: 0 }
+        state: { $ref: "#/components/schemas/SyncPlayState" }
+        members: { type: integer, minimum: 0 }
+        updated_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    SyncPlayCreateResponse:
+      type: object
+      required: [room, host_key]
+      properties:
+        room: { $ref: "#/components/schemas/SyncPlayRoom" }
+        host_key: { type: string }
+
+    SyncPlayJoinResponse:
+      type: object
+      required: [member_id, room]
+      properties:
+        member_id: { type: string }
+        room: { $ref: "#/components/schemas/SyncPlayRoom" }
+
+    SyncPlayStateRequest:
+      type: object
+      required: [host_key, position_ms, is_playing]
+      properties:
+        host_key: { type: string }
+        media_title: { type: string, maxLength: 300 }
+        media_url: { type: string, maxLength: 2048 }
+        position_ms: { type: integer, minimum: 0, maximum: 86400000 }
+        is_playing: { type: boolean }
+        rate: { type: number, minimum: 0, maximum: 4 }
+        action: { type: string, enum: [play, pause, seek, media, progress] }
+
 paths:
   /health:
     get:
@@ -701,3 +943,328 @@ paths:
       responses:
         "200":
           description: Active manifest JSON.
+
+  /catalog/seasons:
+    get:
+      summary: Season and episode metadata for a media id (TMDB TV, TVMaze, AniLibria)
+      parameters:
+        - name: media_id
+          in: query
+          required: true
+          schema: { type: string, maxLength: 200 }
+        - name: season
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: profile_type
+          in: query
+          schema: { type: string, enum: [standard, kids], default: standard }
+      responses:
+        "200":
+          description:
+            Seasons list; episodes are populated only for the requested season.
+            Unknown media_id prefixes return empty seasons.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SeasonsResponse" }
+        "400":
+          description: Invalid media_id, season or profile_type.
+        "502":
+          description: Metadata provider failure.
+        "503":
+          description: Catalog is not configured or no provider supports seasons.
+
+  /catalog/videos:
+    get:
+      summary: YouTube trailers, teasers and clips for a media id or title
+      parameters:
+        - name: media_id
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: title
+          in: query
+          schema: { type: string, maxLength: 300 }
+        - name: year
+          in: query
+          schema: { type: integer, minimum: 1800, maximum: 2200 }
+        - name: media_type
+          in: query
+          schema:
+            { type: string, enum: [movie, series, dorama, anime, ai_series] }
+        - name: profile_type
+          in: query
+          schema: { type: string, enum: [standard, kids], default: standard }
+      responses:
+        "200":
+          description:
+            Sorted YouTube videos (Trailer first, then official, then RU language;
+            max 8). For kids only official trailers and teasers are returned.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VideosResponse" }
+        "400":
+          description: Invalid query parameters.
+        "502":
+          description: Metadata provider failure.
+        "503":
+          description: Catalog is not configured or no provider supports videos.
+
+  /catalog/people:
+    get:
+      summary: Search people (q) or return a person with their works (id) via TMDB
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: id
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: limit
+          in: query
+          description: For q (people search) the maximum is 20; for id (person works) the maximum is 30.
+          schema: { type: integer, minimum: 1, maximum: 30, default: 10 }
+        - name: profile_type
+          in: query
+          schema: { type: string, enum: [standard, kids], default: standard }
+      responses:
+        "200":
+          description:
+            People search results (q) or person works (id). The kids profile is
+            fail-closed and returns empty people/items.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/PeopleSearchResponse"
+                  - $ref: "#/components/schemas/PersonWorksResponse"
+        "400":
+          description: Missing/invalid q or id, limit or profile_type.
+        "502":
+          description: Metadata provider failure.
+        "503":
+          description: Catalog is not configured or no provider supports people.
+
+  /catalog/schedule:
+    post:
+      summary: Upcoming TV episode schedule and popular airing shows (TVMaze + TMDB)
+      parameters:
+        - name: profile_type
+          in: query
+          schema: { type: string, enum: [standard, kids] }
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScheduleRequest" }
+      responses:
+        "200":
+          description:
+            Episodes in [from - 1 day, from + days - 1] plus up to 12 popular TV
+            cards. The kids profile is fail-closed and returns empty episodes/popular.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScheduleResponse" }
+        "400":
+          description: Invalid body, from, days, shows or profile_type.
+        "413":
+          description: Body too large (64 KiB).
+        "502":
+          description: Schedule provider failure.
+        "503":
+          description: Catalog is not configured or no provider supports schedule.
+
+  /scrobble/status:
+    get:
+      summary: Scrobbling providers status (Trakt / Shikimori, no secrets)
+      responses:
+        "200":
+          description: Whether scrobbling is enabled and which providers have credentials configured.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScrobbleStatusResponse" }
+
+  /scrobble:
+    post:
+      summary: Forward a watch event (start/pause/stop) to Trakt or Shikimori
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScrobbleRequest" }
+      responses:
+        "200":
+          description: Scrobble accepted, skipped (not configured/duplicate/ignored progress) or sent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScrobbleResult" }
+        "400":
+          description: Invalid scrobble request.
+        "413":
+          description: Body too large (64 KiB).
+        "502":
+          description: Scrobbling provider is unavailable.
+        "503":
+          description: Scrobbling is not wired in this Hub process.
+
+  /syncplay/rooms:
+    post:
+      summary: Create a watch-together room (returns the single-use host key)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                host_name: { type: string, maxLength: 60 }
+      responses:
+        "200":
+          description: Room created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncPlayCreateResponse" }
+        "400":
+          description: Invalid body.
+        "413":
+          description: Body too large.
+        "409":
+          description: Too many active rooms.
+        "503":
+          description: SyncPlay is not wired in this Hub process.
+
+  /syncplay/rooms/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[A-Z0-9]{4,12}$" }
+    get:
+      summary: Current room playback state and member count
+      parameters:
+        - name: member_id
+          in: query
+          schema: { type: string, maxLength: 64 }
+      responses:
+        "200":
+          description: Room view (never contains the host key).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncPlayRoom" }
+        "400":
+          description: Invalid room code.
+        "404":
+          description: Room not found or expired.
+        "503":
+          description: SyncPlay is not wired in this Hub process.
+    delete:
+      summary: Close the room (host key required)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host_key]
+              properties:
+                host_key: { type: string }
+      responses:
+        "200":
+          description: Room closed.
+        "400":
+          description: Invalid room code or body.
+        "403":
+          description: Wrong host key.
+        "404":
+          description: Room not found or expired.
+        "503":
+          description: SyncPlay is not wired in this Hub process.
+
+  /syncplay/rooms/{id}/state:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[A-Z0-9]{4,12}$" }
+    post:
+      summary: Host publishes a playback state update (play/pause/seek/media/progress)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SyncPlayStateRequest" }
+      responses:
+        "200":
+          description: Updated room view.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncPlayRoom" }
+        "400":
+          description: Invalid room code or state update.
+        "403":
+          description: Wrong host key.
+        "404":
+          description: Room not found or expired.
+        "413":
+          description: Body too large.
+        "503":
+          description: SyncPlay is not wired in this Hub process.
+
+  /syncplay/rooms/{id}/join:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[A-Z0-9]{4,12}$" }
+    post:
+      summary: Join a room as a participant
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 60 }
+      responses:
+        "200":
+          description: Participant added.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncPlayJoinResponse" }
+        "400":
+          description: Invalid room code or body.
+        "404":
+          description: Room not found or expired.
+        "409":
+          description: Room is full.
+        "503":
+          description: SyncPlay is not wired in this Hub process.
+
+  /syncplay/rooms/{id}/leave:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[A-Z0-9]{4,12}$" }
+    post:
+      summary: Leave a room
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [member_id]
+              properties:
+                member_id: { type: string }
+      responses:
+        "200":
+          description: Participant removed.
+        "400":
+          description: Invalid room code or member_id.
+        "404":
+          description: Room not found or expired.
+        "503":
+          description: SyncPlay is not wired in this Hub process.

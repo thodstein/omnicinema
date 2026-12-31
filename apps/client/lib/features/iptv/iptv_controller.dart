@@ -374,6 +374,7 @@ class IptvController extends ChangeNotifier {
             title: '${channel.name} (зеркало ${i + 1})',
             quality: 'IPTV',
             playUrl: mirror.url,
+            headers: mirror.headers,
           ),
         );
       }

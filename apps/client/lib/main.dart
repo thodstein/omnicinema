@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'api/hub_models.dart';
 import 'api/omni_hub_client.dart';
 import 'app.dart';
 import 'core/app_version.dart';
@@ -19,6 +20,7 @@ import 'features/account/account_controller.dart';
 import 'features/account/pocketbase_client.dart';
 import 'features/catalog/catalog_controller.dart';
 import 'features/downloads/download_manager.dart';
+import 'features/downloads/smart_downloads.dart';
 import 'features/localization/hub_settings_store.dart';
 import 'features/localization/localization_api.dart';
 import 'features/localization/localization_controller.dart';
@@ -132,6 +134,72 @@ Future<void> main() async {
     playbackPreferences: playbackPreferencesStore,
   );
   unawaited(catalogController.init());
+  // Smart downloads: when an episode download finishes (and the setting is
+  // on), resolve streams for the next episode and enqueue it automatically.
+  final smartDownloads = SmartDownloadService(
+    downloads: downloadManager,
+    library: libraryRepository,
+    preferences: playbackPreferencesStore,
+    resolveStreams: (card, season, episode) async {
+      final prefs = await playbackPreferencesStore.load();
+      return catalogController.api.resolveStreams(
+        localizationController.settings,
+        ResolveRequest(
+          mediaId: card.id,
+          title: card.title,
+          originalTitle: card.originalTitle,
+          imdbId: card.imdbId,
+          category: card.category,
+          preferredStudio: prefs.preferredStudio,
+          profileType: catalogController.profileType,
+          year: card.year,
+          season: season,
+          episode: episode,
+          sourceUrl: card.sourceUrl,
+          kpId: card.kpId ?? 0,
+        ),
+      );
+    },
+    nextEpisode: (card, season, episode) async {
+      try {
+        final seasonList = await catalogController.loadSeasons(
+          card,
+          season: season,
+        );
+        final episodes = seasonList
+            .expand((s) => s.episodes)
+            .where((e) => e.seasonNumber == season)
+            .map((e) => e.episodeNumber)
+            .toList();
+        if (episodes.contains(episode + 1)) {
+          return (season: season, episode: episode + 1);
+        }
+        final nextList = await catalogController.loadSeasons(
+          card,
+          season: season + 1,
+        );
+        final nextEpisodes = nextList
+            .expand((s) => s.episodes)
+            .where((e) => e.seasonNumber == season + 1)
+            .map((e) => e.episodeNumber)
+            .toList();
+        if (nextEpisodes.isNotEmpty) {
+          return (
+            season: season + 1,
+            episode: nextEpisodes.reduce((a, b) => a < b ? a : b),
+          );
+        }
+        return null;
+      } catch (_) {
+        // Episode metadata may be unavailable (e.g. not a TMDB/TVMaze title):
+        // fall back to the next episode number in the same season.
+        return (season: season, episode: episode + 1);
+      }
+    },
+  );
+  downloadManager.addCompletionListener(
+    (task) => unawaited(smartDownloads.onEpisodeDownloadCompleted(task: task)),
+  );
   final vaultController = VaultController(
     api: VaultApi(client: http.Client()),
     hub: localizationController,
@@ -154,6 +222,7 @@ Future<void> main() async {
       playbackPreferencesStore: playbackPreferencesStore,
       translationPreferencesStore: translationPreferencesStore,
       embeddedHub: embeddedHub,
+      smartDownloads: smartDownloads,
     ),
   );
 }

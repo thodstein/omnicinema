@@ -205,6 +205,24 @@ abstract class PlaybackBackend extends ChangeNotifier {
   /// support keep the default no-op behavior.
   Future<void> setVideoFit(VideoFitMode fit) async {}
 
+  /// Shifts the audio track by [milliseconds] (negative = audio earlier,
+  /// positive = audio later). Backends without support keep the default
+  /// no-op behavior.
+  Future<void> setAudioDelay(int milliseconds) async {}
+
+  /// Shifts subtitles by [milliseconds] (negative = subtitles earlier,
+  /// positive = subtitles later). Backends without support keep the default
+  /// no-op behavior.
+  Future<void> setSubtitleDelay(int milliseconds) async {}
+
+  /// Updates subtitle vertical position ([position] = percent from the bottom
+  /// edge, 0..50) and outline thickness ([outline], 0..4). Backends without
+  /// support keep the default no-op behavior.
+  Future<void> setSubtitlePresentation({
+    double position = 10,
+    double outline = 1,
+  }) async {}
+
   /// Routes media HTTP(S) requests through [proxyUrl] (desktop VPN sidecar
   /// `http://127.0.0.1:<port>`), or clears the proxy when `null`. Backends
   /// without support keep the default no-op behavior.

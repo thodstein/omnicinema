@@ -3,9 +3,14 @@ import 'dart:async';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 
+import '../../api/hub_models.dart';
 import '../../core/app_config.dart';
 import '../../core/app_version.dart';
+import '../../ui/ambient_background.dart';
 import '../../ui/brand_mark.dart';
+import '../../ui/design_tokens.dart';
+import '../../ui/media_widgets.dart' show SectionHeader;
+import '../../ui/omni_components.dart';
 import '../../ui/theme_controller.dart';
 import '../../ui/tv_settings_card.dart';
 import '../account/account_card.dart';
@@ -15,16 +20,21 @@ import '../localization/localization_models.dart';
 import '../localization/localization_screen.dart';
 import '../profiles/pin_dialogs.dart';
 import '../profiles/profile_controller.dart';
-import 'playback_preferences.dart';
-import 'translation_preferences.dart';
 import '../updates/update_controller.dart';
 import '../updates/update_manifest.dart';
 import '../vpn/vpn_controller.dart';
 import '../vpn/vpn_generator_controller.dart';
 import '../vpn/vpn_generator_screen.dart';
 import '../vpn/vpn_models.dart';
+import 'playback_preferences.dart';
+import 'translation_preferences.dart';
 
-/// Settings hub: explicit-button updates, built-in VPN, account/sync and app info.
+/// Settings hub: explicit-button updates, built-in VPN, account/sync,
+/// appearance, playback/subtitles, TV behaviour and app info.
+///
+/// Visual layout: "Aurora" obsidian ambient backdrop, a centered column
+/// (max 1100 px) of glass cards grouped into titled sections, pill switches
+/// and sliders, and D-Pad friendly focus order.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
     super.key,
@@ -38,6 +48,7 @@ class SettingsScreen extends StatelessWidget {
     required this.translationPreferencesStore,
     this.kidsMode = false,
     this.vpnGeneratorControllerFactory,
+    this.scrobbleStatusLoader,
   });
 
   final UpdateController updateController;
@@ -53,6 +64,13 @@ class SettingsScreen extends StatelessWidget {
   /// Optional factory for tests/DI of the VPN profile generator screen.
   final VpnGeneratorController Function()? vpnGeneratorControllerFactory;
 
+  /// Optional loader of the Hub scrobble provider status
+  /// (`GET /api/v1/scrobble/status`). Called once from the playback card.
+  ///
+  /// When null the playback card shows a generic hint about the Hub
+  /// environment variables instead of probing the Hub.
+  final Future<ScrobbleStatus> Function()? scrobbleStatusLoader;
+
   @override
   Widget build(BuildContext context) {
     if (kidsMode && profileController != null) {
@@ -67,43 +85,109 @@ class SettingsScreen extends StatelessWidget {
         ?profileController,
       ]),
       builder: (context, _) {
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+        return _SettingsScaffold(
           children: [
-            Text(
-              'Настройки',
-              style: Theme.of(context).textTheme.headlineSmall
-                  ?.copyWith(fontWeight: FontWeight.w700),
+            const _SettingsHeader(),
+            if (profileController != null)
+              _SettingsSection(
+                title: 'Профиль и доступ',
+                subtitle: 'PIN, детский режим и защита контента',
+                children: [
+                  _ProfilesCard(
+                    key: const ValueKey('settings-card-profiles'),
+                    controller: profileController!,
+                  ),
+                ],
+              ),
+            _SettingsSection(
+              title: 'Обновления',
+              subtitle: 'Проверка и установка сборок только по кнопке',
+              children: [
+                _UpdatesCard(
+                  key: const ValueKey('settings-card-updates'),
+                  controller: updateController,
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            if (profileController != null) ...[
-              _ProfilesCard(controller: profileController!),
-              const SizedBox(height: 16),
-            ],
-            _UpdatesCard(controller: updateController),
-            const SizedBox(height: 16),
-            _VpnCard(
-              controller: vpnController,
-              generatorControllerFactory: vpnGeneratorControllerFactory,
+            _SettingsSection(
+              title: 'VPN и сеть',
+              subtitle: 'Встроенный движок sing-box libbox',
+              children: [
+                _VpnCard(
+                  key: const ValueKey('settings-card-vpn'),
+                  controller: vpnController,
+                  generatorControllerFactory: vpnGeneratorControllerFactory,
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            if (localizationController != null) ...[
-              _LocalizationCard(controller: localizationController!),
-              const SizedBox(height: 16),
-            ],
-            AccountCard(controller: accountController),
-            const SizedBox(height: 16),
-            if (themeController != null) ...[
-              _AppearanceCard(controller: themeController!),
-              const SizedBox(height: 16),
-            ],
-            _TranslationPreferencesCard(store: translationPreferencesStore),
-            const SizedBox(height: 16),
-            _PlaybackPreferencesCard(store: playbackPreferencesStore),
-            const SizedBox(height: 16),
-            const TvSettingsCard(),
-            const SizedBox(height: 16),
-            _AboutCard(version: updateController.service.currentVersion),
+            if (localizationController != null)
+              _SettingsSection(
+                title: 'Локализация',
+                subtitle: 'Субтитры и голос на русском',
+                children: [
+                  _LocalizationCard(
+                    key: const ValueKey('settings-card-localization'),
+                    controller: localizationController!,
+                  ),
+                ],
+              ),
+            _SettingsSection(
+              title: 'Синхронизация',
+              subtitle: 'PocketBase, история и настройки между устройствами',
+              children: [
+                AccountCard(
+                  key: const ValueKey('settings-card-account'),
+                  controller: accountController,
+                ),
+              ],
+            ),
+            if (themeController != null)
+              _SettingsSection(
+                title: 'Оформление',
+                subtitle: 'Тема интерфейса и акцентная палитра',
+                children: [
+                  _AppearanceCard(
+                    key: const ValueKey('settings-card-appearance'),
+                    controller: themeController!,
+                  ),
+                ],
+              ),
+            _SettingsSection(
+              title: 'Каталог и перевод',
+              subtitle: 'Автоперевод описаний иностранных источников',
+              children: [
+                _TranslationPreferencesCard(
+                  key: const ValueKey('settings-card-translation'),
+                  store: translationPreferencesStore,
+                ),
+              ],
+            ),
+            _SettingsSection(
+              title: 'Воспроизведение и субтитры',
+              subtitle: 'Плеер, синхронизация звука, субтитры и скробблинг',
+              children: [
+                _PlaybackPreferencesCard(
+                  key: const ValueKey('settings-card-playback'),
+                  store: playbackPreferencesStore,
+                  scrobbleStatusLoader: scrobbleStatusLoader,
+                ),
+              ],
+            ),
+            const _SettingsSection(
+              title: 'IPTV и ТВ',
+              subtitle: 'Заставка и поведение на телевизоре',
+              children: [TvSettingsCard()],
+            ),
+            _SettingsSection(
+              title: 'О приложении',
+              subtitle: 'Версия, репозиторий, компоненты и лицензии',
+              children: [
+                _AboutCard(
+                  key: const ValueKey('settings-card-about'),
+                  version: updateController.service.currentVersion,
+                ),
+              ],
+            ),
           ],
         );
       },
@@ -112,53 +196,358 @@ class SettingsScreen extends StatelessWidget {
 
   Widget _buildKidsSettings(BuildContext context) {
     final theme = Theme.of(context);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+    final scheme = theme.colorScheme;
+    return _SettingsScaffold(
+      contentMaxWidth: 720,
+      paddingTop: 24,
+      paddingBottom: 32,
       children: [
-        Icon(
-          Icons.child_care_outlined,
-          size: 56,
-          color: theme.colorScheme.primary,
-        ),
-        const SizedBox(height: 10),
-        Text(
-          'Детский режим',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.headlineSmall?.copyWith(
-            fontWeight: FontWeight.w700,
+        const OmniEyebrow(text: 'Детский профиль', icon: Icons.child_care),
+        const SizedBox(height: OmniSpacing.xs),
+        Semantics(
+          header: true,
+          child: Text(
+            'Детский режим',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.4,
+            ),
           ),
         ),
-        const SizedBox(height: 6),
-        Text(
-          'Включён безопасный каталог: только детские рейтинги. '
-          'Настройки, VPN и обновления доступны в стандартном профиле.',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+        const SizedBox(height: OmniSpacing.md),
+        OmniGlassPanel(
+          radius: OmniRadii.panel,
+          padding: const EdgeInsets.all(OmniSpacing.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 84,
+                  height: 84,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: <Color>[
+                        scheme.primary.withValues(alpha: 0.26),
+                        scheme.tertiary.withValues(alpha: 0.16),
+                      ],
+                    ),
+                    border: Border.all(
+                      color: scheme.primary.withValues(alpha: 0.36),
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.child_care_outlined,
+                    size: 38,
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(height: OmniSpacing.md),
+              Text(
+                'Включён безопасный каталог: только детские рейтинги. '
+                'Настройки, VPN и обновления доступны в стандартном профиле.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: OmniSpacing.lg),
+              FilledButton.icon(
+                key: const ValueKey('kids-exit-button'),
+                onPressed: () =>
+                    showExitKidsDialog(context, profileController!),
+                icon: const Icon(Icons.lock_open),
+                label: const Text('Выйти из детского режима'),
+              ),
+              const SizedBox(height: OmniSpacing.sm),
+              OutlinedButton.icon(
+                onPressed: () => showSetPinDialog(context, profileController!),
+                icon: const Icon(Icons.password),
+                label: const Text('Изменить PIN'),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 20),
-        FilledButton.icon(
-          key: const ValueKey('kids-exit-button'),
-          onPressed: () => showExitKidsDialog(context, profileController!),
-          icon: const Icon(Icons.lock_open),
-          label: const Text('Выйти из детского режима'),
-        ),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: () => showSetPinDialog(context, profileController!),
-          icon: const Icon(Icons.password),
-          label: const Text('Изменить PIN'),
-        ),
-        const SizedBox(height: 24),
+        const SizedBox(height: OmniSpacing.lg),
         _AboutCard(version: updateController.service.currentVersion),
       ],
     );
   }
 }
 
+/// Root layout of the settings screen: obsidian ambient backdrop, a
+/// transparent scaffold and a centered responsive column (max 1100 px by
+/// default) with a single scrollable [ListView] for D-Pad/touch scrolling.
+class _SettingsScaffold extends StatelessWidget {
+  const _SettingsScaffold({
+    required this.children,
+    this.contentMaxWidth = 1100,
+    this.paddingTop = OmniSpacing.lg,
+    this.paddingBottom = 40,
+  });
+
+  final List<Widget> children;
+  final double contentMaxWidth;
+  final double paddingTop;
+  final double paddingBottom;
+
+  @override
+  Widget build(BuildContext context) {
+    return OmniAmbientBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: contentMaxWidth),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final horizontal = width < 480
+                    ? OmniSpacing.md
+                    : width < 840
+                    ? OmniSpacing.xl
+                    : OmniSpacing.xxl;
+                return FocusTraversalGroup(
+                  child: ListView(
+                    padding: EdgeInsets.fromLTRB(
+                      horizontal,
+                      paddingTop,
+                      horizontal,
+                      paddingBottom,
+                    ),
+                    children: children,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsHeader extends StatelessWidget {
+  const _SettingsHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: OmniSpacing.xl),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const OmniEyebrow(text: 'Настройки', icon: Icons.tune_rounded),
+          const SizedBox(height: 6),
+          Semantics(
+            header: true,
+            child: Text(
+              'Настройки',
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.w900,
+                letterSpacing: -0.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Grouped settings section: a [SectionHeader] (shared design-system title
+/// with the accent hairline) followed by its glass cards.
+class _SettingsSection extends StatelessWidget {
+  const _SettingsSection({
+    required this.title,
+    required this.children,
+    this.subtitle,
+  });
+
+  final String title;
+  final String? subtitle;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: OmniSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SectionHeader(title: title, subtitle: subtitle),
+          const SizedBox(height: OmniSpacing.sm),
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0) const SizedBox(height: OmniSpacing.sm),
+            children[i],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Frosted-glass card with an accent icon medallion, title and subtitle.
+/// Replaces the legacy Material [Card] across the settings screen.
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.title,
+    required this.icon,
+    required this.child,
+    this.subtitle,
+  });
+
+  final String title;
+  final String? subtitle;
+  final IconData icon;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return OmniGlassPanel(
+      radius: OmniRadii.panel,
+      padding: const EdgeInsets.all(OmniSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: <Color>[
+                      scheme.primary.withValues(alpha: 0.26),
+                      scheme.tertiary.withValues(alpha: 0.14),
+                    ],
+                  ),
+                  border: Border.all(
+                    color: scheme.primary.withValues(alpha: 0.36),
+                  ),
+                ),
+                child: Icon(icon, size: 20, color: scheme.primary),
+              ),
+              const SizedBox(width: OmniSpacing.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: OmniSpacing.sm + 2),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+/// Rounded "pill" surface that groups a switch or slider row with its
+/// label, giving every control a consistent tap/focus target on TV. Uses a
+/// [Material] (not a colored [DecoratedBox]) so ink splashes of the enclosed
+/// [ListTile] stay visible.
+///
+/// Адаптировано из donors/moonfin/lib/ui/screens/settings/subtitle_customization_screen.dart
+/// и donors/fladder/lib/screens/settings/widgets/settings_list_group.dart
+/// (docs/11_OPEN_SOURCE_DONORS.md §10).
+class _ControlShell extends StatelessWidget {
+  const _ControlShell({
+    required this.child,
+    this.padding = const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerHigh.withValues(alpha: 0.30),
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(OmniRadii.control + 4),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.55)),
+      ),
+      child: Padding(padding: padding, child: child),
+    );
+  }
+}
+
+/// Responsive "caption + dropdown" row: a compact horizontal row on wide
+/// layouts and a stacked full-width control on narrow (320 px) screens.
+class _SettingRow extends StatelessWidget {
+  const _SettingRow({required this.label, required this.builder});
+
+  final String label;
+
+  /// Builds the trailing control; [expanded] is true in the stacked narrow
+  /// layout, where the control should stretch to the available width.
+  final Widget Function(BuildContext context, bool expanded) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final text = Text(label, style: theme.textTheme.bodyMedium);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stacked = constraints.maxWidth < 800;
+        if (stacked) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [text, const SizedBox(height: 2), builder(context, true)],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: text),
+            const SizedBox(width: 8),
+            builder(context, false),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _ProfilesCard extends StatelessWidget {
-  const _ProfilesCard({required this.controller});
+  const _ProfilesCard({super.key, required this.controller});
 
   final ProfileController controller;
 
@@ -167,6 +556,7 @@ class _ProfilesCard extends StatelessWidget {
     final theme = Theme.of(context);
     return _SectionCard(
       title: 'Профили и PIN',
+      subtitle: 'Защита детского профиля и Vault',
       icon: Icons.family_restroom_outlined,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -214,7 +604,7 @@ class _ProfilesCard extends StatelessWidget {
 }
 
 class _AppearanceCard extends StatelessWidget {
-  const _AppearanceCard({required this.controller});
+  const _AppearanceCard({super.key, required this.controller});
 
   final ThemeController controller;
 
@@ -224,7 +614,8 @@ class _AppearanceCard extends StatelessWidget {
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) => _SectionCard(
-        title: 'Оформление',
+        title: 'Тема и акценты',
+        subtitle: 'Тёмная, светлая или системная тема и цвет акцента',
         icon: Icons.palette_outlined,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -287,6 +678,18 @@ class _AppearanceCard extends StatelessWidget {
                 for (final palette in OmniAccentPalette.values)
                   ChoiceChip(
                     key: ValueKey('appearance-accent-${palette.name}'),
+                    avatar: Container(
+                      width: 16,
+                      height: 16,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: palette.previewGradient,
+                        ),
+                      ),
+                    ),
                     label: Text(palette.label),
                     selected: controller.accent == palette,
                     onSelected: (_) => unawaited(controller.setAccent(palette)),
@@ -303,7 +706,7 @@ class _AppearanceCard extends StatelessWidget {
 /// Catalog text-translation toggle ("Каталог и перевод"). Independent of the
 /// player RU-localization (dubbing/subtitles) settings.
 class _TranslationPreferencesCard extends StatefulWidget {
-  const _TranslationPreferencesCard({required this.store});
+  const _TranslationPreferencesCard({super.key, required this.store});
 
   final TranslationPreferencesStore store;
 
@@ -376,7 +779,8 @@ class _TranslationPreferencesCardState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return _SectionCard(
-      title: 'Каталог и перевод',
+      title: 'Перевод описаний',
+      subtitle: 'Встроенный переводчик Hub для зарубежных источников',
       icon: Icons.language_outlined,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -403,28 +807,31 @@ class _TranslationPreferencesCardState
               label: const Text('Повторить'),
             ),
           ] else
-            SwitchListTile(
-              key: const ValueKey('settings-auto-translate-overview'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                'Автоматически переводить описания иностранных источников',
+            _ControlShell(
+              child: SwitchListTile(
+                key: const ValueKey('settings-auto-translate-overview'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                dense: true,
+                title: const Text(
+                  'Автоматически переводить описания иностранных источников',
+                ),
+                subtitle: const Text(
+                  'Переводит описания и заголовки зарубежных источников через '
+                  'встроенный переводчик Hub. RU-локализация плеера '
+                  '(озвучка/субтитры) настраивается отдельно.',
+                ),
+                secondary: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
+                value: _autoTranslate,
+                onChanged: _saving
+                    ? null
+                    : (value) => unawaited(_setAutoTranslate(value)),
               ),
-              subtitle: const Text(
-                'Переводит описания и заголовки зарубежных источников через '
-                'встроенный переводчик Hub. RU-локализация плеера '
-                '(озвучка/субтитры) настраивается отдельно.',
-              ),
-              secondary: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : null,
-              value: _autoTranslate,
-              onChanged: _saving
-                  ? null
-                  : (value) => unawaited(_setAutoTranslate(value)),
             ),
         ],
       ),
@@ -433,9 +840,14 @@ class _TranslationPreferencesCardState
 }
 
 class _PlaybackPreferencesCard extends StatefulWidget {
-  const _PlaybackPreferencesCard({this.store});
+  const _PlaybackPreferencesCard({
+    super.key,
+    this.store,
+    this.scrobbleStatusLoader,
+  });
 
   final PlaybackPreferencesStore? store;
+  final Future<ScrobbleStatus> Function()? scrobbleStatusLoader;
 
   @override
   State<_PlaybackPreferencesCard> createState() =>
@@ -456,8 +868,18 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   double _subtitleBackgroundOpacity =
       PlaybackPreferences.defaultSubtitleBackgroundOpacity;
   VideoFitMode _videoFit = VideoFitMode.contain;
+  double _subtitlePosition = PlaybackPreferences.defaultSubtitlePosition;
+  double _subtitleOutline = PlaybackPreferences.defaultSubtitleOutline;
+  int _audioDelayMs = 0;
+  int _subtitleDelayMs = 0;
+  bool _scrobblingEnabled = true;
+  bool _smartDownloadsEnabled = false;
+  bool _miniPlayerEnabled = true;
   bool _loading = true;
   bool _saving = false;
+  ScrobbleStatus? _scrobbleStatus;
+  bool _scrobbleLoading = false;
+  bool _scrobbleError = false;
 
   static const _qualities = <(String, String)>[
     ('', 'Авто (по рейтингу Hub)'),
@@ -469,6 +891,13 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
 
   static const _stillWatchingMinuteOptions = <int>[60, 90, 120, 150, 180];
   static const _stillWatchingEpisodeOptions = <int>[1, 2, 3, 4, 5];
+
+  /// UI slider bounds for sync offsets (50 ms steps, zero included). The
+  /// persisted range stays wider (±5000 ms in [PlaybackPreferences]).
+  static const int _delaySliderMinMs = -2000;
+  static const int _delaySliderMaxMs = 2000;
+  static const int _delaySliderStepMs = 50;
+  static const int _delaySliderDivisions = 80;
 
   List<int> _minuteItems() {
     final items = [..._stillWatchingMinuteOptions];
@@ -493,6 +922,10 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
     super.initState();
     _store = widget.store ?? MemoryPlaybackPreferencesStore();
     unawaited(_load());
+    if (widget.scrobbleStatusLoader != null) {
+      _scrobbleLoading = true;
+      unawaited(_loadScrobbleStatus());
+    }
   }
 
   @override
@@ -528,10 +961,55 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
               prefs.subtitleBackgroundOpacity,
             );
         _videoFit = prefs.videoFit;
+        _subtitlePosition = PlaybackPreferences.clampSubtitlePosition(
+          prefs.subtitlePosition,
+        );
+        _subtitleOutline = PlaybackPreferences.clampSubtitleOutline(
+          prefs.subtitleOutline,
+        );
+        _audioDelayMs = PlaybackPreferences.clampAudioDelayMs(
+          prefs.audioDelayMs,
+        );
+        _subtitleDelayMs = PlaybackPreferences.clampSubtitleDelayMs(
+          prefs.subtitleDelayMs,
+        );
+        _scrobblingEnabled = prefs.scrobblingEnabled;
+        _smartDownloadsEnabled = prefs.smartDownloadsEnabled;
+        _miniPlayerEnabled = prefs.miniPlayerEnabled;
         _loading = false;
       });
     } catch (_) {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// Probes the Hub scrobble provider status once when a loader was provided.
+  /// Errors are surfaced as a retryable Russian message; tokens are never
+  /// logged or displayed.
+  Future<void> _loadScrobbleStatus() async {
+    final loader = widget.scrobbleStatusLoader;
+    if (loader == null) return;
+    if (!_scrobbleLoading && mounted) {
+      setState(() {
+        _scrobbleLoading = true;
+        _scrobbleError = false;
+      });
+    }
+    try {
+      final status = await loader();
+      if (!mounted) return;
+      setState(() {
+        _scrobbleStatus = status;
+        _scrobbleLoading = false;
+        _scrobbleError = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _scrobbleStatus = null;
+        _scrobbleLoading = false;
+        _scrobbleError = true;
+      });
     }
   }
 
@@ -558,6 +1036,19 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
                 _subtitleBackgroundOpacity,
               ),
           videoFit: _videoFit,
+          subtitlePosition: PlaybackPreferences.clampSubtitlePosition(
+            _subtitlePosition,
+          ),
+          subtitleOutline: PlaybackPreferences.clampSubtitleOutline(
+            _subtitleOutline,
+          ),
+          audioDelayMs: PlaybackPreferences.clampAudioDelayMs(_audioDelayMs),
+          subtitleDelayMs: PlaybackPreferences.clampSubtitleDelayMs(
+            _subtitleDelayMs,
+          ),
+          scrobblingEnabled: _scrobblingEnabled,
+          smartDownloadsEnabled: _smartDownloadsEnabled,
+          miniPlayerEnabled: _miniPlayerEnabled,
         ),
       );
     } catch (_) {
@@ -576,12 +1067,235 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
     );
   }
 
+  /// Signed millisecond label used by both sync-offset sliders ("+0", "-250",
+  /// "+750").
+  ///
+  /// Адаптировано из donors/plezy/lib/utils/formatters.dart (formatSyncOffset)
+  /// (docs/11_OPEN_SOURCE_DONORS.md §10).
+  static String _formatSignedMs(int ms) => ms >= 0 ? '+$ms' : '$ms';
+
+  static int _snapDelayMs(double value) {
+    final snapped = (value / _delaySliderStepMs).round() * _delaySliderStepMs;
+    return snapped.clamp(_delaySliderMinMs, _delaySliderMaxMs);
+  }
+
+  Widget _toggleTile({
+    required Key key,
+    required String title,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+    String? subtitle,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: OmniSpacing.xs),
+      child: _ControlShell(
+        child: SwitchListTile(
+          key: key,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+          dense: true,
+          title: Text(title),
+          subtitle: subtitle == null ? null : Text(subtitle),
+          value: value,
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+
+  // Адаптировано из donors/moonfin/lib/ui/screens/settings/subtitle_customization_screen.dart (_sliderTile)
+  // и donors/kazumi/lib/pages/settings/player_settings.dart (SettingsSliderTile)
+  // (docs/11_OPEN_SOURCE_DONORS.md §10): подпись и слайдер в одном блоке настроек.
+  Widget _sliderBlock({
+    required Key key,
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required ValueChanged<double> onChanged,
+    String? sliderLabel,
+  }) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Slider(
+            key: key,
+            min: min,
+            max: max,
+            divisions: divisions,
+            value: value.clamp(min, max).toDouble(),
+            label: sliderLabel,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildScrobbleStatus(BuildContext context, ThemeData theme) {
+    final loader = widget.scrobbleStatusLoader;
+    final scheme = theme.colorScheme;
+    if (loader == null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 2),
+        child: Text(
+          'Настраивается в Hub (TRAKT_ACCESS_TOKEN / SHIKIMORI_TOKEN)',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      );
+    }
+    if (_scrobbleLoading) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 2),
+        child: Row(
+          children: [
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                key: ValueKey('settings-scrobble-loading'),
+                strokeWidth: 2,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Проверка статуса скробблинга…',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_scrobbleError) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 0, 2),
+        child: Row(
+          children: [
+            Icon(Icons.error_outline_rounded, size: 18, color: scheme.error),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'Статус скробблинга недоступен',
+                key: const ValueKey('settings-scrobble-error'),
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+              ),
+            ),
+            IconButton(
+              key: const ValueKey('settings-scrobble-retry'),
+              tooltip: 'Повторить',
+              onPressed: () => unawaited(_loadScrobbleStatus()),
+              icon: const Icon(Icons.refresh_rounded, size: 20),
+            ),
+          ],
+        ),
+      );
+    }
+    final status = _scrobbleStatus;
+    if (status == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 6, 4, 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                status.enabled
+                    ? Icons.cloud_done_outlined
+                    : Icons.cloud_off_outlined,
+                size: 18,
+                color: status.enabled
+                    ? scheme.primary
+                    : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Скробблинг Hub: ${status.enabled ? 'включён' : 'выключен'}',
+                  key: const ValueKey('settings-scrobble-status'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _scrobbleChip(
+                context,
+                id: 'trakt',
+                label: 'Trakt',
+                status: status,
+              ),
+              _scrobbleChip(
+                context,
+                id: 'shikimori',
+                label: 'Shikimori',
+                status: status,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _scrobbleChip(
+    BuildContext context, {
+    required String id,
+    required String label,
+    required ScrobbleStatus status,
+  }) {
+    final configured = status.isConfigured(id);
+    final scheme = Theme.of(context).colorScheme;
+    return Chip(
+      key: ValueKey('settings-scrobble-$id'),
+      visualDensity: VisualDensity.compact,
+      avatar: Icon(
+        configured
+            ? Icons.check_circle_outline_rounded
+            : Icons.radio_button_unchecked,
+        size: 16,
+        color: configured ? scheme.primary : scheme.onSurfaceVariant,
+      ),
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('$label: '),
+          Text(configured ? 'настроен' : 'не настроен'),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return _SectionCard(
       title: 'Воспроизведение и озвучка',
-      icon: Icons.tune,
+      subtitle: 'Студия, качество, AFR, субтитры, задержки и скробблинг',
+      icon: Icons.tune_rounded,
       child: _loading
           ? const LinearProgressIndicator()
           : Column(
@@ -592,7 +1306,7 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
                   'и получает приоритет в скоринге (+50). Качество сортирует '
                   'найденные источники, не скрывая остальные.',
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -608,129 +1322,116 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Предпочитаемое качество',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                    DropdownButton<String>(
-                      key: const ValueKey('playback-quality-dropdown'),
-                      value: _quality,
-                      underline: const SizedBox.shrink(),
-                      items: [
-                        for (final item in _qualities)
-                          DropdownMenuItem(
-                            value: item.$1,
-                            child: Text(item.$2),
+                _SettingRow(
+                  label: 'Предпочитаемое качество',
+                  builder: (context, expanded) => DropdownButton<String>(
+                    key: const ValueKey('playback-quality-dropdown'),
+                    isExpanded: expanded,
+                    value: _quality,
+                    underline: const SizedBox.shrink(),
+                    items: [
+                      for (final item in _qualities)
+                        DropdownMenuItem(
+                          value: item.$1,
+                          child: Text(
+                            item.$2,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                      ],
-                      onChanged: (value) =>
-                          setState(() => _quality = value ?? ''),
-                    ),
-                  ],
-                ),
-                SwitchListTile(
-                  key: const ValueKey('playback-autoskip-switch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Автоматически пропускать интро'),
-                  subtitle: const Text(
-                    'Скип заставки по маркерам TheIntroDB и главам MKV',
+                        ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => _quality = value ?? ''),
                   ),
+                ),
+                _toggleTile(
+                  key: const ValueKey('playback-autoskip-switch'),
+                  title: 'Автоматически пропускать интро',
+                  subtitle: 'Скип заставки по маркерам TheIntroDB и главам MKV',
                   value: _autoSkipIntro,
                   onChanged: (value) => setState(() => _autoSkipIntro = value),
                 ),
-                SwitchListTile(
+                _toggleTile(
                   key: const ValueKey('playback-still-watching-switch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Контроль «Вы всё ещё смотрите?»'),
-                  subtitle: const Text(
-                    'Пауза и подтверждение после долгого просмотра или '
-                    'нескольких серий подряд',
-                  ),
+                  title: 'Контроль «Вы всё ещё смотрите?»',
+                  subtitle:
+                      'Пауза и подтверждение после долгого просмотра или '
+                      'нескольких серий подряд',
                   value: _stillWatchingEnabled,
                   onChanged: (value) =>
                       setState(() => _stillWatchingEnabled = value),
                 ),
                 if (_stillWatchingEnabled) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Порог по времени',
-                          style: theme.textTheme.bodyMedium,
-                        ),
+                  const SizedBox(height: 4),
+                  _SettingRow(
+                    label: 'Порог по времени',
+                    builder: (context, expanded) => DropdownButton<int>(
+                      key: const ValueKey(
+                        'playback-still-watching-minutes-dropdown',
                       ),
-                      DropdownButton<int>(
-                        key: const ValueKey(
-                          'playback-still-watching-minutes-dropdown',
-                        ),
-                        value: _stillWatchingMinutes,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          for (final minutes in _minuteItems())
-                            DropdownMenuItem(
-                              value: minutes,
-                              child: Text('$minutes мин'),
+                      isExpanded: expanded,
+                      value: _stillWatchingMinutes,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final minutes in _minuteItems())
+                          DropdownMenuItem(
+                            value: minutes,
+                            child: Text(
+                              '$minutes мин',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                        ],
-                        onChanged: (value) => setState(() {
-                          if (value != null) _stillWatchingMinutes = value;
-                        }),
-                      ),
-                    ],
+                          ),
+                      ],
+                      onChanged: (value) => setState(() {
+                        if (value != null) _stillWatchingMinutes = value;
+                      }),
+                    ),
                   ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Порог по сериям',
-                          style: theme.textTheme.bodyMedium,
-                        ),
+                  const SizedBox(height: 4),
+                  _SettingRow(
+                    label: 'Порог по сериям',
+                    builder: (context, expanded) => DropdownButton<int>(
+                      key: const ValueKey(
+                        'playback-still-watching-episodes-dropdown',
                       ),
-                      DropdownButton<int>(
-                        key: const ValueKey(
-                          'playback-still-watching-episodes-dropdown',
-                        ),
-                        value: _stillWatchingEpisodes,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          for (final episodes in _episodeItems())
-                            DropdownMenuItem(
-                              value: episodes,
-                              child: Text('$episodes сер.'),
+                      isExpanded: expanded,
+                      value: _stillWatchingEpisodes,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final episodes in _episodeItems())
+                          DropdownMenuItem(
+                            value: episodes,
+                            child: Text(
+                              '$episodes сер.',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                        ],
-                        onChanged: (value) => setState(() {
-                          if (value != null) _stillWatchingEpisodes = value;
-                        }),
-                      ),
-                    ],
+                          ),
+                      ],
+                      onChanged: (value) => setState(() {
+                        if (value != null) _stillWatchingEpisodes = value;
+                      }),
+                    ),
                   ),
                 ],
-                SwitchListTile(
+                _toggleTile(
                   key: const ValueKey('playback-afr-switch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Частота экрана (AFR)'),
-                  subtitle: const Text(
-                    'Подстраивать частоту обновления экрана под fps видео '
-                    '(Android TV: 23.976 / 24 / 25 / 30 / 50 / 60 Гц, HDMI). '
-                    'На остальных платформах недоступно.',
-                  ),
+                  title: 'Частота экрана (AFR)',
+                  subtitle:
+                      'Подстраивать частоту обновления экрана под fps видео '
+                      '(Android TV: 23.976 / 24 / 25 / 30 / 50 / 60 Гц, HDMI). '
+                      'На остальных платформах недоступно.',
                   value: _afrEnabled,
                   onChanged: (value) => setState(() => _afrEnabled = value),
                 ),
-                SwitchListTile(
+                _toggleTile(
                   key: const ValueKey('playback-audio-passthrough-switch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Пропуск звука Dolby/DTS (passthrough)'),
-                  subtitle: const Text(
-                    'Передавать AC3 / E-AC3 / DTS / Dolby Atmos без '
-                    'декодирования на ресивер или телевизор по HDMI '
-                    '(Android TV). На встроенных динамиках может не работать.',
-                  ),
+                  title: 'Пропуск звука Dolby/DTS (passthrough)',
+                  subtitle:
+                      'Передавать AC3 / E-AC3 / DTS / Dolby Atmos без '
+                      'декодирования на ресивер или телевизор по HDMI '
+                      '(Android TV). На встроенных динамиках может не работать.',
                   value: _audioPassthrough,
                   onChanged: (value) =>
                       setState(() => _audioPassthrough = value),
@@ -744,74 +1445,197 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Размер субтитров: ${_subtitleFontSize.round()}',
-                  style: theme.textTheme.bodyMedium,
-                ),
-                Slider(
+                const SizedBox(height: 4),
+                _sliderBlock(
                   key: const ValueKey('playback-subtitle-size-slider'),
+                  label: 'Размер субтитров: ${_subtitleFontSize.round()}',
+                  value: _subtitleFontSize,
                   min: PlaybackPreferences.minSubtitleFontSize,
                   max: PlaybackPreferences.maxSubtitleFontSize,
                   divisions: 32,
-                  value: _subtitleFontSize
-                      .clamp(
-                        PlaybackPreferences.minSubtitleFontSize,
-                        PlaybackPreferences.maxSubtitleFontSize,
-                      )
-                      .toDouble(),
-                  label: '${_subtitleFontSize.round()}',
+                  sliderLabel: '${_subtitleFontSize.round()}',
                   onChanged: (value) =>
                       setState(() => _subtitleFontSize = value.roundToDouble()),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'Фон субтитров: ${(_subtitleBackgroundOpacity * 100).round()}%',
-                  style: theme.textTheme.bodyMedium,
-                ),
-                Slider(
+                _sliderBlock(
                   key: const ValueKey('playback-subtitle-bg-slider'),
+                  label:
+                      'Фон субтитров: '
+                      '${(_subtitleBackgroundOpacity * 100).round()}%',
+                  value: _subtitleBackgroundOpacity,
                   min: PlaybackPreferences.minSubtitleBackgroundOpacity,
                   max: PlaybackPreferences.maxSubtitleBackgroundOpacity,
                   divisions: 9,
-                  value: _subtitleBackgroundOpacity
-                      .clamp(
-                        PlaybackPreferences.minSubtitleBackgroundOpacity,
-                        PlaybackPreferences.maxSubtitleBackgroundOpacity,
-                      )
-                      .toDouble(),
-                  label: '${(_subtitleBackgroundOpacity * 100).round()}%',
+                  sliderLabel: '${(_subtitleBackgroundOpacity * 100).round()}%',
                   onChanged: (value) => setState(
                     () => _subtitleBackgroundOpacity =
                         (value * 10).roundToDouble() / 10,
                   ),
                 ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Режим кадра',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                    DropdownButton<VideoFitMode>(
-                      key: const ValueKey('playback-video-fit-dropdown'),
-                      value: _videoFit,
-                      underline: const SizedBox.shrink(),
-                      items: [
-                        for (final mode in VideoFitMode.values)
-                          DropdownMenuItem(
-                            value: mode,
-                            child: Text(mode.label),
-                          ),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) setState(() => _videoFit = value);
-                      },
-                    ),
-                  ],
+                _sliderBlock(
+                  key: const ValueKey('playback-subtitle-position-slider'),
+                  label:
+                      'Позиция субтитров (% от низа): '
+                      '${_subtitlePosition.round()}',
+                  value: _subtitlePosition,
+                  min: PlaybackPreferences.minSubtitlePosition,
+                  max: PlaybackPreferences.maxSubtitlePosition,
+                  divisions: 50,
+                  sliderLabel: '${_subtitlePosition.round()}%',
+                  onChanged: (value) => setState(
+                    () => _subtitlePosition =
+                        PlaybackPreferences.clampSubtitlePosition(
+                          value.roundToDouble(),
+                        ),
+                  ),
                 ),
-                const SizedBox(height: 4),
+                _sliderBlock(
+                  key: const ValueKey('playback-subtitle-outline-slider'),
+                  label:
+                      'Обводка субтитров: '
+                      '${_subtitleOutline.toStringAsFixed(1)}',
+                  value: _subtitleOutline,
+                  min: PlaybackPreferences.minSubtitleOutline,
+                  max: PlaybackPreferences.maxSubtitleOutline,
+                  divisions: 8,
+                  sliderLabel: _subtitleOutline.toStringAsFixed(1),
+                  onChanged: (value) => setState(
+                    () => _subtitleOutline =
+                        PlaybackPreferences.clampSubtitleOutline(value),
+                  ),
+                ),
+                _SettingRow(
+                  label: 'Режим кадра',
+                  builder: (context, expanded) => DropdownButton<VideoFitMode>(
+                    key: const ValueKey('playback-video-fit-dropdown'),
+                    isExpanded: expanded,
+                    value: _videoFit,
+                    underline: const SizedBox.shrink(),
+                    items: [
+                      for (final mode in VideoFitMode.values)
+                        DropdownMenuItem(
+                          value: mode,
+                          child: Text(
+                            mode.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) setState(() => _videoFit = value);
+                    },
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Divider(),
+                const SizedBox(height: 8),
+                Text(
+                  'Звук и задержки',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Коррекция рассинхрона звука и субтитров. Шаг 50 мс, '
+                  'положительное значение задерживает дорожку.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                // Адаптировано из donors/plezy/lib/widgets/video_controls/widgets/sync_offset_control.dart
+                // и donors/kazumi/lib/pages/settings/player_settings.dart (docs/11_OPEN_SOURCE_DONORS.md §10):
+                // слайдеры задержки звука/субтитров с шагом 50 мс и нулём.
+                _sliderBlock(
+                  key: const ValueKey('playback-audio-delay-slider'),
+                  label: 'Задержка звука: ${_formatSignedMs(_audioDelayMs)} мс',
+                  value: _audioDelayMs.toDouble(),
+                  min: _delaySliderMinMs.toDouble(),
+                  max: _delaySliderMaxMs.toDouble(),
+                  divisions: _delaySliderDivisions,
+                  sliderLabel: '${_formatSignedMs(_audioDelayMs)} мс',
+                  onChanged: (value) => setState(
+                    () => _audioDelayMs = PlaybackPreferences.clampAudioDelayMs(
+                      _snapDelayMs(value),
+                    ),
+                  ),
+                ),
+                _sliderBlock(
+                  key: const ValueKey('playback-subtitle-delay-slider'),
+                  label:
+                      'Задержка субтитров: '
+                      '${_formatSignedMs(_subtitleDelayMs)} мс',
+                  value: _subtitleDelayMs.toDouble(),
+                  min: _delaySliderMinMs.toDouble(),
+                  max: _delaySliderMaxMs.toDouble(),
+                  divisions: _delaySliderDivisions,
+                  sliderLabel: '${_formatSignedMs(_subtitleDelayMs)} мс',
+                  onChanged: (value) => setState(
+                    () => _subtitleDelayMs =
+                        PlaybackPreferences.clampSubtitleDelayMs(
+                          _snapDelayMs(value),
+                        ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Divider(),
+                const SizedBox(height: 8),
+                Text(
+                  'Скробблинг и дополнительные функции',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                _ControlShell(
+                  padding: const EdgeInsets.fromLTRB(6, 2, 6, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SwitchListTile(
+                        key: const ValueKey('playback-scrobbling-switch'),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                        ),
+                        dense: true,
+                        title: const Text('Скробблинг (Trakt / Shikimori)'),
+                        subtitle: const Text(
+                          'Отправлять просмотры в Trakt и Shikimori через '
+                          'настроенный аккаунт Hub',
+                        ),
+                        value: _scrobblingEnabled,
+                        onChanged: (value) =>
+                            setState(() => _scrobblingEnabled = value),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: _buildScrobbleStatus(context, theme),
+                      ),
+                    ],
+                  ),
+                ),
+                _toggleTile(
+                  key: const ValueKey('playback-smart-downloads-switch'),
+                  title: 'Умные загрузки: следующая серия автоматически',
+                  subtitle:
+                      'После завершения загрузки серии скачивать следующую '
+                      '(Mobile и Desktop)',
+                  value: _smartDownloadsEnabled,
+                  onChanged: (value) =>
+                      setState(() => _smartDownloadsEnabled = value),
+                ),
+                _toggleTile(
+                  key: const ValueKey('playback-mini-player-switch'),
+                  title: 'Мини-плеер при сворачивании',
+                  subtitle:
+                      'Продолжать воспроизведение в плавающем окне при '
+                      'сворачивании приложения',
+                  value: _miniPlayerEnabled,
+                  onChanged: (value) =>
+                      setState(() => _miniPlayerEnabled = value),
+                ),
+                const SizedBox(height: 12),
                 Align(
                   alignment: Alignment.centerRight,
                   child: FilledButton.icon(
@@ -833,57 +1657,15 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   }
 }
 
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({
-    required this.title,
-    required this.icon,
-    required this.child,
-  });
-
-  final String title;
-  final IconData icon;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: theme.colorScheme.primary),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            child,
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _UpdatesCard extends StatelessWidget {
-  const _UpdatesCard({required this.controller});
+  const _UpdatesCard({super.key, required this.controller});
 
   final UpdateController controller;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final service = controller.service;
     final manifest = controller.manifest;
     final asset = manifest?.assetFor(service.platformKey);
@@ -893,14 +1675,14 @@ class _UpdatesCard extends StatelessWidget {
       Text(
         'Установлена версия $current · ${AppConfig.platformLabel}',
         style: theme.textTheme.bodyMedium?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
+          color: scheme.onSurfaceVariant,
         ),
       ),
       const SizedBox(height: 8),
       Text(
         'Обновление проверяется и загружается только по нажатию кнопки. Если GitHub недоступен, используются зеркала.',
         style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
+          color: scheme.onSurfaceVariant,
         ),
       ),
       const SizedBox(height: 10),
@@ -927,7 +1709,7 @@ class _UpdatesCard extends StatelessWidget {
                   'подписанная сборка).'
             : 'Канал «Стабильные»: только подписанные релизы с тегами v*.',
         style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
+          color: scheme.onSurfaceVariant,
         ),
       ),
       if (manifest?.signature != null) ...[
@@ -935,9 +1717,7 @@ class _UpdatesCard extends StatelessWidget {
         Text(
           'Подпись манифеста проверена: Ed25519, ключ ${manifest!.signature!.keyId}'
           '${manifest.channel.isNotEmpty ? ' · канал ${manifest.channel}' : ''}.',
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.primary,
-          ),
+          style: theme.textTheme.bodySmall?.copyWith(color: scheme.primary),
         ),
       ],
       const SizedBox(height: 16),
@@ -963,7 +1743,7 @@ class _UpdatesCard extends StatelessWidget {
         children.addAll([
           Row(
             children: [
-              Icon(Icons.verified_outlined, color: theme.colorScheme.primary),
+              Icon(Icons.verified_outlined, color: scheme.primary),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -996,15 +1776,13 @@ class _UpdatesCard extends StatelessWidget {
             Text(
               'Файл: ${asset.fileName}${asset.sizeLabel.isEmpty ? '' : ' · ${asset.sizeLabel}'}',
               style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+                color: scheme.onSurfaceVariant,
               ),
             )
           else
             Text(
               'В этом обновлении нет сборки для «${service.platformKey}».',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.error,
-              ),
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
             ),
           const SizedBox(height: 12),
           _primaryButton(
@@ -1029,10 +1807,7 @@ class _UpdatesCard extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                Icons.check_circle_outline,
-                color: theme.colorScheme.primary,
-              ),
+              Icon(Icons.check_circle_outline, color: scheme.primary),
               const SizedBox(width: 8),
               Expanded(child: Text(controller.message ?? 'Готово.')),
             ],
@@ -1049,9 +1824,7 @@ class _UpdatesCard extends StatelessWidget {
         children.addAll([
           Text(
             controller.message ?? 'Не удалось проверить обновления.',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.error,
-            ),
+            style: theme.textTheme.bodyMedium?.copyWith(color: scheme.error),
           ),
           const SizedBox(height: 12),
           _primaryButton(
@@ -1070,14 +1843,15 @@ class _UpdatesCard extends StatelessWidget {
         Text(
           'Источник: ${controller.manifestSource}',
           style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+            color: scheme.onSurfaceVariant,
           ),
         ),
       ]);
     }
 
     return _SectionCard(
-      title: 'Обновления',
+      title: 'Версия и обновления',
+      subtitle: 'Текущая сборка, канал и установка по кнопке',
       icon: Icons.system_update_alt,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1102,7 +1876,11 @@ class _UpdatesCard extends StatelessWidget {
 }
 
 class _VpnCard extends StatelessWidget {
-  const _VpnCard({required this.controller, this.generatorControllerFactory});
+  const _VpnCard({
+    super.key,
+    required this.controller,
+    this.generatorControllerFactory,
+  });
 
   final VpnController controller;
   final VpnGeneratorController Function()? generatorControllerFactory;
@@ -1121,6 +1899,7 @@ class _VpnCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final config = controller.config;
     final capabilities = controller.capabilities;
     final statusText = 'Статус: ${vpnStateLabel(controller.state)}';
@@ -1135,6 +1914,7 @@ class _VpnCard extends StatelessWidget {
 
     return _SectionCard(
       title: 'Встроенный VPN',
+      subtitle: 'Профиль sing-box и подключение движка',
       icon: Icons.vpn_lock_outlined,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1151,7 +1931,7 @@ class _VpnCard extends StatelessWidget {
             '${capabilities.engineVersion.isNotEmpty ? ' · ${capabilities.engineVersion}' : ''}. '
             '$engineDescription',
             style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+              color: scheme.onSurfaceVariant,
             ),
           ),
           if (capabilities.reason.isNotEmpty &&
@@ -1159,9 +1939,7 @@ class _VpnCard extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               capabilities.reason,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.error,
-              ),
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
             ),
           ],
           if (controller.warnings.isNotEmpty) ...[
@@ -1175,14 +1953,14 @@ class _VpnCard extends StatelessWidget {
                     Icon(
                       Icons.warning_amber_outlined,
                       size: 16,
-                      color: theme.colorScheme.tertiary,
+                      color: scheme.tertiary,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         warning,
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
+                          color: scheme.onSurfaceVariant,
                         ),
                       ),
                     ),
@@ -1275,8 +2053,8 @@ class _VpnCard extends StatelessWidget {
                       : Icons.error_outline,
                   size: 18,
                   color: controller.hubCheckOk == true
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.error,
+                      ? scheme.primary
+                      : scheme.error,
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -1294,8 +2072,8 @@ class _VpnCard extends StatelessWidget {
               controller.message!,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: controller.state == VpnState.error
-                    ? theme.colorScheme.error
-                    : theme.colorScheme.onSurface,
+                    ? scheme.error
+                    : scheme.onSurface,
               ),
             ),
           ],
@@ -1334,9 +2112,13 @@ class _VpnImportDialogState extends State<_VpnImportDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(OmniRadii.panel),
+      ),
       title: const Text('Конфигурация sing-box (JSON)'),
-      content: SizedBox(
-        width: 520,
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
         child: TextField(
           key: const Key('vpn-config-field'),
           controller: _textController,
@@ -1369,7 +2151,7 @@ class _VpnImportDialogState extends State<_VpnImportDialog> {
 }
 
 class _LocalizationCard extends StatelessWidget {
-  const _LocalizationCard({required this.controller});
+  const _LocalizationCard({super.key, required this.controller});
 
   final LocalizationController controller;
 
@@ -1379,6 +2161,7 @@ class _LocalizationCard extends StatelessWidget {
     final modeLabel = mode == LocalizationMode.off ? 'выкл' : mode.label;
     return _SectionCard(
       title: 'RU-локализация',
+      subtitle: 'Субтитры и голос на русском для фильмов без ру-локализации',
       icon: Icons.translate,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1411,7 +2194,7 @@ class _LocalizationCard extends StatelessWidget {
 }
 
 class _AboutCard extends StatelessWidget {
-  const _AboutCard({required this.version});
+  const _AboutCard({super.key, required this.version});
 
   final AppVersion version;
 
@@ -1419,7 +2202,8 @@ class _AboutCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return _SectionCard(
-      title: 'О приложении',
+      title: 'Сборка и лицензии',
+      subtitle: 'Сведения о приложении и сторонних компонентах',
       icon: Icons.info_outline,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1463,7 +2247,7 @@ class _AboutCard extends StatelessWidget {
             'https://github.com/YouROK/TorrServer; PocketBase v0.40.6 '
             '(MIT) — https://github.com/pocketbase/pocketbase',
             key: const ValueKey('about-third-party-sidecars'),
-            style: Theme.of(context).textTheme.bodySmall,
+            style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 10),
           Align(
@@ -1514,51 +2298,58 @@ class _LicensesDialogState extends State<_LicensesDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(OmniRadii.panel),
+      ),
       title: const Text('Лицензии и сторонние компоненты'),
-      content: SizedBox(
-        width: 560,
-        height: 340,
-        child: FutureBuilder<String>(
-          future: _future,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(
-                child: CircularProgressIndicator(
-                  key: ValueKey('licenses-loading'),
-                ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: SizedBox(
+          width: double.infinity,
+          height: 320,
+          child: FutureBuilder<String>(
+            future: _future,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(
+                  child: CircularProgressIndicator(
+                    key: ValueKey('licenses-loading'),
+                  ),
+                );
+              }
+              if (snapshot.hasError) {
+                return Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.error_outline, size: 32),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Не удалось загрузить текст лицензий',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        key: const ValueKey('licenses-retry-button'),
+                        onPressed: _retry,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Повторить'),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              final text = snapshot.data?.trim() ?? '';
+              if (text.isEmpty) {
+                return const Center(child: Text('Файл лицензий пуст'));
+              }
+              return SingleChildScrollView(
+                key: const ValueKey('licenses-scroll'),
+                child: SelectableText(text, style: theme.textTheme.bodySmall),
               );
-            }
-            if (snapshot.hasError) {
-              return Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.error_outline, size: 32),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Не удалось загрузить текст лицензий',
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      key: const ValueKey('licenses-retry-button'),
-                      onPressed: _retry,
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('Повторить'),
-                    ),
-                  ],
-                ),
-              );
-            }
-            final text = snapshot.data?.trim() ?? '';
-            if (text.isEmpty) {
-              return const Center(child: Text('Файл лицензий пуст'));
-            }
-            return SingleChildScrollView(
-              key: const ValueKey('licenses-scroll'),
-              child: SelectableText(text, style: theme.textTheme.bodySmall),
-            );
-          },
+            },
+          ),
         ),
       ),
       actions: [

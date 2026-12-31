@@ -1,10 +1,61 @@
 # Статус работ и внешние ограничения OmniCinema
 
-> Обновлено 2026-12-31. План M0–M7 (включая M7.6), биометрия, P8b (RU-локализация), донорская волна, кандидаты
-> следующей волны (Still Watching, skip-метки, статусы, экспорт/импорт, заставка/ряды TV, EPG-напоминания,
-> AFR/passthrough), единый каталог источников, кино-брендинг (иконка-хлопушка) и ремонт обновлений/подписи APK
-> реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения
-> (BLOCKED), не зависящие от кода. Журнал проверок — в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
+> Обновлено 2027-01-01. План M0–M7 (включая M7.6), биометрия, P8b (RU-локализация), донорская волна, кандидаты
+> следующей волны, единый каталог источников, кино-брендинг, ремонт обновлений/подписи APK, **полный редизайн
+> «OmniCinema Aurora»**, остаточный план P1–P3 (медиа-детальный экран, сезоны/серии, расписание, поиск людей,
+> трейлеры, коллекции Drift v6, умные загрузки, мини-плеер, задержки аудио/субтитров, SyncPlay, скробблинг
+> Trakt/Shikimori, IPTV-мультиэкран 2×2, DVR-запись, TV-каналы/голосовой поиск) и новые key-free источники
+> реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения (BLOCKED), не
+> зависящие от кода. Журнал проверок — в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
+
+## Закрыто (2027-01-01, волна «Aurora + остаточный план + доноры»)
+
+- [x] **Остаточный план P1:** полноэкранный `MediaDetailScreen` (Sliver-параллакс, раскрываемый синопсис, D-Pad),
+      `GET /catalog/seasons` (TMDB/TVMaze/AniLibria) + сезоны/серии/скачивание серий, 5 вкладок
+      «Главная/Поиск/Библиотека/IPTV/Настройки», 16:9-карточки «Продолжить просмотр» с прогрессом.
+- [x] **Остаточный план P2:** мини-плеер (`MiniPlayerOverlay` + `MiniPlayerController`, сворачивание из плеера),
+      экран «Расписание» (`POST /catalog/schedule`, неделя дней), задержки звука/субтитров и позиция/обводка
+      субтитров, трейлеры (`GET /catalog/videos` → resolve `youtube:<key>`), коллекции/плейлисты (Drift v6
+      `Collections`/`CollectionItems`, экран коллекций, экспорт/импорт), умные загрузки (`SmartDownloadService` +
+      completion-listener), единый поиск с дебаунсом и людьми (`GET /catalog/people`).
+- [x] **Остаточный план P3:** IPTV-мультиэкран 2×2, sheet программы с «В эфир»/catch-up/напоминанием, DVR-запись эфира
+      (`DvrRecorder`, список/стоп/воспроизведение/удаление, Web unsupported), Android TV каналы
+      (`TvChannelsPublisher`, `TvBridge`, `androidx.tvprovider`, `INITIALIZE_PROGRAMS`) и голосовой/глобальный поиск
+      (`SEARCH`, `MEDIA_PLAY_FROM_SEARCH`, `VIDEO_PLAY_FROM_SEARCH`, deep links), скробблинг Trakt/Shikimori через Hub
+      (`POST /api/v1/scrobble`, `GET /scrobble/status`; токены только env; 409/422 не ошибки; Kids/Vault не
+      отправляются), SyncPlay (`/api/v1/syncplay/rooms*`, in-memory комнаты, host key, TTL, версионированное
+      состояние, клиентская синхронизация с допуском 1200 мс).
+- [x] **Доноры (поиск + внедрение):** проанализированы 29 GitHub-репозиториев (топ-12: Kazumi, plezy, Fladder,
+      Moonfin, HTV, debrify, Ghosten-Player, Tiwee, CupO-X, Stremio Web, Jellyfin/Streamyfin, Mihon/CloudStream),
+      порт-карта и фактические адаптации — `docs/11_OPEN_SOURCE_DONORS.md` §10–11 (комментарии в коде
+      «Адаптировано из …»); копирование разрешено владельцем.
+- [x] **Полный редизайн «OmniCinema Aurora»:** новые токены/типографика/стекло/радиусы, `SpotlightHero`,
+      `ContinueWatchingCard`, `Omni*`-компоненты, новые Home/Detail/Search/Schedule/Library/Collections/Settings/
+      Player/IPTV-экраны, 5-вкладочный shell, мини-плеер поверх вкладок, AA-контраст всех 5 палитр (тесты),
+      `docs/04_UI_UX_AND_PROFILES.md` §16.
+- [x] **Новые источники:** `torrents_csv_public` (Torrents-CSV), `opensubtitles_rest` (legacy REST, gzip + CP1251,
+      параллельный merge провайдеров субтитров), IPTV `series/kids/classic/documentary` (iptv-org) + EPG
+      teleguide.info; манифест 1.4.0 (+`scrobbling`), guard-валидация Go+Rust, ассет синхронен.
+- [x] **Hardening по независимому ревью и аудиту безопасности:**
+      Kids fail-closed в `/catalog/seasons` и `/catalog/videos` (пустой ответ без вызовов провайдеров; `filterKidsVideos`
+      удалён, тесты обновлены); при смене профиля `CatalogController` очищает полки/поиск/потоки/похожее и
+      сбрасывает недоступные для Kids категории; Home дополнительно проверяет `catalog.profileType` для скрытого
+      Vault-жеста; Vault/Kids нельзя свернуть в мини-плеер, мини-плеер закрывается при смене профиля/Vault-lock и
+      скрыт для чужого профиля; RU-локализация и SyncPlay скрыты/заблокированы для Vault (и SyncPlay для Kids);
+      `_scrobbleEligible` явно исключает Vault; сетевые ошибки TMDB/TVMaze/AniLibria/Torrents-CSV/OpenSubtitles REST
+      санитизируются `transport.SafeNetworkError` (ключ TMDB не попадает в логи); `ClientFor` локализации и
+      Stremio-провайдер обёрнуты `NewRedirectGuardedClient` (SSRF через редиректы субтитров закрыт); smart downloads:
+      переход на следующий сезон (`({int season, int episode})?`), ручная кнопка «Скачать следующую» не зависит от
+      тумблера авто-цепочки; SyncPlay-гость не применяет состояние хоста к другому тайтлу; Shikimori id берётся из
+      `shikimori:<id>`; Android TV: лимиты query/deep link, валидация `iconUrl`/длины полей каналов; очистка ошибок
+      (TVMaze cache cap 512, DVR cancel потока, `IptvScreen.didUpdateWidget`, `_expandMiniPlayer` до `detach`),
+      OpenAPI-описания `people.limit`/`schedule.days` согласованы с реализацией.
+- [x] **Проверки:** Go `gofmt`/`go vet`/`go test ./...` PASS (49 пакетов); Flutter `dart format` 0,
+      `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **557/557 PASS**; `oc-guard all` 7/7; live-смоук
+      новых эндпоинтов локального Hub PASS; подписанные universal Mobile APK (286,3 МБ, v1/v2/v3),
+      Android TV APK (286,1 МБ) и Web/PWA zip (15,3 МБ) собраны в `apps/client/dist/`; smoke release-APK на
+      эмуляторе `lansync36` (API 36): встроенные Hub+TorrServer поднялись, Главная (275 тайтлов / 17 витрин),
+      MediaDetailScreen, Поиск (`matrix` → 150), Настройки и IPTV отрисованы — детали и флаги эмулятора в `PROGRESS.md`.
 
 ## Закрыто (2026-12-31, четвёртая волна)
 

@@ -319,3 +319,29 @@ IP-литералы идут системным резолвером; систе
 - **Клиент:** Drift schema v5 (`Bookmarks.status`), TV-заставка/ряды (`TvPreferencesScope` в `AppShell`), EPG-напоминания
   в `IptvPrefsStore`, плеер (Still Watching, локальные skip-метки, watchdog, AFR/passthrough), обновлённая дизайн-система
   (`theme.dart`, `media_widgets.dart`, `catalog_browse_screen.dart`).
+
+## 12. Обновление 2027-01-01: каталог-детали, расписание, скробблинг, SyncPlay и источники
+
+- **Новые маршруты Hub (`backend/api/openapi.yaml`, 29 путей):**
+  - `GET /catalog/seasons?media_id=&season=&profile_type=` — сезоны и эпизоды (TMDB `/tv/{id}/season/{n}` с ru→en
+    добором, TVMaze `/shows/{id}?embed=episodes`, AniLibria episodes); опциональные capability-интерфейсы
+    `SeasonsProvider` в `catalog/types.go`;
+  - `GET /catalog/videos` — трейлеры (TMDB `/videos`, YouTube, сортировка Trailer→official→ru; kids — только official
+    Trailer/Teaser);
+  - `GET /catalog/people` (`q` — поиск TMDB `/search/person`; `id` — работы через `/combined_credits`; kids fail-closed);
+  - `POST /catalog/schedule` — расписание эпизодов TVMaze (`?embed=episodes`, окно `[from−1д, from+days−1]`) + популярные
+    онгоинги TMDB; kids fail-closed;
+  - `GET /scrobble/status`, `POST /scrobble` — Trakt (`/scrobble/{action}`, 409 duplicate/422 ignored-progress — не
+    ошибки) и Shikimori (`/api/v2/user_rates`, numeric status=1); токены `TRAKT_ACCESS_TOKEN`, `SHIKIMORI_TOKEN` из env;
+    не настроенный провайдер → `skipped:not_configured` без сети; `ScrobbleHolder` пересоздаёт сервис на hot reload;
+  - `POST/GET /syncplay/rooms`, `POST /syncplay/rooms/{id}/state|join|leave`, `DELETE /syncplay/rooms/{id}` —
+    in-memory комнаты (TTL 2 ч, host key 32 hex только в ответе создания, constant-time сравнение, versioned state,
+    до 16 участников/200 комнат).
+- **Кэш и изоляция:** новые методы `catalog.Service` (Seasons/Videos/SearchPeople/PersonWorks/Schedule) кэшируют ответы
+  в in-memory + SQLite (`catalog:` namespace + версия), соблюдают `AllowedForKids` и `providerFitsProfile`, ошибка
+  отсутствующей capability → `ErrCapabilityUnavailable` (503).
+- **Клиент (следующая волна):** API-слой `OmniHubClient`/`CatalogController` (loadSeasons/loadVideos/searchPeople/
+  loadPersonWorks/loadSchedule/trailerRequest через `youtube:<key>` resolve), Drift schema v6 (коллекции),
+  `PlaybackPreferences` (задержки, позиция/обводка субтитров, скробблинг, умные загрузки, мини-плеер),
+  `SmartDownloadService` + completion-listener `DownloadManager`, `PlayerOpener`/`MiniPlayerController`, Android TV
+  каналы/поиск (`TvBridge`, `TvChannelsPublisher`, `TvPlatform`).

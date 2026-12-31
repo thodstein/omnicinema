@@ -132,6 +132,44 @@ class LocalizationClips extends Table {
   Set<Column> get primaryKey => {cacheKey, clipName};
 }
 
+/// User-named collections (playlists) per profile (migration v6).
+///
+/// `key` is `'$profileType|$id'`; `id` is a random 16-char hex token.
+@DataClassName('CollectionRow')
+class Collections extends Table {
+  TextColumn get key => text()();
+  TextColumn get profileType => text()();
+  TextColumn get id => text()();
+  TextColumn get name => text()();
+  IntColumn get createdAt => integer()();
+  IntColumn get updatedAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {key};
+}
+
+/// Titles saved inside a collection with an offline JSON snapshot of the
+/// [MediaCard] fields (migration v6).
+///
+/// `key` is `'$profileType|$collectionId|$mediaId'`.
+@DataClassName('CollectionItemRow')
+class CollectionItems extends Table {
+  TextColumn get key => text()();
+  TextColumn get profileType => text()();
+  TextColumn get collectionId => text()();
+  TextColumn get mediaId => text()();
+  TextColumn get title => text()();
+  TextColumn get mediaType => text().withDefault(const Constant(''))();
+  TextColumn get posterUrl => text().withDefault(const Constant(''))();
+  TextColumn get backdropUrl => text().withDefault(const Constant(''))();
+  IntColumn get year => integer().withDefault(const Constant(0))();
+  TextColumn get mediaJson => text().withDefault(const Constant('{}'))();
+  IntColumn get addedAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {key};
+}
+
 @DriftDatabase(
   tables: [
     WatchProgress,
@@ -140,13 +178,15 @@ class LocalizationClips extends Table {
     DownloadTasks,
     LocalizationCache,
     LocalizationClips,
+    Collections,
+    CollectionItems,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -179,6 +219,11 @@ class AppDatabase extends _$AppDatabase {
       // v5: optional viewing status (watching/planned/completed/dropped).
       if (from < 5) {
         await m.addColumn(bookmarks, bookmarks.status);
+      }
+      // v6: user collections (playlists) with offline media snapshots.
+      if (from < 6) {
+        await m.createTable(collections);
+        await m.createTable(collectionItems);
       }
     },
     beforeOpen: (details) async {

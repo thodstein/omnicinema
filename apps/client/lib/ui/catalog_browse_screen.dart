@@ -7,6 +7,7 @@ import '../features/catalog/card_source.dart';
 import 'ambient_background.dart';
 import 'design_tokens.dart';
 import 'media_widgets.dart';
+import 'omni_components.dart';
 import 'theme.dart';
 
 /// Adaptive poster grid for a catalog shelf ("смотреть все") with local
@@ -145,6 +146,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
     final genres = _genres;
     final sources = _sources;
     final items = _filtered;
+    final palette = OmniTheme.paletteOf(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -153,6 +155,20 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
+        flexibleSpace: IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[
+                  palette.ambientBottom.withValues(alpha: 0.88),
+                  palette.ambientBottom.withValues(alpha: 0),
+                ],
+              ),
+            ),
+          ),
+        ),
         actions: [
           if (items.isNotEmpty)
             IconButton(
@@ -183,30 +199,34 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
           const SizedBox(width: 4),
         ],
       ),
-      body: OmniAmbientBackground(
-        child: SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.only(top: kToolbarHeight),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: OmniTheme.contentMaxWidth,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildHero(context, items),
-                    _buildSearchField(context),
-                    if (_hasActiveFilters) _buildActiveFilters(context),
-                    if (genres.isNotEmpty) _buildGenreRail(context, genres),
-                    if (sources.isNotEmpty) _buildSourceRail(context, sources),
-                    Expanded(
-                      child: items.isEmpty
-                          ? _buildEmpty(context)
-                          : _buildGrid(context, items),
-                    ),
-                  ],
+      body: FocusTraversalGroup(
+        policy: ReadingOrderTraversalPolicy(),
+        child: OmniAmbientBackground(
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.only(top: kToolbarHeight),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: OmniTheme.contentMaxWidth,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildHero(context, items),
+                      _buildSearchField(context),
+                      if (_hasActiveFilters) _buildActiveFilters(context),
+                      if (genres.isNotEmpty) _buildGenreRail(context, genres),
+                      if (sources.isNotEmpty)
+                        _buildSourceRail(context, sources),
+                      Expanded(
+                        child: items.isEmpty
+                            ? _buildEmpty(context)
+                            : _buildGrid(context, items),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -238,6 +258,12 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            OmniEyebrow(
+              text: 'Подборка',
+              icon: Icons.video_library_outlined,
+              color: theme.colorScheme.secondary,
+            ),
+            const SizedBox(height: 8),
             Semantics(
               header: true,
               child: Text(
@@ -245,12 +271,12 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.3,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.5,
                 ),
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Row(
               children: [
                 Container(
@@ -494,6 +520,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
 
   Widget _buildEmpty(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final filteredOut = widget.items.isNotEmpty;
     final title = filteredOut
         ? 'Ничего не найдено по выбранным фильтрам'
@@ -503,56 +530,64 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
         : 'Загляните позже: витрина обновляется вместе с каталогом Hub.';
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+        padding: const EdgeInsets.fromLTRB(
+          OmniSpacing.xl,
+          OmniSpacing.md,
+          OmniSpacing.xl,
+          OmniSpacing.xxl,
+        ),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
+          constraints: const BoxConstraints(maxWidth: 420),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 64,
-                height: 64,
+                width: 84,
+                height: 84,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: theme.colorScheme.surfaceContainerHigh.withValues(
-                    alpha: 0.85,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: <Color>[
+                      scheme.primary.withValues(alpha: 0.24),
+                      scheme.tertiary.withValues(alpha: 0.16),
+                    ],
                   ),
                   border: Border.all(
-                    color: theme.colorScheme.outlineVariant.withValues(
-                      alpha: 0.8,
-                    ),
+                    color: scheme.primary.withValues(alpha: 0.36),
                   ),
                 ),
                 child: Icon(
                   Icons.filter_alt_off_outlined,
-                  size: 30,
-                  color: theme.colorScheme.onSurfaceVariant,
+                  size: 36,
+                  color: scheme.primary,
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: OmniSpacing.md),
               Text(
                 title,
                 textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium?.copyWith(
+                style: theme.textTheme.titleLarge?.copyWith(
                   fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: OmniSpacing.xs),
               Text(
                 subtitle,
                 textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.4,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
               if (_hasActiveFilters) ...[
-                const SizedBox(height: 18),
-                OutlinedButton.icon(
+                const SizedBox(height: OmniSpacing.lg),
+                OmniPillButton(
                   key: const ValueKey('catalog-reset-filters-empty'),
+                  label: 'Сбросить фильтры',
+                  icon: Icons.restart_alt,
                   onPressed: _resetFilters,
-                  icon: const Icon(Icons.restart_alt),
-                  label: const Text('Сбросить фильтры'),
                 ),
               ],
             ],

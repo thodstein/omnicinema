@@ -110,44 +110,53 @@ void main() {
       expect(OmniAccentPalette.ocean.seedColor, OmniAccentSeeds.ocean);
     });
 
-    test('default violet keeps the original colors and tokens', () {
+    test('default violet exposes the Aurora colors and tokens', () {
       final dark = OmniTheme.dark();
       final light = OmniTheme.light();
       final violetDark = OmniTheme.dark(accent: OmniAccentPalette.violet);
       final violetLight = OmniTheme.light(accent: OmniAccentPalette.violet);
 
-      expect(dark.colorScheme.primary, const Color(0xFF9D8CFF));
+      expect(dark.colorScheme.primary, const Color(0xFFA48BFF));
       expect(dark.colorScheme.onPrimary, const Color(0xFF140A3D));
-      expect(dark.colorScheme.primaryContainer, const Color(0xFF3B2D85));
-      expect(dark.colorScheme.secondary, const Color(0xFFFFB86B));
-      expect(dark.colorScheme.tertiary, const Color(0xFF62E4D6));
-      expect(dark.colorScheme.surface, const Color(0xFF10121B));
-      expect(dark.colorScheme.onSurface, const Color(0xFFF4F5FC));
+      expect(dark.colorScheme.primaryContainer, const Color(0xFF2E2170));
+      expect(dark.colorScheme.secondary, const Color(0xFFFFC46B));
+      expect(dark.colorScheme.tertiary, const Color(0xFF4FE3D0));
+      expect(dark.colorScheme.surface, const Color(0xFF0C0E18));
+      expect(dark.colorScheme.onSurface, const Color(0xFFF5F6FC));
+      expect(dark.colorScheme.onSurfaceVariant, const Color(0xFFBDC3D9));
       expect(dark.colorScheme.inversePrimary, const Color(0xFF5B43E0));
+      expect(dark.colorScheme.surfaceContainerLowest, const Color(0xFF0A0C15));
+      expect(dark.colorScheme.surfaceContainerLow, const Color(0xFF10131F));
+      expect(dark.colorScheme.surfaceContainer, const Color(0xFF161A29));
+      expect(dark.colorScheme.surfaceContainerHigh, const Color(0xFF1E2336));
+      expect(dark.colorScheme.surfaceContainerHighest, const Color(0xFF272E46));
+      expect(dark.colorScheme.outline, const Color(0xFF4D5670));
+      expect(dark.colorScheme.outlineVariant, const Color(0xFF2A3249));
 
       expect(light.colorScheme.primary, const Color(0xFF5B43E0));
       expect(light.colorScheme.onPrimary, Colors.white);
       expect(light.colorScheme.primaryContainer, const Color(0xFFE4DFFF));
       expect(light.colorScheme.secondary, const Color(0xFF9A5B12));
       expect(light.colorScheme.tertiary, const Color(0xFF0F6F66));
-      expect(light.colorScheme.surface, const Color(0xFFF9F8FD));
+      expect(light.colorScheme.surface, const Color(0xFFFBFAFF));
       expect(light.colorScheme.onSurface, const Color(0xFF191A22));
-      expect(light.colorScheme.inversePrimary, const Color(0xFF9D8CFF));
+      expect(light.colorScheme.inversePrimary, const Color(0xFFA48BFF));
+      expect(OmniTheme.scaffoldDark, const Color(0xFF05060B));
+      expect(OmniTheme.scaffoldLight, const Color(0xFFF5F4FB));
 
       expect(OmniTheme.seedColor, const Color(0xFF7C5CFF));
-      expect(OmniTheme.surfaceDark, const Color(0xFF10121B));
-      expect(OmniTheme.scaffoldDark, const Color(0xFF08090E));
-      expect(OmniTheme.amber, const Color(0xFFFFB86B));
-      expect(OmniTheme.teal, const Color(0xFF62E4D6));
+      expect(OmniTheme.surfaceDark, const Color(0xFF0C0E18));
+      expect(OmniTheme.surfaceLight, const Color(0xFFFBFAFF));
+      expect(OmniTheme.amber, const Color(0xFFFFC46B));
+      expect(OmniTheme.teal, const Color(0xFF4FE3D0));
       expect(OmniTheme.violet, OmniTheme.seedColor);
       expect(OmniTheme.indigo, const Color(0xFF5B6BFF));
       expect(OmniTheme.inkLight, const Color(0xFF191A22));
-      expect(OmniTheme.scaffoldLight, const Color(0xFFF4F3FA));
-      expect(OmniTheme.posterRadius, 14);
-      expect(OmniTheme.panelRadius, 20);
-      expect(OmniTheme.heroRadius, 26);
-      expect(OmniTheme.contentMaxWidth, 1440);
-      expect(OmniTheme.shelfGap, 14);
+      expect(OmniTheme.posterRadius, 16);
+      expect(OmniTheme.panelRadius, 24);
+      expect(OmniTheme.heroRadius, 30);
+      expect(OmniTheme.contentMaxWidth, 1560);
+      expect(OmniTheme.shelfGap, 16);
 
       // The default theme extends the exact const violet palettes.
       expect(dark.extension<OmniPalette>(), same(OmniPalette.dark));
@@ -156,15 +165,17 @@ void main() {
       expect(violetLight.extension<OmniPalette>(), same(OmniPalette.light));
       expect(OmniPalette.dark.accent, OmniAccentPalette.violet);
       expect(OmniPalette.light.accent, OmniAccentPalette.violet);
-      expect(OmniPalette.dark.focusRing, const Color(0xFFFFC17D));
-      expect(OmniPalette.dark.focusGlow, const Color(0x8CFFB86B));
+      expect(OmniPalette.dark.focusRing, const Color(0xFFFFD27A));
+      expect(OmniPalette.dark.focusGlow, const Color(0x8CFFC46B));
       expect(OmniPalette.light.focusRing, const Color(0xFF5B43E0));
-      expect(OmniPalette.dark.heroGradientStart, const Color(0xFF2B2069));
+      expect(OmniPalette.dark.heroGradientStart, const Color(0xFF1B1550));
       expect(OmniPalette.light.heroGradientStart, const Color(0xFFE4DEFF));
-      expect(OmniPalette.dark.ambientTop, const Color(0xFF0E1024));
-      expect(OmniPalette.dark.ambientBottom, const Color(0xFF05060B));
+      expect(OmniPalette.dark.ambientTop, const Color(0xFF0B0D1E));
+      expect(OmniPalette.dark.ambientBottom, const Color(0xFF04050A));
       expect(OmniPalette.light.ambientTop, const Color(0xFFF8F7FE));
       expect(OmniPalette.light.ambientBottom, const Color(0xFFEDEBF8));
+      expect(OmniPalette.dark.glassFill, const Color(0xB80E1120));
+      expect(OmniPalette.dark.ratingStar, const Color(0xFFFFC46B));
       expect(violetDark.colorScheme.primary, dark.colorScheme.primary);
       expect(violetLight.colorScheme.primary, light.colorScheme.primary);
     });
@@ -299,6 +310,7 @@ void main() {
 
           final surfaces = <String, Color>{
             'surface': scheme.surface,
+            'surfaceContainerLowest': scheme.surfaceContainerLowest,
             'surfaceContainerLow': scheme.surfaceContainerLow,
             'surfaceContainer': scheme.surfaceContainer,
             'surfaceContainerHigh': scheme.surfaceContainerHigh,
@@ -598,7 +610,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(seenBrightness, Brightness.dark);
-        expect(seenScheme.primary, const Color(0xFF9D8CFF));
+        expect(seenScheme.primary, const Color(0xFFA48BFF));
         expect(seenPalette.accent, OmniAccentPalette.violet);
 
         await controller.setAccent(OmniAccentPalette.emerald);
@@ -850,7 +862,7 @@ void main() {
       MaterialApp app() => tester.widget<MaterialApp>(find.byType(MaterialApp));
       expect(app().themeMode, ThemeMode.dark);
       expect(app().theme!.colorScheme.primary, const Color(0xFF5B43E0));
-      expect(app().darkTheme!.colorScheme.primary, const Color(0xFF9D8CFF));
+      expect(app().darkTheme!.colorScheme.primary, const Color(0xFFA48BFF));
       expect(
         app().darkTheme!.extension<OmniPalette>()!.accent,
         OmniAccentPalette.violet,

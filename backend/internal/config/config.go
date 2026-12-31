@@ -42,6 +42,8 @@ type Config struct {
 	OMDBAPIKeyFallbacks      []string
 	PoiskKinoAPIKey          string
 	PoiskKinoAPIKeyFallbacks []string
+	TraktAccessToken         string
+	ShikimoriToken           string
 }
 
 // Load reads configuration from the process environment and applies defaults
@@ -87,6 +89,8 @@ func FromLookup(get func(string) string) Config {
 		OMDBAPIKeyFallbacks:      splitList(get("OMDB_API_KEY_FALLBACKS")),
 		PoiskKinoAPIKey:          strings.TrimSpace(get("POISKKINO_API_KEY")),
 		PoiskKinoAPIKeyFallbacks: splitList(get("POISKKINO_API_KEY_FALLBACKS")),
+		TraktAccessToken:         strings.TrimSpace(get("TRAKT_ACCESS_TOKEN")),
+		ShikimoriToken:           strings.TrimSpace(get("SHIKIMORI_TOKEN")),
 	}
 }
 

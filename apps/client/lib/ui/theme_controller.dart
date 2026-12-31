@@ -37,7 +37,7 @@ extension OmniAccentPaletteX on OmniAccentPalette {
 
   /// Primary color tuned for dark surfaces (also used in palette swatches).
   Color get darkPrimary => switch (this) {
-    OmniAccentPalette.violet => const Color(0xFF9D8CFF),
+    OmniAccentPalette.violet => const Color(0xFFA48BFF),
     OmniAccentPalette.amber => const Color(0xFFFFC857),
     OmniAccentPalette.emerald => const Color(0xFF6EE7B7),
     OmniAccentPalette.crimson => const Color(0xFFFF8FA3),
@@ -56,12 +56,12 @@ extension OmniAccentPaletteX on OmniAccentPalette {
   /// Two-stop preview gradient `[primary, tertiary]` for settings swatches.
   List<Color> get previewGradient => switch (this) {
     OmniAccentPalette.violet => const <Color>[
-      Color(0xFF9D8CFF),
-      Color(0xFF62E4D6),
+      Color(0xFFA48BFF),
+      Color(0xFF4FE3D0),
     ],
     OmniAccentPalette.amber => const <Color>[
       Color(0xFFFFC857),
-      Color(0xFF62E4D6),
+      Color(0xFF4FE3D0),
     ],
     OmniAccentPalette.emerald => const <Color>[
       Color(0xFF6EE7B7),
@@ -73,7 +73,7 @@ extension OmniAccentPaletteX on OmniAccentPalette {
     ],
     OmniAccentPalette.ocean => const <Color>[
       Color(0xFF7CC7FF),
-      Color(0xFF62E4D6),
+      Color(0xFF4FE3D0),
     ],
   };
 }

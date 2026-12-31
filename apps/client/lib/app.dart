@@ -8,6 +8,7 @@ import 'data/library_repository.dart';
 import 'features/account/account_controller.dart';
 import 'features/catalog/catalog_controller.dart';
 import 'features/downloads/download_manager.dart';
+import 'features/downloads/smart_downloads.dart';
 import 'features/localization/localization_controller.dart';
 import 'features/profiles/profile_controller.dart';
 import 'features/settings/playback_preferences.dart';
@@ -36,6 +37,7 @@ class OmniCinemaApp extends StatefulWidget {
     this.playbackPreferencesStore,
     this.translationPreferencesStore,
     this.embeddedHub,
+    this.smartDownloads,
   });
 
   final UpdateController updateController;
@@ -52,6 +54,7 @@ class OmniCinemaApp extends StatefulWidget {
   final PlaybackPreferencesStore? playbackPreferencesStore;
   final TranslationPreferencesStore? translationPreferencesStore;
   final EmbeddedHubLauncher? embeddedHub;
+  final SmartDownloadService? smartDownloads;
 
   @override
   State<OmniCinemaApp> createState() => _OmniCinemaAppState();
@@ -115,6 +118,7 @@ class _OmniCinemaAppState extends State<OmniCinemaApp> {
           themeController: _theme,
           playbackPreferencesStore: widget.playbackPreferencesStore,
           translationPreferencesStore: widget.translationPreferencesStore,
+          smartDownloads: widget.smartDownloads,
         ),
       ),
     );

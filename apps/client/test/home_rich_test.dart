@@ -379,11 +379,11 @@ void main() {
         expect(continueY, lessThan(similarY));
         expect(similarY, lessThan(shelvesY));
 
-        // Opening a similar card shows its details sheet.
+        // Opening a similar card shows the full-screen detail view.
         await tester.tap(find.byKey(const ValueKey('because-yts:200')));
         await tester.pumpAndSettle();
         expect(find.text('Описание похожего боевика.'), findsOneWidget);
-        await tester.tap(find.byTooltip('Закрыть'));
+        await tester.tap(find.byKey(const ValueKey('detail-back-button')));
         await tester.pumpAndSettle();
 
         // "Все" opens the browse grid with the similar items.
@@ -761,7 +761,10 @@ void main() {
       await tester.pumpAndSettle();
       MediaPosterCard cardAt(String shelfId, int index, String id) =>
           tester.widget<MediaPosterCard>(
-            find.byKey(ValueKey('shelf-$shelfId-$index-$id')),
+            find.byKey(
+              ValueKey('shelf-$shelfId-$index-$id'),
+              skipOffstage: false,
+            ),
           );
       expect(cardAt('trending', 0, 'yts:1').rank, 1);
       expect(cardAt('trending', 9, 'yts:10').rank, 10);
@@ -817,7 +820,7 @@ void main() {
       await tester.pumpAndSettle();
       MediaPosterCard cardAt(int index, String id) =>
           tester.widget<MediaPosterCard>(
-            find.byKey(ValueKey('shelf-fresh-$index-$id')),
+            find.byKey(ValueKey('shelf-fresh-$index-$id'), skipOffstage: false),
           );
       expect(cardAt(0, 'fresh:1').rank, 1);
       expect(cardAt(9, 'fresh:10').rank, 10);

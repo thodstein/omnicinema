@@ -13,6 +13,8 @@ import 'package:omnicinema/features/localization/localization_api.dart';
 import 'package:omnicinema/features/localization/localization_controller.dart';
 import 'package:omnicinema/features/localization/localization_models.dart';
 import 'package:omnicinema/ui/home_screen.dart';
+import 'package:omnicinema/ui/media_detail_screen.dart';
+import 'package:omnicinema/ui/search_screen.dart';
 
 class _MemoryStore implements HubSettingsStore {
   _MemoryStore(this.value);
@@ -423,15 +425,30 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Тестовый фильм'));
       await tester.pumpAndSettle();
-      expect(find.text('RU-локализация (субтитры / голос)'), findsOneWidget);
+      expect(find.byType(MediaDetailScreen), findsOneWidget);
+      final detailScrollable = find
+          .descendant(
+            of: find.byType(MediaDetailScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first;
       await tester.scrollUntilVisible(
-        find.text('Смотреть'),
+        find.byKey(const ValueKey('detail-ru-localization-button')),
         200,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: detailScrollable,
       );
       await tester.pumpAndSettle();
-      expect(find.text('Смотреть'), findsOneWidget);
-      expect(find.textContaining('RU-локализация'), findsWidgets);
+      expect(
+        find.byKey(const ValueKey('detail-ru-localization-button')),
+        findsOneWidget,
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('stream-play-0')),
+        200,
+        scrollable: detailScrollable,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('stream-play-0')), findsOneWidget);
       catalog.dispose();
       loc.dispose();
     },
@@ -499,25 +516,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.byType(SearchScreen), findsNothing);
 
-      // Desktop hotkey Ctrl+K jumps to the catalog search field.
-      final searchField = find.byType(TextField).first;
-      expect(
-        tester
-            .widget<EditableText>(
-              find.descendant(
-                of: searchField,
-                matching: find.byType(EditableText),
-              ),
-            )
-            .focusNode
-            .hasFocus,
-        isFalse,
-      );
+      // Desktop hotkey Ctrl+K opens the search screen with a focused field.
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchScreen), findsOneWidget);
+      final searchField = find.byKey(const ValueKey('search-field'));
+      expect(searchField, findsOneWidget);
       expect(
         tester
             .widget<EditableText>(

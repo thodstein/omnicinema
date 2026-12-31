@@ -132,6 +132,8 @@ jobs:
       OMNI_ALLOHA_PUBLIC_IP: ${{ secrets.ALLOHA_PUBLIC_IP }}
       OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
       OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      OMNI_TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
+      OMNI_SHIKIMORI_TOKEN: ${{ secrets.SHIKIMORI_TOKEN }}
       OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
       OMNI_REZKA_LOGIN: ${{ secrets.REZKA_LOGIN }}
       OMNI_REZKA_PASSWORD: ${{ secrets.REZKA_PASSWORD }}
@@ -230,6 +232,8 @@ jobs:
           add_define OMNI_ALLOHA_PUBLIC_IP "${OMNI_ALLOHA_PUBLIC_IP:-}"
           add_define OMNI_KP_API_KEY "${OMNI_KP_API_KEY:-}"
           add_define OMNI_TRAKT_CLIENT_ID "${OMNI_TRAKT_CLIENT_ID:-}"
+          add_define OMNI_TRAKT_ACCESS_TOKEN "${OMNI_TRAKT_ACCESS_TOKEN:-}"
+          add_define OMNI_SHIKIMORI_TOKEN "${OMNI_SHIKIMORI_TOKEN:-}"
           add_define OMNI_REZKA_COOKIE "${OMNI_REZKA_COOKIE:-}"
           add_define OMNI_REZKA_LOGIN "${OMNI_REZKA_LOGIN:-}"
           add_define OMNI_REZKA_PASSWORD "${OMNI_REZKA_PASSWORD:-}"
@@ -307,6 +311,8 @@ jobs:
       OMNI_ALLOHA_PUBLIC_IP: ${{ secrets.ALLOHA_PUBLIC_IP }}
       OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
       OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      OMNI_TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
+      OMNI_SHIKIMORI_TOKEN: ${{ secrets.SHIKIMORI_TOKEN }}
       OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
       OMNI_REZKA_LOGIN: ${{ secrets.REZKA_LOGIN }}
       OMNI_REZKA_PASSWORD: ${{ secrets.REZKA_PASSWORD }}
@@ -341,6 +347,8 @@ jobs:
           if ($env:OMNI_ALLOHA_PUBLIC_IP) { $defines += "--dart-define=OMNI_ALLOHA_PUBLIC_IP=$env:OMNI_ALLOHA_PUBLIC_IP" }
           if ($env:OMNI_KP_API_KEY) { $defines += "--dart-define=OMNI_KP_API_KEY=$env:OMNI_KP_API_KEY" }
           if ($env:OMNI_TRAKT_CLIENT_ID) { $defines += "--dart-define=OMNI_TRAKT_CLIENT_ID=$env:OMNI_TRAKT_CLIENT_ID" }
+          if ($env:OMNI_TRAKT_ACCESS_TOKEN) { $defines += "--dart-define=OMNI_TRAKT_ACCESS_TOKEN=$env:OMNI_TRAKT_ACCESS_TOKEN" }
+          if ($env:OMNI_SHIKIMORI_TOKEN) { $defines += "--dart-define=OMNI_SHIKIMORI_TOKEN=$env:OMNI_SHIKIMORI_TOKEN" }
           if ($env:OMNI_REZKA_COOKIE) { $defines += "--dart-define=OMNI_REZKA_COOKIE=$env:OMNI_REZKA_COOKIE" }
           if ($env:OMNI_REZKA_LOGIN) { $defines += "--dart-define=OMNI_REZKA_LOGIN=$env:OMNI_REZKA_LOGIN" }
           if ($env:OMNI_REZKA_PASSWORD) { $defines += "--dart-define=OMNI_REZKA_PASSWORD=$env:OMNI_REZKA_PASSWORD" }

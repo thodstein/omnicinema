@@ -857,6 +857,7 @@ func (s *Service) searchProviders(ctx context.Context, comp Components, q subtit
 	}
 	_ = group.Wait()
 	seen := make(map[string]bool)
+	seenIDs := make(map[string]bool)
 	merged := make([]subtitles.Candidate, 0)
 	successes := 0
 	var firstErr error
@@ -869,11 +870,23 @@ func (s *Service) searchProviders(ctx context.Context, comp Components, q subtit
 		}
 		successes++
 		for _, c := range res.candidates {
-			key := strings.ToLower(c.DownloadURL)
+			key := strings.ToLower(strings.TrimSpace(c.DownloadURL))
 			if key == "" || seen[key] {
 				continue
 			}
+			idKey := ""
+			if source := strings.TrimSpace(c.Source); source != "" {
+				if id := strings.TrimSpace(c.ID); id != "" {
+					idKey = strings.ToLower(source + "|" + id)
+				}
+			}
+			if idKey != "" && seenIDs[idKey] {
+				continue
+			}
 			seen[key] = true
+			if idKey != "" {
+				seenIDs[idKey] = true
+			}
 			merged = append(merged, c)
 		}
 	}

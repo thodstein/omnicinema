@@ -6,6 +6,7 @@ import '../../api/hub_models.dart';
 import '../../api/omni_hub_client.dart';
 import '../../core/app_config.dart';
 import '../localization/localization_controller.dart';
+import '../player/player_controller.dart';
 import '../settings/playback_preferences.dart';
 
 /// State controller for catalog browsing, search and stream resolution.
@@ -68,6 +69,13 @@ class CatalogController extends ChangeNotifier {
       <String, List<MediaCard>>{};
   int _similarCacheEpoch = 0;
 
+  final Map<String, List<MediaSeason>> _seasonsCache =
+      <String, List<MediaSeason>>{};
+  final Map<String, List<MediaVideo>> _videosCache =
+      <String, List<MediaVideo>>{};
+  final Map<int, PersonWorks> _personWorksCache = <int, PersonWorks>{};
+  int _extrasEpoch = 0;
+
   bool get connected => _hub.settings.hasConnection;
 
   bool get selectedNeedsLocalization {
@@ -94,6 +102,7 @@ class CatalogController extends ChangeNotifier {
     _lastBase = base;
     _lastToken = token;
     _invalidateSimilarCache();
+    _invalidateExtrasCaches();
     if (connected) {
       loadHome();
       if (searchQuery.trim().isNotEmpty) search(searchQuery);
@@ -112,7 +121,24 @@ class CatalogController extends ChangeNotifier {
   Future<void> setProfile(String value) async {
     if (value == profileType) return;
     profileType = value;
+    if (value == 'kids' &&
+        category.isNotEmpty &&
+        category != 'movies' &&
+        category != 'series' &&
+        category != 'kids') {
+      category = '';
+    }
+    // Never show the previous profile's catalog entries while the new
+    // profile's shelves are loading (Kids isolation is fail-closed).
+    shelves = const [];
+    searchResults = const [];
+    streams = const [];
+    related = const [];
+    selectedCard = null;
+    error = null;
+    streamError = null;
     _invalidateSimilarCache();
+    _invalidateExtrasCaches();
     notifyListeners();
     await loadHome();
     if (searchQuery.trim().isNotEmpty) {
@@ -151,9 +177,15 @@ class CatalogController extends ChangeNotifier {
       if (seq != _homeSeq) return;
       shelves = result;
     } on HubApiException catch (e) {
-      if (seq == _homeSeq) error = e.message;
+      if (seq == _homeSeq) {
+        error = e.message;
+        if (profileType == 'kids') shelves = const [];
+      }
     } catch (e) {
-      if (seq == _homeSeq) error = 'Не удалось загрузить каталог: $e';
+      if (seq == _homeSeq) {
+        error = 'Не удалось загрузить каталог: $e';
+        if (profileType == 'kids') shelves = const [];
+      }
     } finally {
       if (seq == _homeSeq) {
         loading = false;
@@ -291,6 +323,256 @@ class CatalogController extends ChangeNotifier {
   void _invalidateSimilarCache() {
     _similarCache.clear();
     _similarCacheEpoch++;
+  }
+
+  void _invalidateExtrasCaches() {
+    _seasonsCache.clear();
+    _videosCache.clear();
+    _personWorksCache.clear();
+    _extrasEpoch++;
+  }
+
+  /// Loads seasons/episodes for [card] via `/catalog/seasons`.
+  ///
+  /// Results are cached per `card.id|season` (kids profiles are allowed:
+  /// episode metadata is safe). [force] bypasses the cache. When a request
+  /// fails the previously cached value is returned if present; otherwise the
+  /// error is rethrown for the screen to render an error state.
+  Future<List<MediaSeason>> loadSeasons(
+    MediaCard card, {
+    int? season,
+    bool force = false,
+  }) async {
+    final key = '${card.id}|${season ?? ''}';
+    final cached = _seasonsCache[key];
+    if (cached != null && !force) return cached;
+    if (!connected) {
+      if (cached != null) return cached;
+      throw HubApiException(
+        'Сначала настройте подключение к Hub',
+        statusCode: 0,
+      );
+    }
+    final epochAtStart = _extrasEpoch;
+    try {
+      final result = await api.catalogSeasons(
+        _hub.settings,
+        mediaId: card.id,
+        season: season,
+        profileType: profileType,
+      );
+      if (result.isNotEmpty && epochAtStart == _extrasEpoch) {
+        final frozen = List<MediaSeason>.unmodifiable(result);
+        _seasonsCache[key] = frozen;
+        return frozen;
+      }
+      return result;
+    } on HubApiException {
+      if (cached != null) return cached;
+      rethrow;
+    } catch (e) {
+      if (cached != null) return cached;
+      throw HubApiException('Не удалось загрузить сезоны и серии: $e');
+    }
+  }
+
+  /// Loads trailers/videos for [card] via `/catalog/videos`.
+  ///
+  /// Kids profiles fail closed and never hit the network for trailers.
+  /// Results are cached per card id; [force] bypasses the cache. On error the
+  /// cached value is returned if present, otherwise the error is rethrown.
+  Future<List<MediaVideo>> loadVideos(
+    MediaCard card, {
+    bool force = false,
+  }) async {
+    if (profileType == 'kids') return const <MediaVideo>[];
+    final cached = _videosCache[card.id];
+    if (cached != null && !force) return cached;
+    if (!connected) {
+      if (cached != null) return cached;
+      throw HubApiException(
+        'Сначала настройте подключение к Hub',
+        statusCode: 0,
+      );
+    }
+    final epochAtStart = _extrasEpoch;
+    try {
+      final result = await api.catalogVideos(
+        _hub.settings,
+        mediaId: card.id,
+        title: card.title.trim().isEmpty ? null : card.title.trim(),
+        year: card.year > 0 ? card.year : null,
+        mediaType: card.mediaType.trim().isEmpty ? null : card.mediaType.trim(),
+        profileType: profileType,
+      );
+      if (result.isNotEmpty && epochAtStart == _extrasEpoch) {
+        final frozen = List<MediaVideo>.unmodifiable(result);
+        _videosCache[card.id] = frozen;
+        return frozen;
+      }
+      return result;
+    } on HubApiException {
+      if (cached != null) return cached;
+      rethrow;
+    } catch (e) {
+      if (cached != null) return cached;
+      throw HubApiException('Не удалось загрузить трейлеры и видео: $e');
+    }
+  }
+
+  /// Searches people by name (`/catalog/people?q=`).
+  ///
+  /// Kids profiles and blank queries return an empty list without network.
+  /// API errors are rethrown as [HubApiException] for the screen to show.
+  Future<List<MediaPerson>> searchPeople(String query, {int limit = 10}) async {
+    final clean = query.trim();
+    if (clean.isEmpty) return const <MediaPerson>[];
+    if (profileType == 'kids') return const <MediaPerson>[];
+    if (!connected) {
+      throw HubApiException(
+        'Сначала настройте подключение к Hub',
+        statusCode: 0,
+      );
+    }
+    try {
+      return await api.searchPeople(
+        _hub.settings,
+        query: clean,
+        limit: limit,
+        profileType: profileType,
+      );
+    } on HubApiException {
+      rethrow;
+    } catch (e) {
+      throw HubApiException('Не удалось найти людей по запросу: $e');
+    }
+  }
+
+  /// Loads person details and works (`/catalog/people?id=`).
+  ///
+  /// Cached per person id; kids profiles return an empty [PersonWorks]
+  /// without network.
+  Future<PersonWorks> loadPersonWorks(int personId, {int limit = 18}) async {
+    if (personId <= 0) return const PersonWorks();
+    if (profileType == 'kids') return const PersonWorks();
+    final cached = _personWorksCache[personId];
+    if (cached != null) return cached;
+    if (!connected) {
+      throw HubApiException(
+        'Сначала настройте подключение к Hub',
+        statusCode: 0,
+      );
+    }
+    final epochAtStart = _extrasEpoch;
+    try {
+      final result = await api.personWorks(
+        _hub.settings,
+        personId: personId,
+        limit: limit,
+        profileType: profileType,
+      );
+      if ((result.person != null || result.items.isNotEmpty) &&
+          epochAtStart == _extrasEpoch) {
+        _personWorksCache[personId] = result;
+      }
+      return result;
+    } on HubApiException {
+      rethrow;
+    } catch (e) {
+      throw HubApiException('Не удалось загрузить работы персоны: $e');
+    }
+  }
+
+  /// Loads the episode release calendar plus popular titles
+  /// (`POST /catalog/schedule`). At most 30 followed shows are sent.
+  Future<ScheduleResult> loadSchedule(
+    List<MediaCard> shows, {
+    int days = 7,
+  }) async {
+    if (!connected) {
+      throw HubApiException(
+        'Сначала настройте подключение к Hub',
+        statusCode: 0,
+      );
+    }
+    final requests = shows
+        .take(30)
+        .map(
+          (card) => ScheduleShowRequest(
+            title: card.title.trim(),
+            year: card.year,
+            mediaId: card.id.trim(),
+          ),
+        )
+        .toList(growable: false);
+    try {
+      return await api.catalogSchedule(
+        _hub.settings,
+        shows: requests,
+        days: days,
+        profileType: profileType,
+      );
+    } on HubApiException {
+      rethrow;
+    } catch (e) {
+      throw HubApiException('Не удалось загрузить расписание: $e');
+    }
+  }
+
+  /// Resolves a playable stream for [video] via `/streams/resolve`
+  /// (`youtube:<key>`) and returns a trailer [PlaybackRequest].
+  ///
+  /// Trailers never save history and never start RU-localization. Returns
+  /// `null` when the trailer cannot be resolved (kids profile, disconnected
+  /// Hub, no direct HTTP/HLS option or any API error) so the UI can show
+  /// «Трейлер недоступен».
+  Future<PlaybackRequest?> trailerRequest(
+    MediaCard card,
+    MediaVideo video,
+  ) async {
+    if (profileType == 'kids') return null;
+    final key = video.key.trim();
+    if (key.isEmpty || !connected) return null;
+    try {
+      final options = await api.resolveStreams(
+        _hub.settings,
+        ResolveRequest(
+          mediaId: 'youtube:$key',
+          title: video.name,
+          category: card.category.isEmpty ? 'movies' : card.category,
+          profileType: profileType,
+        ),
+      );
+      StreamOption? chosen;
+      for (final option in options) {
+        if (!option.isTorrent && option.isDirectHttp) {
+          chosen = option;
+          break;
+        }
+      }
+      if (chosen == null) return null;
+      final pseudoCard = MediaCard(
+        id: 'trailer:$key',
+        mediaType: card.mediaType,
+        category: card.category,
+        title: '${card.title} — трейлер',
+        posterUrl: card.posterUrl,
+        backdropUrl: card.backdropUrl,
+        year: card.year,
+      );
+      return PlaybackRequest(
+        card: pseudoCard,
+        sources: <PlayableSource>[PlayableSource.fromStreamOption(chosen)],
+        initialIndex: 0,
+        season: 0,
+        episode: 0,
+        profileType: profileType,
+        saveHistory: false,
+        autoLocalize: false,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Recommendations for [card] used by the "Потому что вы смотрели" home
@@ -437,6 +719,7 @@ class CatalogController extends ChangeNotifier {
   }
 
   void closeCard() {
+    if (_disposed) return;
     _resolveSeq++;
     _similarSeq++;
     selectedCard = null;
@@ -519,8 +802,11 @@ class CatalogController extends ChangeNotifier {
     }
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     _hub.removeListener(_onHubChanged);
     super.dispose();
   }

@@ -339,4 +339,325 @@ class OmniHubClient {
     );
     return TorrentStreamResult.fromJson(payload);
   }
+
+  /// Seasons with episodes for a series (`GET /catalog/seasons`).
+  Future<List<MediaSeason>> catalogSeasons(
+    HubSettings settings, {
+    required String mediaId,
+    int? season,
+    String profileType = 'standard',
+  }) async {
+    final query = <String, String>{
+      'media_id': mediaId.trim(),
+      'profile_type': profileType,
+    };
+    if (season != null) query['season'] = '$season';
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/catalog/seasons', query),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось загрузить список сезонов и серий',
+    );
+    final raw = (payload['seasons'] as List?) ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(MediaSeason.fromJson)
+        .toList(growable: false);
+  }
+
+  /// Trailers and featurettes for a title (`GET /catalog/videos`).
+  Future<List<MediaVideo>> catalogVideos(
+    HubSettings settings, {
+    required String mediaId,
+    String? title,
+    int? year,
+    String? mediaType,
+    String profileType = 'standard',
+  }) async {
+    final query = <String, String>{
+      'media_id': mediaId.trim(),
+      'profile_type': profileType,
+    };
+    if (title != null && title.trim().isNotEmpty) {
+      query['title'] = title.trim();
+    }
+    if (year != null && year > 0) query['year'] = '$year';
+    if (mediaType != null && mediaType.trim().isNotEmpty) {
+      query['media_type'] = mediaType.trim();
+    }
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/catalog/videos', query),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось загрузить трейлеры и видео',
+    );
+    final raw = (payload['videos'] as List?) ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(MediaVideo.fromJson)
+        .toList(growable: false);
+  }
+
+  /// Searches people by name (`GET /catalog/people?q=`).
+  Future<List<MediaPerson>> searchPeople(
+    HubSettings settings, {
+    required String query,
+    int limit = 10,
+    String profileType = 'standard',
+  }) async {
+    final safeLimit = limit < 1 ? 1 : (limit > 20 ? 20 : limit);
+    final params = <String, String>{
+      'q': query.trim(),
+      'limit': '$safeLimit',
+      'profile_type': profileType,
+    };
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/catalog/people', params),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось найти людей по запросу',
+    );
+    final raw = (payload['people'] as List?) ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(MediaPerson.fromJson)
+        .toList(growable: false);
+  }
+
+  /// Person details and their works (`GET /catalog/people?id=`).
+  Future<PersonWorks> personWorks(
+    HubSettings settings, {
+    required int personId,
+    int limit = 18,
+    String profileType = 'standard',
+  }) async {
+    final safeLimit = limit < 1 ? 1 : (limit > 30 ? 30 : limit);
+    final params = <String, String>{
+      'id': '$personId',
+      'limit': '$safeLimit',
+      'profile_type': profileType,
+    };
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/catalog/people', params),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось загрузить работы персоны',
+    );
+    return PersonWorks.fromJson(payload);
+  }
+
+  /// Episode release calendar for followed shows (`POST /catalog/schedule`).
+  Future<ScheduleResult> catalogSchedule(
+    HubSettings settings, {
+    required List<ScheduleShowRequest> shows,
+    int days = 7,
+    String profileType = 'standard',
+  }) async {
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/catalog/schedule'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(<String, dynamic>{
+            'shows': shows.map((show) => show.toJson()).toList(growable: false),
+            'days': days,
+            'profile_type': profileType,
+          }),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось загрузить расписание премьер',
+    );
+    return ScheduleResult.fromJson(payload);
+  }
+
+  /// Scrobble providers configured on the Hub (`GET /scrobble/status`).
+  Future<ScrobbleStatus> scrobbleStatus(HubSettings settings) async {
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/scrobble/status'),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось получить статус скробблинга',
+    );
+    return ScrobbleStatus.fromJson(payload);
+  }
+
+  /// Reports watch progress to the configured provider (`POST /scrobble`).
+  Future<ScrobbleResult> scrobble(
+    HubSettings settings,
+    ScrobbleRequest request,
+  ) async {
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/scrobble'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(request.toJson()),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось отправить отметку о просмотре',
+    );
+    return ScrobbleResult.fromJson(payload);
+  }
+
+  /// Creates a SyncPlay room (`POST /syncplay/rooms`).
+  Future<SyncPlayCreateResult> createSyncPlayRoom(
+    HubSettings settings, {
+    String hostName = '',
+  }) async {
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/syncplay/rooms'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(<String, dynamic>{'host_name': hostName.trim()}),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось создать комнату совместного просмотра',
+    );
+    return SyncPlayCreateResult.fromJson(payload);
+  }
+
+  /// Joins an existing SyncPlay room (`POST /syncplay/rooms/{id}/join`).
+  Future<SyncPlayJoinResult> joinSyncPlayRoom(
+    HubSettings settings, {
+    required String roomId,
+    String name = '',
+  }) async {
+    final id = Uri.encodeComponent(roomId.trim());
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/syncplay/rooms/$id/join'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(<String, dynamic>{'name': name.trim()}),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось подключиться к комнате совместного просмотра',
+    );
+    return SyncPlayJoinResult.fromJson(payload);
+  }
+
+  /// Fetches the current SyncPlay room view
+  /// (`GET /syncplay/rooms/{id}`). Returns the room object itself.
+  Future<SyncPlayRoom> getSyncPlayRoom(
+    HubSettings settings, {
+    required String roomId,
+    String? memberId,
+  }) async {
+    final id = Uri.encodeComponent(roomId.trim());
+    final member = memberId?.trim() ?? '';
+    final response = await client
+        .get(
+          _uri(
+            settings,
+            '/api/v1/syncplay/rooms/$id',
+            member.isEmpty ? null : <String, String>{'member_id': member},
+          ),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось получить состояние комнаты совместного просмотра',
+    );
+    return SyncPlayRoom.fromJson(payload);
+  }
+
+  /// Publishes the host playback state (`POST /syncplay/rooms/{id}/state`).
+  Future<SyncPlayRoom> updateSyncPlayState(
+    HubSettings settings, {
+    required String roomId,
+    required String hostKey,
+    required SyncPlayState state,
+  }) async {
+    final id = Uri.encodeComponent(roomId.trim());
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/syncplay/rooms/$id/state'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(<String, dynamic>{
+            'host_key': hostKey.trim(),
+            'media_title': state.mediaTitle,
+            'media_url': state.mediaUrl,
+            'position_ms': state.positionMs,
+            'is_playing': state.isPlaying,
+            'rate': state.rate,
+            'action': state.action,
+          }),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось обновить состояние комнаты совместного просмотра',
+    );
+    return SyncPlayRoom.fromJson(payload);
+  }
+
+  /// Leaves a SyncPlay room as a member
+  /// (`POST /syncplay/rooms/{id}/leave`).
+  Future<bool> leaveSyncPlayRoom(
+    HubSettings settings, {
+    required String roomId,
+    required String memberId,
+  }) async {
+    final id = Uri.encodeComponent(roomId.trim());
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/syncplay/rooms/$id/leave'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(<String, dynamic>{'member_id': memberId.trim()}),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось покинуть комнату совместного просмотра',
+    );
+    return payload['left'] == true;
+  }
+
+  /// Closes a SyncPlay room as the host
+  /// (`DELETE /syncplay/rooms/{id}`).
+  Future<bool> deleteSyncPlayRoom(
+    HubSettings settings, {
+    required String roomId,
+    required String hostKey,
+  }) async {
+    final id = Uri.encodeComponent(roomId.trim());
+    final response = await client
+        .delete(
+          _uri(settings, '/api/v1/syncplay/rooms/$id'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(<String, dynamic>{'host_key': hostKey.trim()}),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось закрыть комнату совместного просмотра',
+    );
+    return payload['deleted'] == true;
+  }
 }

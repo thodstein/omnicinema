@@ -37,18 +37,26 @@ PocketBase, `media_kit`, встроенный VPN и генератор проф
 
 ## Возможности клиента
 
-- Адаптивный UI Mobile / Desktop / TV (D-Pad, крупные карточки, hero-баннер по backdrop, полки и сетка-каталог с
-  фильтром жанров/сортировкой), темы «Системная / Тёмная / Светлая», весь интерфейс на русском.
+- **Редизайн «OmniCinema Aurora»:** 5 вкладок «Главная / Поиск / Библиотека / IPTV / Настройки», spotlight-баннер с
+  автосменой, 16:9-карточки «Продолжить просмотр», полноэкранный детальный экран (параллакс, сезоны и серии, трейлеры,
+  потоки, «Похожее»), экран поиска с дебаунсом и поиском людей, экран «Расписание» (TVMaze + TMDB), коллекции,
+  стеклянные панели и 5 акцентных палитр; Mobile / Desktop / TV (D-Pad, крупные карточки), тёмная/светлая темы.
 - Каталог из Hub (TMDB, Kinopoisk, Trakt, Shikimori, MyDramaList, TVMaze, Jikan, AniLibria, Kitsu, AniList, YTS,
-  Internet Archive, Dailymotion, AI-фиды) с описаниями, жанрами и подборкой «Похожее».
-- Библиотека offline-first (Drift): «Продолжить просмотр», история, избранное, «Смотреть позже», поисковая история,
-  синхронизация с PocketBase (LWW); Kids-профиль с PIN/биометрией и изолированный RAM-only Vault 18+.
+  Internet Archive, Dailymotion, AI-фиды, VK Video, OK.ru, RuTube, IVI, YouTube, PeerTube) с описаниями, жанрами,
+  трейлерами, сезонами/сериями и подборкой «Похожее».
+- Библиотека offline-first (Drift v6): «Продолжить просмотр», история, избранное, «Смотреть позже», статусы
+  просмотра, коллекции, экспорт/импорт JSON, поисковая история, синхронизация с PocketBase (LWW); Kids-профиль с
+  PIN/биометрией и изолированный RAM-only Vault 18+.
 - Плеер media_kit: failover источников, селектор аудио/субтитров, скорость, HUD TorrServer, авто-переход серий,
-  пропуск интро/титров (TheIntroDB + главы MKV, авто-скип по настройке), RU-локализация (Bergamot + Piper cue),
-  таймер сна, блокировка экрана, внешний mpv/VLC на Desktop.
-- Источники потоков: Prowlarr/JacRed → TorrServer RAM (остановка и освобождение RAM по `/torrents/stop`), HTTP/HLS
-  балансеры Kodik/Rezka/Collaps/Alloha + YTS/AniLibria/Internet Archive/Dailymotion/iTunes preview, IPTV с EPG,
-  catch-up, избранными каналами и «Недавними».
+  пропуск интро/титров, RU-локализация (Bergamot + Piper cue), таймер сна, блокировка экрана, внешний mpv/VLC на
+  Desktop, **задержки звука/субтитров**, **стили/позиция/обводка субтитров**, **мини-плеер**, **SyncPlay (совместный
+  просмотр)**, **скробблинг Trakt/Shikimori через Hub**, **умные загрузки следующей серии** (автопереход, «Скачать
+  следующую»).
+- Источники потоков: Prowlarr/JacRed → TorrServer RAM, HTTP/HLS балансеры Kodik/Rezka/Collaps/Alloha/HDVB/Rutube/
+  OK.ru/VK/IVI/YouTube/PeerTube/Dailymotion + YTS/AniLibria/Internet Archive/iTunes preview, key-free торренты
+  Knaben/Apibay/Torrents-CSV, субтитры OpenSubtitles v3 + legacy REST; IPTV с EPG (iptv-org: ru/movies/series/kids/
+  classic/documentary/general + teleguide), **мультиэкран 2×2**, **DVR-запись эфира**, catch-up, избранные каналы и
+  «Недавние»; **Android TV каналы на главном экране и голосовой поиск**.
 - Настройки воспроизведения: любимая студия озвучки (`preferred_studio`), предпочитаемое качество, авто-скип интро.
 - Офлайн-загрузки (Range-докачка, HLS), встроенный VPN (sing-box libbox / desktop sidecar, генератор WARP/Worker/PAC),
   обновления по кнопке с Ed25519-подписью манифеста (потоковая загрузка без RAM-буфера, Windows self-update,

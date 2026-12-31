@@ -281,7 +281,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('hero-banner')), findsOneWidget);
-    expect(find.text('Описание тестового фильма.'), findsNothing);
+    // The redesign shows the synopsis inside the spotlight hero on Home.
+    expect(find.text('Описание тестового фильма.'), findsOneWidget);
     expect(find.text('Недавние запросы'), findsOneWidget);
     expect(find.widgetWithText(ActionChip, 'Дюна'), findsOneWidget);
 
@@ -385,7 +386,9 @@ void main() {
       listType: LibraryRepository.listWatchlist,
     );
     expect(watchlist.map((e) => e.mediaId), ['yts:5']);
-    expect(find.byTooltip('Убрать из «Смотреть позже»'), findsOneWidget);
+    // The detail screen exposes the watchlist action in the app bar and in
+    // the hero action row, so both tooltips are present.
+    expect(find.byTooltip('Убрать из «Смотреть позже»'), findsWidgets);
   });
 
   testWidgets('IPTV screen toggles favorite and filters favorites', (

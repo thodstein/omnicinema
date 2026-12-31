@@ -49,8 +49,8 @@ func TestParseRepositoryManifest(t *testing.T) {
 	if adapterWarnings != 0 {
 		t.Fatalf("tube adapter warnings = %d, want 0 (Q3 resolved by tube_adapters): %v", adapterWarnings, warnings)
 	}
-	if m.ManifestVersion != "1.3.0" {
-		t.Fatalf("manifest_version = %q, want 1.3.0", m.ManifestVersion)
+	if m.ManifestVersion != "1.4.0" {
+		t.Fatalf("manifest_version = %q, want 1.4.0", m.ManifestVersion)
 	}
 	if len(m.AISeriesSources.Feeds) != 3 {
 		t.Fatalf("ai feeds = %d, want 3", len(m.AISeriesSources.Feeds))
@@ -121,8 +121,8 @@ func TestParseRepositoryManifest(t *testing.T) {
 	for _, agg := range m.TorrentProviders.Aggregators {
 		aggregatorsByID[agg.ID] = agg
 	}
-	if len(m.TorrentProviders.Aggregators) != 4 {
-		t.Fatalf("aggregators = %d, want 4", len(m.TorrentProviders.Aggregators))
+	if len(m.TorrentProviders.Aggregators) != 5 {
+		t.Fatalf("aggregators = %d, want 5", len(m.TorrentProviders.Aggregators))
 	}
 	for id, want := range map[string]struct {
 		typ     string

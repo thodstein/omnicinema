@@ -79,6 +79,12 @@ const String _embeddedPoiskKinoKey = String.fromEnvironment(
 const String _embeddedPoiskKinoFallbacks = String.fromEnvironment(
   'OMNI_POISKKINO_API_KEY_FALLBACKS',
 );
+const String _embeddedTraktAccessToken = String.fromEnvironment(
+  'OMNI_TRAKT_ACCESS_TOKEN',
+);
+const String _embeddedShikimoriToken = String.fromEnvironment(
+  'OMNI_SHIKIMORI_TOKEN',
+);
 const String _embeddedParserProxy = String.fromEnvironment(
   'OMNI_EMBEDDED_PARSER_PROXY_URL',
 );
@@ -102,6 +108,8 @@ Map<String, String> embeddedProviderEnvironment() {
   add('ALLOHA_PUBLIC_IP', _embeddedAllohaPublicIp);
   add('KP_API_KEY', _embeddedKpApiKey);
   add('TRAKT_CLIENT_ID', _embeddedTraktClientId);
+  add('TRAKT_ACCESS_TOKEN', _embeddedTraktAccessToken);
+  add('SHIKIMORI_TOKEN', _embeddedShikimoriToken);
   add('REZKA_COOKIE', _embeddedRezkaCookie);
   add('REZKA_LOGIN', _embeddedRezkaLogin);
   add('REZKA_PASSWORD', _embeddedRezkaPassword);

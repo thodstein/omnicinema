@@ -23,6 +23,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles"
+	"github.com/thodstein/omnicinema/backend/internal/syncplay"
 	"github.com/thodstein/omnicinema/backend/internal/vault"
 )
 
@@ -39,6 +40,8 @@ type Deps struct {
 	VaultToken      string
 	Localization    *localization.Service
 	Intro           *intro.Service
+	Scrobble        *ScrobbleHolder
+	SyncPlay        *syncplay.Service
 	Logger          *zap.Logger
 	HealthProviders []string
 	// HealthProvidersFunc, when set, replaces HealthProviders on every call so
@@ -71,6 +74,10 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.GET("/catalog/home", h.catalogHome)
 	v1.GET("/catalog/search", h.catalogSearch)
 	v1.GET("/catalog/similar", h.catalogSimilar)
+	v1.GET("/catalog/seasons", h.catalogSeasons)
+	v1.GET("/catalog/videos", h.catalogVideos)
+	v1.GET("/catalog/people", h.catalogPeople)
+	v1.POST("/catalog/schedule", h.catalogSchedule)
 	v1.POST("/streams/resolve", h.streamsResolve)
 	v1.POST("/torrents/stream", h.torrentStream)
 	v1.GET("/torrents/stats", h.torrentStats)
@@ -84,6 +91,14 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.GET("/localization/files/:id/:name", h.localizationFile)
 	v1.HEAD("/localization/files/:id/:name", h.localizationFile)
 	v1.GET("/intro/markers", h.introMarkers)
+	v1.GET("/scrobble/status", scrobbleStatusHandler(deps.Scrobble, deps.Logger))
+	v1.POST("/scrobble", scrobblePostHandler(deps.Scrobble, deps.Logger))
+	v1.POST("/syncplay/rooms", syncplayCreateHandler(deps.SyncPlay, deps.Logger))
+	v1.GET("/syncplay/rooms/:id", syncplayGetHandler(deps.SyncPlay, deps.Logger))
+	v1.POST("/syncplay/rooms/:id/state", syncplayUpdateStateHandler(deps.SyncPlay, deps.Logger))
+	v1.POST("/syncplay/rooms/:id/join", syncplayJoinHandler(deps.SyncPlay, deps.Logger))
+	v1.POST("/syncplay/rooms/:id/leave", syncplayLeaveHandler(deps.SyncPlay, deps.Logger))
+	v1.DELETE("/syncplay/rooms/:id", syncplayDeleteHandler(deps.SyncPlay, deps.Logger))
 	vaultGroup := v1.Group("/vault", requireVaultToken(deps.VaultToken))
 	vaultGroup.GET("/adult/catalog", h.vaultCatalog)
 	return router
