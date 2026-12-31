@@ -1163,6 +1163,12 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
   (`NativePlayer.setProperty` на web) и Android (`Display` import) — исправлено в `e5e7ab3`; run `52857489464`
   (`e5e7ab3`) собрал все артефакты, но publish упал на HTTP 500 GitHub API при обновлении `auto-latest`; в workflow
   добавлены retry и очистка старых ассетов перед загрузкой.
+- **CI/релиз `bccc67d`:** run `52865167722` — все job'ы `success` (guards, client-test, Go Hub, Android APK
+  Mobile/TV, Windows x64, Web/PWA, Publish); опубликован **build-59** (Latest, `release_tag=build-59`), `auto-latest`
+  обновлён (8 ассетов: universal/arm64/armeabi-v7a/TV APK, Windows zip, Web/PWA zip, `omnicinema_update.json`,
+  `SHA256SUMS.txt`), подписанный манифест на ветке `updates` — `build: 59`, `release_tag: build-59`. Предыдущий run
+  `52857489464` (`e5e7ab3`) собрал все артефакты, но publish упал на HTTP 500 GitHub API при обновлении `auto-latest`;
+  в `bccc67d` добавлены retry и очистка старых ассетов перед загрузкой — повторный прогон прошёл полностью.
 - **Остаточные внешние ограничения:** Rezka (`REZKA_COOKIE`/CIS-выход), Collaps/Dailymotion/YouTube без VPN/прокси,
   локальный Docker/arm64-устройство/ATL Windows — без изменений (см. `docs/10_BACKLOG.md`).
 
