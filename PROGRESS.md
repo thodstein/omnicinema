@@ -1281,6 +1281,15 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
     список health-провайдеров; VPN-краш sing-box синхронизирует `VpnController` (сброс прокси у HTTP/плееров);
     Android-мост останавливает sidecar-ы в фоне (без блокировки main thread); desktop-сайдкары сохраняют/чистят
     осиротевшие pid/port (`sidecars.json`); экран «Лицензии» в настройках.
+- **CI/релиз `2b6b319`:** run `52934082670` — все job'ы `success` (guards, client-test, Go Hub с `-race`, Android APK
+  Mobile/TV с `libtorrserver.so`, Windows x64 с TorrServer/PocketBase/pb_migrations/licenses, Web/PWA, Publish);
+  опубликован **build-64** (Latest, `release_tag=build-64`), `auto-latest` обновлён (8 ассетов; universal 283.6 МБ,
+  TV 283.4 МБ, arm64 103.5 МБ, armeabi-v7a 91 МБ, Windows zip 119.1 МБ, Web/PWA 14.6 МБ, манифест, SHA256SUMS),
+  подписанный манифест на ветке `updates` — `build: 64`, `release_tag: build-64`. Артефакты проверены распаковкой:
+  в Windows zip — `TorrServer-windows-amd64.exe`, `pocketbase.exe`, `pb_migrations/1700000000_omnicinema_sync.js`,
+  `licenses/*`, `omnicinema-hub.exe`; в arm64 APK — `lib/arm64-v8a/libtorrserver.so` + `libomnicinema_hub.so` +
+  `assets/licenses/*`. Промежуточный run `52932547600` (`36e7890`) был красным: флейк тестов раннего выхода под
+  `-race` (исправлен синхронизацией каналов, 100 прогонов PASS) и транзиентный HTTP 429 Maven Central в Android-job.
 
 ## Шаблон записи о закрытии этапа
 
