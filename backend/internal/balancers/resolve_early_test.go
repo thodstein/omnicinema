@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,13 +35,20 @@ func TestResolveCandidatesConcurrentlyReturnsFirstNonEmpty(t *testing.T) {
 	}
 	select {
 	case <-started:
-	default:
+	case <-time.After(time.Second):
 		t.Fatal("slow candidate was never started")
 	}
 	select {
 	case <-canceled:
 	case <-time.After(time.Second):
 		t.Fatal("slow candidate context was not cancelled after first non-empty result")
+	}
+}
+
+func waitSlowStarted(ch <-chan struct{}) {
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
 	}
 }
 
@@ -54,7 +62,11 @@ func waitSlowCanceled(t *testing.T, ch <-chan struct{}) {
 }
 
 func TestIVIResolveCandidatesEarlyExit(t *testing.T) {
+	slowStarted := make(chan struct{})
 	slowCanceled := make(chan struct{})
+	var startOnce, cancelOnce sync.Once
+	signalStarted := func() { startOnce.Do(func() { close(slowStarted) }) }
+	signalCanceled := func() { cancelOnce.Do(func() { close(slowCanceled) }) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/light/" {
 			http.NotFound(w, r)
@@ -62,10 +74,12 @@ func TestIVIResolveCandidatesEarlyExit(t *testing.T) {
 		}
 		body, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(body), `"contentid":2`) {
+			signalStarted()
 			<-r.Context().Done()
-			close(slowCanceled)
+			signalCanceled()
 			return
 		}
+		waitSlowStarted(slowStarted)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"result": map[string]any{
 				"id": 1,
@@ -91,7 +105,11 @@ func TestIVIResolveCandidatesEarlyExit(t *testing.T) {
 }
 
 func TestVKVideoResolveCandidatesEarlyExit(t *testing.T) {
+	slowStarted := make(chan struct{})
 	slowCanceled := make(chan struct{})
+	var startOnce, cancelOnce sync.Once
+	signalStarted := func() { startOnce.Do(func() { close(slowStarted) }) }
+	signalCanceled := func() { cancelOnce.Do(func() { close(slowCanceled) }) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/auth":
@@ -101,10 +119,12 @@ func TestVKVideoResolveCandidatesEarlyExit(t *testing.T) {
 		case "/method/video.get":
 			_ = r.ParseForm()
 			if strings.HasSuffix(r.Form.Get("videos"), "_2") {
+				signalStarted()
 				<-r.Context().Done()
-				close(slowCanceled)
+				signalCanceled()
 				return
 			}
+			waitSlowStarted(slowStarted)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"response": map[string]any{"items": []map[string]any{{
 					"id": 1, "owner_id": 100, "title": "Матрица (1999)", "duration": 8000,
@@ -139,17 +159,23 @@ func TestPeerTubeResolveCandidatesEarlyExit(t *testing.T) {
 		fastUUID = "11111111-1111-1111-1111-111111111111"
 		slowUUID = "22222222-2222-2222-2222-222222222222"
 	)
+	slowStarted := make(chan struct{})
 	slowCanceled := make(chan struct{})
+	var startOnce, cancelOnce sync.Once
+	signalStarted := func() { startOnce.Do(func() { close(slowStarted) }) }
+	signalCanceled := func() { cancelOnce.Do(func() { close(slowCanceled) }) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/videos/" + fastUUID:
+			waitSlowStarted(slowStarted)
 			_, _ = io.WriteString(w, peerTubeDetailJSON(fastUUID, "Documentary Film",
 				[]map[string]any{
 					{"fileUrl": "https://cdn.peertube.example/fast.mp4", "resolution": map[string]any{"id": 1080, "label": "1080p"}, "size": 100},
 				}, nil, nil))
 		case "/api/v1/videos/" + slowUUID:
+			signalStarted()
 			<-r.Context().Done()
-			close(slowCanceled)
+			signalCanceled()
 		default:
 			http.NotFound(w, r)
 		}
@@ -173,7 +199,11 @@ func TestPeerTubeResolveCandidatesEarlyExit(t *testing.T) {
 }
 
 func TestYouTubeResolveCandidatesEarlyExit(t *testing.T) {
+	slowStarted := make(chan struct{})
 	slowCanceled := make(chan struct{})
+	var startOnce, cancelOnce sync.Once
+	signalStarted := func() { startOnce.Do(func() { close(slowStarted) }) }
+	signalCanceled := func() { cancelOnce.Do(func() { close(slowCanceled) }) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/youtubei/v1/player" {
 			http.NotFound(w, r)
@@ -184,10 +214,12 @@ func TestYouTubeResolveCandidatesEarlyExit(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&payload)
 		if payload.VideoID == "slowVideo02" {
+			signalStarted()
 			<-r.Context().Done()
-			close(slowCanceled)
+			signalCanceled()
 			return
 		}
+		waitSlowStarted(slowStarted)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"playabilityStatus": map[string]any{"status": "OK"},
 			"videoDetails":      map[string]any{"title": "Матрица (1999)"},
