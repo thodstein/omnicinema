@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -95,8 +95,19 @@ class _OfflineVpnPlatform implements VpnPlatform {
 
 class _NoopInstaller implements UpdateInstaller {
   @override
-  Future<InstallResult> install(UpdateAsset asset, Uint8List? bytes) async =>
+  bool get downloadToFile => true;
+
+  @override
+  Future<String> prepareTarget(UpdateAsset asset, {int build = 0}) async =>
+      '${Directory.systemTemp.path}${Platform.pathSeparator}omnicinema-update-${asset.fileName}';
+
+  @override
+  Future<InstallResult> installFile(UpdateAsset asset, String path) async =>
       const InstallResult(installed: true, message: 'ok');
+
+  @override
+  Future<InstallResult> installLink(UpdateAsset asset) async =>
+      const InstallResult(installed: true, openedLink: true, message: 'ok');
 }
 
 Map<String, dynamic> _cardJson() => {

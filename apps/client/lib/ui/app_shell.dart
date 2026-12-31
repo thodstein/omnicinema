@@ -17,6 +17,7 @@ import '../features/settings/tv_preferences.dart';
 import '../features/updates/update_controller.dart';
 import '../features/vault/vault_controller.dart';
 import '../features/vpn/vpn_controller.dart';
+import 'brand_mark.dart';
 import 'home_screen.dart';
 import 'layout_detector.dart';
 import 'screensaver_controller.dart';
@@ -331,7 +332,14 @@ class _AppShellState extends State<AppShell> with RouteAware {
           case DeviceType.mobile:
             return Scaffold(
               appBar: AppBar(
-                title: const Text('OmniCinema'),
+                title: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    OmniBrandMark(size: 28),
+                    SizedBox(width: 8),
+                    Text('OmniCinema'),
+                  ],
+                ),
                 centerTitle: false,
               ),
               body: SafeArea(child: body),
@@ -360,9 +368,22 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       labelType: constraints.maxWidth >= 1200
                           ? NavigationRailLabelType.none
                           : NavigationRailLabelType.all,
-                      leading: const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 16),
-                        child: Icon(Icons.theaters, size: 32),
+                      leading: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const OmniBrandMark(size: 44),
+                            if (constraints.maxWidth >= 1200) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                'OmniCinema',
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(fontWeight: FontWeight.w800),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                       destinations: [
                         for (final item in _destinations)

@@ -294,3 +294,27 @@ emerald, crimson, ocean }` с русскими подписями, отдель�
   `openapi.yaml`) для прямого пути Collaps `/embed/kp/{id}`; в «О приложении» — строка о встроенных компонентах
   TorrServer (GPL-3.0) и PocketBase (MIT) со ссылками на исходники и кнопка «Лицензии» (`about-licenses-button`,
   диалог с `assets/licenses/THIRD_PARTY_NOTICES.md`); ассеты `assets/licenses/*`.
+
+## 15. Четвёртая волна 2026-12-31: кино-брендинг и иконка кинотеатра
+
+- **Иконка-хлопушка (не дефолтная Flutter):** обсидиановый фон с фиолетово-золотыми/бирюзовыми свечениями, открытая
+  полосатая хлопушка с золотым play-кнопкой-«линзой» и рядом перфораций киноплёнки. Наборы: Android legacy
+  `mipmap-*/ic_launcher.png` (48–192), adaptive `mipmap-anydpi-v26/ic_launcher(_round).xml` +
+  `drawable-*/ic_launcher_{background,foreground}.png` (108–432, safe zone соблюдён), тематическая монохромная
+  `mipmap-anydpi-v33` + `ic_launcher_monochrome.png` (силуэт хлопушки с вырезом play и перфораций); `roundIcon` в
+  манифесте; TV-баннер `drawable-{mdpi,xhdpi}/tv_banner.png` (320×180 / 640×360) с надписью «OmniCinema» и
+  подзаголовком «Кино, сериалы, ТВ и радио»; Windows `windows/runner/resources/app_icon.ico` (16–256, PNG-записи);
+  Web `web/icons/Icon-{192,512}.png`, `Icon-maskable-{192,512}.png` (safe zone 80 %), `web/favicon.png` (32).
+- **Splash:** `drawable*/launch_background.xml` — обсидиановый `@color/splash_background` (#08090E) + по центру
+  `splash_logo.png` (хлопушка с аурой, 160–640); `values-v31/styles.xml` и `values-night-v31/styles.xml` —
+  Android 12+ SplashScreen API (`windowSplashScreenBackground`, `windowSplashScreenAnimatedIcon=@mipmap/ic_launcher`);
+  `NormalTheme` держит тот же обсидиан за Flutter-UI.
+- **В приложении:** `OmniBrandMark` (`lib/ui/brand_mark.dart`, `CustomPainter` — та же геометрия хлопушки в
+  векторе, без растровых ассетов) в шапке главной вместо `Icons.theaters` (кроме детского профиля — там
+  `Icons.child_care`), в `leading` desktop-рейла (при ширине ≥1200 добавляется надпись «OmniCinema»), в заголовке
+  mobile AppBar, в TV-заставке (88 px + акцентная градиентная черта под названием), в карточке «О приложении»
+  («OmniCinema — Личный кинотеатр: фильмы, сериалы, ТВ и радио»).
+- **Оформление окна и PWA:** заголовок окна Windows `OmniCinema` (`main.cpp`), `Runner.rc`
+  (`ProductName`/`FileDescription`/`InternalName` = OmniCinema, `OriginalFilename` остаётся `omnicinema.exe` для
+  апдейтера); `web/index.html` — `lang="ru"`, `theme-color #08090E`, `<title>OmniCinema</title>`;
+  `web/manifest.json` — имя/описание на русском, `background_color`/`theme_color #08090E`, `orientation: any`.

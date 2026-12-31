@@ -1291,6 +1291,42 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
   `assets/licenses/*`. Промежуточный run `52932547600` (`36e7890`) был красным: флейк тестов раннего выхода под
   `-race` (исправлен синхронизацией каналов, 100 прогонов PASS) и транзиентный HTTP 429 Maven Central в Android-job.
 
+### 2026-12-31 — девятая волна: подпись APK V1+V2+V3, ремонт обновлений, иконка-хлопушка и кино-брендинг
+
+- **Подпись APK V1+V2+V3:** `apps/client/android/app/build.gradle.kts` — `enableV1Signing/enableV2Signing/
+enableV3Signing = true` в release и debug signingConfig (HarmonyOS/Huawei читает сертификат из JAR `META-INF/*.SF`,
+  Android 7+ — V2/V3). Причина дефекта: build-65 подписан только V2 (`apksigner verify --min-sdk-29` без
+  `--min-sdk-version 23` не проверяет V1), поэтому HarmonyOS отклонял пакеты.
+- **Rust-гейт `oc-guard apk-signing`:** новый модуль `tools/oc-guard/src/apk.rs` (парсинг EOCD, central directory,
+  APK Signing Block: v2 `0x7109871a`, v3 `0xf05368c0`/v3.1 `0x1b93ad61`; V1 = `META-INF/MANIFEST.MF` + `.SF` +
+  `.RSA/.DSA/.EC`), подкоманда в `main.rs`/`scripts/oc-guard.mjs`, 8 unit-тестов. На реальном build-65 APK:
+  `FAIL ... (v1(JAR)=false v2=true v3=false)`.
+- **Обновления — причина и починка:** `versionCode` universal/TV/Windows/Web = `APP_BUILD + 5000` (`UPDATE_BUILD`),
+  split APK = `APP_BUILD`; манифест `build` = versionCode (`5066`) + новое `build_number` = последовательность CI
+  (`66`), `--build-seq` в `scripts/generate_update_manifest.mjs` (входит в подписываемый canonical JSON).
+  `UpdateManifest.buildNumber/displayBuild`, `AppVersion.displayBuild` (нормализация +1000/+2000/+5000), UI
+  «Доступно обновление 0.2.0 (сборка 66)»; старые клиенты (2065) видят `5066` и ставят universal поверх себя.
+  Потоковое скачивание в `.part` + инкрементальный SHA-256 (без буфера в RAM), `streamIdleTimeout` 30 с, таймаут
+  манифеста 4 с; Android-ошибки без браузерного fallback; Windows self-update `apply-update.ps1`
+  (WaitForExit → Expand-Archive → копирование → перезапуск, лог, самоудаление); Web — `installLink`.
+  Новый API `UpdateInstaller` и `update_file_writer_{io,stub}.dart`; тесты `update_service_test.dart` — 33.
+- **Иконка-хлопушка и брендинг:** Android adaptive (v26/v33 + monochrome), legacy mipmap 48–192, `roundIcon`, TV
+  баннер 320×180/640×360 (`@drawable/tv_banner`), Windows ICO 16–256, Web icons/maskable/favicon, splash
+  `launch_background` + `values(-night)-v31` SplashScreen API, `OmniBrandMark` (`CustomPainter`) в шапке главной,
+  desktop-рейле, mobile AppBar, TV-заставке и «О приложении»; окно Windows `OmniCinema`, `Runner.rc`, `web/index.html`
+  (`lang=ru`, theme-color #08090E, title), `web/manifest.json` (русский, #08090E). Версия `0.2.0+1`.
+  Документация: `docs/04` §15, `docs/08` §1.2–1.4, `docs/10_BACKLOG.md`.
+- **Проверки (локально):** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./...` PASS (47 пакетов); Flutter
+  `dart format` 0 (180 файлов), `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **375/375 PASS**;
+  Rust `cargo test` 8/8; `node scripts/oc-guard.mjs all` 7/7; prettier, plugin-syntax, `cmp` манифеста PASS;
+  смоук `generate_update_manifest.mjs` (`--build 5066 --build-seq 66`) + проверка Ed25519-подписи — PASS; локальная
+  release-сборка APK (android-arm64, `--build-name=0.2.0 --build-number=5066`, ключ из бэкапа через временный
+  `key.properties`, удалён после проверки): `apksigner verify --verbose --print-certs --min-sdk-version 23` —
+  `Verifies`, `v1=true`, `v2=true`, `v3=true`, `Signer #1 DN: CN=OmniCinema, OU=Personal, O=OmniCinema, C=RU`;
+  `node scripts/oc-guard.mjs apk-signing` — `OK (v1(JAR)=true v2=true v3=true)`; `aapt2 dump badging` —
+  `versionCode='5066' versionName='0.2.0'`, `label='OmniCinema'`, `banner=res/O5.png`; в ресурсах APK —
+  `ic_launcher_{foreground,background,monochrome}`, `splash_logo`, `tv_banner`, `color/splash_background`.
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

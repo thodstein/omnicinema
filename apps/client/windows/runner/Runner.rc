@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.thodstein" "\0"
-            VALUE "FileDescription", "omnicinema" "\0"
+            VALUE "FileDescription", "OmniCinema" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "omnicinema" "\0"
+            VALUE "InternalName", "OmniCinema" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.thodstein. All rights reserved." "\0"
             VALUE "OriginalFilename", "omnicinema.exe" "\0"
-            VALUE "ProductName", "omnicinema" "\0"
+            VALUE "ProductName", "OmniCinema" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

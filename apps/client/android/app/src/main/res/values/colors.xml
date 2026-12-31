@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Obsidian backdrop of the OmniCinema launch splash. -->
+    <color name="splash_background">#08090E</color>
+</resources>

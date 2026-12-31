@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -24,14 +25,44 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeInstaller implements UpdateInstaller {
   final List<String> files = [];
+  Directory? _tempDir;
 
   @override
-  Future<InstallResult> install(UpdateAsset asset, Uint8List? bytes) async {
+  bool get downloadToFile => true;
+
+  @override
+  Future<String> prepareTarget(UpdateAsset asset, {int build = 0}) async {
+    final dir = _tempDir ??= Directory.systemTemp.createTempSync(
+      'omnicinema-widget-update-',
+    );
+    return '${dir.path}${Platform.pathSeparator}${asset.fileName}';
+  }
+
+  @override
+  Future<InstallResult> installFile(UpdateAsset asset, String path) async {
     files.add(asset.fileName);
     return const InstallResult(
       installed: true,
       message: 'Обновление установлено (тест)',
     );
+  }
+
+  @override
+  Future<InstallResult> installLink(UpdateAsset asset) async {
+    files.add(asset.fileName);
+    return const InstallResult(
+      installed: true,
+      openedLink: true,
+      message: 'Обновление установлено (тест)',
+    );
+  }
+
+  void dispose() {
+    final dir = _tempDir;
+    _tempDir = null;
+    if (dir != null && dir.existsSync()) {
+      dir.deleteSync(recursive: true);
+    }
   }
 }
 
@@ -163,6 +194,7 @@ _controllers() async {
   await account.init();
   final bytes = Uint8List.fromList(List<int>.generate(32, (index) => index));
   final installer = _FakeInstaller();
+  addTearDown(installer.dispose);
   final service = UpdateService(
     client: MockClient((request) async {
       if (request.url.host == 'github.com') {
@@ -240,10 +272,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('download-update-button')));
     await tester.pump();
-    // The download pipeline uses real stream timeouts; let it complete outside fake async.
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 50)),
-    );
+    // The download pipeline streams to a file with real IO; alternate real
+    // async turns with pumps so each file operation completes.
+    for (var i = 0; i < 100; i++) {
+      if (controllers.updates.phase != UpdatePhase.downloading) break;
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
     await tester.pumpAndSettle();
 
     expect(

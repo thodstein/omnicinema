@@ -1,24 +1,44 @@
-import 'dart:typed_data';
-
 import 'package:url_launcher/url_launcher.dart';
 
 import 'update_installer_base.dart';
 import 'update_manifest.dart';
 
 /// Web/PWA builds cannot replace themselves; the update button opens the
-/// download link in a new tab.
+/// download link in a new tab and never downloads the file into memory.
 UpdateInstaller createDefaultInstaller({required String platformKey}) {
   return WebUpdateInstaller();
 }
 
 class WebUpdateInstaller implements UpdateInstaller {
   @override
-  Future<InstallResult> install(UpdateAsset asset, Uint8List? bytes) async {
+  bool get downloadToFile => false;
+
+  @override
+  Future<String> prepareTarget(UpdateAsset asset, {int build = 0}) async {
+    throw UnsupportedError(
+      'На web обновление скачивается через браузер, файл не создаётся.',
+    );
+  }
+
+  @override
+  Future<InstallResult> installFile(UpdateAsset asset, String path) async {
+    throw UnsupportedError(
+      'На web обновление скачивается через браузер, файл не создаётся.',
+    );
+  }
+
+  @override
+  Future<InstallResult> installLink(UpdateAsset asset) async {
     final candidates = asset.candidateUrls(const []);
     for (final candidate in candidates) {
       final uri = Uri.tryParse(candidate);
       if (uri == null) continue;
-      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      var opened = false;
+      try {
+        opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } catch (_) {
+        opened = false;
+      }
       if (opened) {
         return const InstallResult(
           installed: true,

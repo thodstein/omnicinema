@@ -34,6 +34,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       build: ${{ steps.v.outputs.build }}
+      update_build: ${{ steps.v.outputs.update_build }}
     steps:
       - uses: actions/checkout@v7
       - id: v
@@ -45,9 +46,14 @@ jobs:
           PUB_BUILD="${RAW##*+}"
           if [ "$PUB_BUILD" = "$RAW" ] || [ -z "$PUB_BUILD" ]; then PUB_BUILD=1; fi
           BUILD=$((10#$PUB_BUILD + GITHUB_RUN_NUMBER - 1))
+          # Update packages (universal mobile/TV APK, Windows, Web) use a higher
+          # versionCode offset so existing split APKs (versionCode = build + 1000/2000)
+          # and every older universal build can always update to them.
+          UPDATE_BUILD=$((BUILD + 5000))
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$BUILD" >> "$GITHUB_OUTPUT"
-          echo "OmniCinema $VERSION (build $BUILD), run $GITHUB_RUN_NUMBER"
+          echo "update_build=$UPDATE_BUILD" >> "$GITHUB_OUTPUT"
+          echo "OmniCinema $VERSION (build $BUILD, update build $UPDATE_BUILD), run $GITHUB_RUN_NUMBER"
 
   guards:
     name: Guards & harness checks
@@ -116,6 +122,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.meta.outputs.version }}
       APP_BUILD: ${{ needs.meta.outputs.build }}
+      UPDATE_BUILD: ${{ needs.meta.outputs.update_build }}
       OMNI_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
       OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
       OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
@@ -149,6 +156,7 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - uses: dtolnay/rust-toolchain@stable
       - name: Configure release signing (from repository secrets)
         working-directory: apps/client
         env:
@@ -240,19 +248,41 @@ jobs:
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/OmniCinema-android-arm64-v8a.apk
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/OmniCinema-android-armeabi-v7a.apk
 
-          # Universal mobile APK — the asset used by the in-app updater
+          # Universal mobile APK — the asset used by the in-app updater.
+          # versionCode = UPDATE_BUILD (base + 5000) so it can upgrade any
+          # previously installed split/universal build (see meta job).
           flutter build apk --release \
-            --build-name="$APP_VERSION" --build-number="$APP_BUILD" \
+            --build-name="$APP_VERSION" --build-number="$UPDATE_BUILD" \
             "${COMMON_DEFINES[@]}" --dart-define=OMNI_VARIANT=mobile
           cp build/app/outputs/flutter-apk/app-release.apk dist/OmniCinema-android-universal.apk
 
           # Android TV (Leanback) APK — same manifest, TV variant defines leanback UI
           flutter build apk --release \
-            --build-name="$APP_VERSION" --build-number="$APP_BUILD" \
+            --build-name="$APP_VERSION" --build-number="$UPDATE_BUILD" \
             "${COMMON_DEFINES[@]}" --dart-define=OMNI_VARIANT=tv
           cp build/app/outputs/flutter-apk/app-release.apk dist/OmniCinema-android-tv.apk
 
           ls -lh dist
+      - name: Verify APK signing schemes (v1 JAR + v2 + v3)
+        working-directory: apps/client
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(ls -d "$SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$APKSIGNER" ]; then echo "apksigner not found"; exit 1; fi
+          echo "apksigner: $APKSIGNER"
+          for apk in dist/*.apk; do
+            # --min-sdk-version 23 forces apksigner to verify the JAR (v1) scheme;
+            # with the manifest minSdk 29 it would skip v1 and report false.
+            OUT="$("$APKSIGNER" verify --verbose --print-certs --min-sdk-version 23 "$apk" 2>&1 || true)"
+            echo "--- $apk"
+            echo "$OUT" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)" || true
+            echo "$OUT" | grep -Fq "Verified using v1 scheme (JAR signing): true"
+            echo "$OUT" | grep -Fq "Verified using v2 scheme (APK Signature Scheme v2): true"
+            echo "$OUT" | grep -Fq "Verified using v3 scheme (APK Signature Scheme v3): true"
+          done
+      - name: Rust APK signing guard (oc-guard apk-signing)
+        run: node scripts/oc-guard.mjs apk-signing apps/client/dist/*.apk
       - uses: actions/upload-artifact@v7
         with:
           name: android-dist
@@ -267,6 +297,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.meta.outputs.version }}
       APP_BUILD: ${{ needs.meta.outputs.build }}
+      UPDATE_BUILD: ${{ needs.meta.outputs.update_build }}
       OMNI_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
       OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
       OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
@@ -319,7 +350,7 @@ jobs:
           if ($env:OMNI_POISKKINO_API_KEY) { $defines += "--dart-define=OMNI_POISKKINO_API_KEY=$env:OMNI_POISKKINO_API_KEY" }
           if ($env:OMNI_POISKKINO_API_KEY_FALLBACKS) { $defines += "--dart-define=OMNI_POISKKINO_API_KEY_FALLBACKS=$env:OMNI_POISKKINO_API_KEY_FALLBACKS" }
           if ($env:OMNI_VAULT_TOKEN) { $defines += "--dart-define=OMNI_VAULT_TOKEN=$env:OMNI_VAULT_TOKEN" }
-          flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD" @defines
+          flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:UPDATE_BUILD" @defines
       - name: Build embedded Go Hub sidecar
         working-directory: backend
         run: |
@@ -378,6 +409,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.meta.outputs.version }}
       APP_BUILD: ${{ needs.meta.outputs.build }}
+      UPDATE_BUILD: ${{ needs.meta.outputs.update_build }}
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2.24.0
@@ -392,7 +424,7 @@ jobs:
           flutter pub get
           # Bundle CanvasKit locally so the PWA works even when Google CDN is blocked.
           flutter build web --release --no-web-resources-cdn \
-            --build-name="$APP_VERSION" --build-number="$APP_BUILD"
+            --build-name="$APP_VERSION" --build-number="$UPDATE_BUILD"
           mkdir -p dist
           (cd build/web && zip -qr ../../dist/OmniCinema-web-pwa.zip .)
           ls -lh dist
@@ -417,6 +449,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       APP_VERSION: ${{ needs.meta.outputs.version }}
       APP_BUILD: ${{ needs.meta.outputs.build }}
+      UPDATE_BUILD: ${{ needs.meta.outputs.update_build }}
       UPDATE_MIRROR_TEMPLATES: ${{ vars.UPDATE_MIRROR_TEMPLATES }}
       UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
     steps:
@@ -458,7 +491,8 @@ jobs:
           node scripts/generate_update_manifest.mjs \
             --dist dist \
             --version "$APP_VERSION" \
-            --build "$APP_BUILD" \
+            --build "$UPDATE_BUILD" \
+            --build-seq "$APP_BUILD" \
             --tag "$RELEASE_TAG" \
             --channel "$CHANNEL" \
             --repo "$GITHUB_REPOSITORY" \

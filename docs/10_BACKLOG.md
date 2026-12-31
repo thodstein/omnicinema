@@ -1,9 +1,64 @@
 # Статус работ и внешние ограничения OmniCinema
 
-> Обновлено 2026-12-31. План M0–M7 (включая M7.6), биометрия, P8b (RU-локализация), донорская волна и кандидаты
+> Обновлено 2026-12-31. План M0–M7 (включая M7.6), биометрия, P8b (RU-локализация), донорская волна, кандидаты
 > следующей волны (Still Watching, skip-метки, статусы, экспорт/импорт, заставка/ряды TV, EPG-напоминания,
-> AFR/passthrough) реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения
+> AFR/passthrough), единый каталог источников, кино-брендинг (иконка-хлопушка) и ремонт обновлений/подписи APK
+> реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения
 > (BLOCKED), не зависящие от кода. Журнал проверок — в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
+
+## Закрыто (2026-12-31, четвёртая волна)
+
+### Подпись APK V1+V2+V3, ремонт обновлений и кино-брендинг
+
+- [x] **Подпись APK V1+V2+V3 (HarmonyOS/Huawei):** `apps/client/android/app/build.gradle.kts` —
+      `enableV1Signing/enableV2Signing/enableV3Signing = true` для release (ключ из секретов) и debug signingConfig.
+      Причина: анализатор пакетов HarmonyOS читает сертификат из JAR-подписи `META-INF/*.SF`, а `apksigner` при
+      `minSdk 29` по умолчанию пропускает v1-проверку; старая сборка build-65 имела только v2 (проверено:
+      `v1(JAR)=false v2=true v3=false`). CI (`android` job) проверяет все APK двумя способами: `apksigner verify
+--verbose --print-certs --min-sdk-version 23` (ожидает `Verified using v1/v2/v3 ... true`) и
+      `node scripts/oc-guard.mjs apk-signing apps/client/dist/*.apk`.
+- [x] **Rust-гейт `oc-guard apk-signing`:** `tools/oc-guard/src/apk.rs` парсит ZIP EOCD/central directory и APK
+      Signing Block (scheme id `0x7109871a` = v2, `0xf05368c0`/`0x1b93ad61` = v3/v3.1) без внешних утилит; V1 = наличие
+      `META-INF/MANIFEST.MF` + пары `*.SF`+`*.RSA|DSA|EC`. Подкоманда в `main.rs` и `scripts/oc-guard.mjs`; 8
+      unit-тестов (`cargo test`: v1+v2+v3, v2+v3 без JAR, v1-only, без v3, EC/DSA и регистр имён, несовпадение
+      SF/RSA, EOCD-комментарий/мусор, битый signing block). На build-65 CLI возвращает FAIL (`v1(JAR)=false`).
+- [x] **Обновления «не работают» — версия и манифест:** универсальные пакеты обновления (universal Mobile APK, TV
+      APK, Windows, Web) собираются с `--build-number = UPDATE_BUILD = APP_BUILD + 5000` (например `5066`), split APK
+      остаются с `APP_BUILD` (`2066`/`1066`). Манифест несёт `build` = versionCode (`5066`, сравнение) и новое поле
+      `build_number` = порядковый номер сборки CI (`66`, отображение); `--build-seq` в
+      `scripts/generate_update_manifest.mjs` (поле входит в подписываемый canonical JSON, старые поля не изменены).
+      `UpdateManifest.buildNumber/displayBuild`, `AppVersion.displayBuild` (нормализация смещений +1000/+2000/+5000),
+      карточка «Обновления» показывает «Доступно обновление 0.2.0 (сборка 66)». Старый клиент build-65 (versionCode
+      `2065`) видит `build: 5066` и устанавливает universal `5066` поверх без `INSTALL_FAILED_VERSION_DOWNGRADE`.
+- [x] **Обновления — потоковая загрузка без RAM-буфера:** `UpdateService.downloadAndInstall` пишет ответ в
+      `*.part`-файл чанками, инкрементально считает SHA-256 (`update_file_writer_io.dart`,
+      `sha256.startChunkedConversion`), проверяет `size`/`sha256`; при ошибке/обрыве/несовпадении `.part` удаляется и
+      пробуется следующее зеркало; `.part` → rename после успеха. `streamIdleTimeout` 30 с между чанками; per-source
+      таймаут манифеста уменьшен 8→4 с (`manifestSourceTimeout`). 297-МБ universal APK больше не занимает ~600 МБ RAM.
+- [x] **Обновления — установка:** Android — `installFile` → MethodChannel `installApk`; при
+      `INSTALL_PERMISSION_REQUIRED`/`NO_FILE`/`INSTALL_FAILED` возвращается русское сообщение **без** открытия браузера
+      (fallback на ссылку — только при `MissingPluginException`). Windows — скачивает zip, пишет `apply-update.ps1`
+      (UTF-8 BOM), запускает `powershell.exe -NoProfile -ExecutionPolicy Bypass -File` detached; скрипт ждёт выхода
+      `omnicinema`/`omnicinema-hub` (`WaitForExit`), распаковывает `Expand-Archive -Force` в staging, копирует файлы в
+      каталог установки, перезапускает `omnicinema.exe`, пишет `update.log`, самоудаляется; приложение завершается
+      через инъектируемый `onExit` (800 мс + `exit(0)`). Linux/macOS — сохранение и открытие архива; Web/PWA —
+      `installLink` (ссылка в браузере). Новый API `UpdateInstaller` (`downloadToFile`, `prepareTarget`, `installFile`,
+      `installLink`).
+- [x] **Иконка кинотеатра (хлопушка) во всех местах:** Android adaptive (`mipmap-anydpi-v26/v33`, foreground/
+      background/monochrome 108–432), legacy mipmap 48–192, `roundIcon`, TV-баннер 320×180/640×360
+      (`@drawable/tv_banner`), Windows `app_icon.ico` 16–256, Web `Icon-192/512`, `Icon-maskable-192/512`,
+      `favicon.png`; splash `launch_background.xml` (обсидиан + `splash_logo`), `values-v31`/`values-night-v31`
+      (Android 12+ SplashScreen API); `OmniBrandMark` (`CustomPainter`) в шапке главной, desktop-рейле,
+      mobile AppBar, TV-заставке и карточке «О приложении»; заголовок окна Windows `OmniCinema`, `Runner.rc`
+      ProductName/FileDescription/InternalName; `web/index.html` (`lang=ru`, `theme-color #08090E`, title) и
+      `web/manifest.json` (русские имя/описание, цвета #08090E). Подробности — `docs/04_UI_UX_AND_PROFILES.md` §15.
+- [x] **Версия:** `apps/client/pubspec.yaml` → `0.2.0+1`; описание схемы обновлений/подписи — `docs/08_UPDATES_AND_VPN.md`
+      §1.2–1.4.
+- [x] **Проверки:** Go `gofmt` чисто, `go vet ./...` PASS, `go test ./...` PASS (47 пакетов); Flutter `dart format`
+      0 изменений (180 файлов), `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **375/375 PASS**
+      (`update_service_test.dart` — 33 теста); Rust `cargo test` 8/8; `node scripts/oc-guard.mjs all` 7/7; prettier,
+      plugin-syntax, синхронность манифеста-ассета (`cmp`) PASS; локальная release-сборка APK с ключом из бэкапа —
+      см. `PROGRESS.md` (журнал девятой волны).
 
 ## Закрыто (2026-12-31, третья волна)
 

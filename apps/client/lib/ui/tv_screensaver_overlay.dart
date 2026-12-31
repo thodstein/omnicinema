@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'brand_mark.dart';
 import 'theme.dart';
 
 /// Full-screen TV screensaver overlay: gradient/backdrop background, logo,
@@ -135,11 +136,7 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
-                            Icons.theaters,
-                            size: 64,
-                            color: accentColor.withValues(alpha: 0.9),
-                          ),
+                          OmniBrandMark(size: 88),
                           const SizedBox(height: 14),
                           Text(
                             'OmniCinema',
@@ -149,7 +146,22 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
                               letterSpacing: 1.2,
                             ),
                           ),
-                          const SizedBox(height: 28),
+                          const SizedBox(height: 10),
+                          Container(
+                            width: 104,
+                            height: 3,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(2),
+                              gradient: LinearGradient(
+                                colors: [
+                                  accentColor.withValues(alpha: 0),
+                                  accentColor,
+                                  accentColor.withValues(alpha: 0),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 24),
                           Text(
                             _timeLabel,
                             key: const ValueKey('tv-screensaver-clock'),

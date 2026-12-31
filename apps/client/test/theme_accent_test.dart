@@ -1,5 +1,5 @@
+import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -878,8 +878,24 @@ void main() {
 
 class _FakeInstaller implements UpdateInstaller {
   @override
-  Future<InstallResult> install(UpdateAsset asset, Uint8List? bytes) async {
+  bool get downloadToFile => true;
+
+  @override
+  Future<String> prepareTarget(UpdateAsset asset, {int build = 0}) async =>
+      '${Directory.systemTemp.path}${Platform.pathSeparator}omnicinema-update-${asset.fileName}';
+
+  @override
+  Future<InstallResult> installFile(UpdateAsset asset, String path) async {
     return const InstallResult(installed: true, message: 'тест');
+  }
+
+  @override
+  Future<InstallResult> installLink(UpdateAsset asset) async {
+    return const InstallResult(
+      installed: true,
+      openedLink: true,
+      message: 'тест',
+    );
   }
 }
 

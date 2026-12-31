@@ -2,7 +2,11 @@
 // Generates omnicinema_update.json and SHA256SUMS.txt for the in-app updater.
 // Usage:
 //   node scripts/generate_update_manifest.mjs --dist dist --version 0.1.0 --build 2 \
-//     --tag auto-latest --repo thodstein/omnicinema [--notes "..."] [--released-at ISO]
+//     --build-seq 2 --tag auto-latest --repo thodstein/omnicinema \
+//     [--notes "..."] [--released-at ISO]
+// --build is the platform version code used for update comparison (universal
+// APKs carry baseBuild + 5000 to outrank split-APK ABI offsets); --build-seq is
+// the optional human-readable build sequence stored as `build_number`.
 // Mirrors are derived from --mirrors (comma separated templates with {url}) or the
 // UPDATE_MIRROR_TEMPLATES env variable, falling back to the built-in public proxy list.
 import { createHash, createPrivateKey, sign } from "node:crypto";
@@ -49,13 +53,17 @@ const args = parseArgs(process.argv.slice(2));
 const dist = resolve(args.dist ?? "dist");
 const version = (args.version ?? "").trim();
 const build = Number.parseInt(args.build ?? "0", 10);
+const buildSeqRaw = (args["build-seq"] ?? "").trim();
+const buildNumber = buildSeqRaw ? Number.parseInt(buildSeqRaw, 10) : build;
 const tag = (args.tag ?? "auto-latest").trim();
 const repo = (
   args.repo ??
   process.env.GITHUB_REPOSITORY ??
   "thodstein/omnicinema"
 ).trim();
-const notes = (args.notes ?? `OmniCinema ${version} (сборка ${build})`).trim();
+const notes = (
+  args.notes ?? `OmniCinema ${version} (сборка ${buildNumber})`
+).trim();
 const channel = (args.channel ?? (tag.startsWith("v") ? "stable" : "beta"))
   .trim()
   .toLowerCase();
@@ -90,9 +98,15 @@ const mirrorTemplates = (
 const templates =
   mirrorTemplates.length > 0 ? mirrorTemplates : DEFAULT_MIRROR_TEMPLATES;
 
-if (!version || !Number.isFinite(build) || build <= 0) {
+if (
+  !version ||
+  !Number.isFinite(build) ||
+  build <= 0 ||
+  !Number.isFinite(buildNumber) ||
+  buildNumber <= 0
+) {
   console.error(
-    "generate_update_manifest: нужны --version X.Y.Z и --build N (> 0)",
+    "generate_update_manifest: нужны --version X.Y.Z и --build N (> 0), --build-seq N (> 0) если указан",
   );
   process.exit(2);
 }
@@ -154,6 +168,7 @@ const manifest = {
   format: 1,
   version,
   build,
+  build_number: buildNumber,
   channel,
   release_tag: tag,
   released_at: releasedAt,
@@ -212,6 +227,6 @@ writeFileSync(
 console.log(`manifest: ${manifestPath}`);
 console.log(`assets: ${Object.keys(assets).join(", ")}`);
 console.log(
-  `version ${version}, build ${build}, tag ${tag}, channel ${channel}, ` +
+  `version ${version}, build ${build}, build_number ${buildNumber}, tag ${tag}, channel ${channel}, ` +
     `signed ${manifest.signature ? "yes" : "no"}, mirrors per asset: ${templates.length}`,
 );

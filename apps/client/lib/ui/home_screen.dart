@@ -35,6 +35,7 @@ import '../features/iptv/iptv_prefs_store.dart';
 import '../features/vault/vault_controller.dart';
 import '../features/vault/vault_screen.dart';
 import '../features/vpn/vpn_controller.dart';
+import 'brand_mark.dart';
 import 'catalog_browse_screen.dart';
 import 'library_screen.dart';
 import 'media_widgets.dart';
@@ -893,19 +894,22 @@ class _HomeScreenState extends State<HomeScreen> {
                         children: [
                           Row(
                             children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: theme.colorScheme.primaryContainer
-                                      .withValues(alpha: 0.7),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Icon(
-                                  _kidsMode ? Icons.child_care : Icons.theaters,
-                                  color: theme.colorScheme.onPrimaryContainer,
-                                  size: 24,
-                                ),
-                              ),
+                              if (_kidsMode)
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.primaryContainer
+                                        .withValues(alpha: 0.7),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(
+                                    Icons.child_care,
+                                    color: theme.colorScheme.onPrimaryContainer,
+                                    size: 24,
+                                  ),
+                                )
+                              else
+                                const OmniBrandMark(size: 40),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: GestureDetector(

@@ -41,12 +41,13 @@
 ```json
 {
   "format": 1,
-  "version": "0.1.0",
-  "build": 2,
+  "version": "0.2.0",
+  "build": 5066,
+  "build_number": 66,
   "channel": "beta",
-  "release_tag": "build-2",
+  "release_tag": "build-66",
   "released_at": "2026-12-26T12:00:00Z",
-  "notes": "OmniCinema 0.1.0 (сборка 2)…",
+  "notes": "OmniCinema 0.2.0 (сборка 66)…",
   "signature": {
     "algorithm": "ed25519",
     "key_id": "omnicinema-1",
@@ -57,7 +58,7 @@
       "file_name": "OmniCinema-android-universal.apk",
       "size": 123456789,
       "sha256": "…",
-      "url": "https://github.com/thodstein/omnicinema/releases/download/build-2/OmniCinema-android-universal.apk",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-66/OmniCinema-android-universal.apk",
       "mirrors": ["https://gh-proxy.com/https://github.com/…", "…"]
     },
     "android_arm64": { "…": "OmniCinema-android-arm64-v8a.apk" },
@@ -73,49 +74,76 @@
 APK для ручной установки), `android_tv` (TV-вариант, `OMNI_VARIANT=tv`), `windows`, `web` (при наличии файла в
 `dist/` — остальные ключи опускаются).
 
+Два числовых поля нужны из-за смещений `versionCode` в Android-сборках Flutter:
+
+- `build` — **versionCode** пакета обновления. Universal APK (Mobile), TV APK, Windows и Web собираются с
+  `--build-number = baseBuild + 5000` (например `5066`), поэтому пакет обновления старше любого установленного split
+  APK (`arm64` = base + 2000 → `2066`, `armv7` = base + 1000 → `1066`) и любого прежнего universal (`65`). Это и
+  лечит «обновления не работают»: старая сборка `build-65` (versionCode `2065` в split-варианте) видит манифест
+  `build: 5066` и может установить universal `5066` поверх себя без `INSTALL_FAILED_VERSION_DOWNGRADE`.
+- `build_number` — порядковый номер сборки CI (`build-<N>`), показывается людям в настройках
+  (`UpdateManifest.displayBuild`, фолбэк на `build` для старых манифестов). В `AppVersion.displayBuild` смещения
+  нормализуются (`≥5000 → −5000`, `≥2000 → −2000`, `≥1000 → −1000`), поэтому «Установлена версия 0.2.0 (сборка 66)»
+  совпадает с «Доступно обновление 0.2.0 (сборка 67)».
+
 ### 1.3 Логика клиента (`apps/client/lib/features/updates/`)
 
 - `AppConfig.manifestUrls` — порядок источников манифеста: jsDelivr → raw.githubusercontent → Releases (`auto-latest` →
   `latest`, где `latest` указывает на свежий релиз `build-<N>`). Переопределяется
   `--dart-define=OMNI_UPDATE_MANIFEST_URLS=a,b`.
-- `UpdateService.checkForUpdates(channel:)` — опрашивает все источники манифеста **параллельно** (таймаут 8 с на
-  источник), проверяет Ed25519-подпись (`update_signature.dart`, канонический JSON `update_canonical.dart` совпадает
-  с `canonicalJson` в `scripts/generate_update_manifest.mjs`), фильтрует по выбранному каналу и выбирает самый свежий
-  валидный манифест. Это защищает от устаревшего кэша CDN (jsDelivr может ещё отдавать предыдущую сборку), от
-  блокировки отдельных зеркал и от подмены манифеста (неподписанный/с изменёнными полями отклоняется).
-  `updateAvailable` считается по версиям: сначала semver (`version`), при равной версии — числовой `build` (если
-  известны оба). Semver приоритетнее, потому что split APK получают ABI-смещение `versionCode` (например, 1003 для
-  build 3), а universal APK апдейтера — чистый build.
+- `UpdateService.checkForUpdates(channel:)` — опрашивает все источники манифеста **параллельно** (таймаут 4 с на
+  источник, чтобы зависшее зеркало не тормозило проверку), проверяет Ed25519-подпись (`update_signature.dart`,
+  канонический JSON `update_canonical.dart` совпадает с `canonicalJson` в `scripts/generate_update_manifest.mjs`),
+  фильтрует по выбранному каналу и выбирает самый свежий валидный манифест. Это защищает от устаревшего кэша CDN
+  (jsDelivr может ещё отдавать предыдущую сборку), от блокировки отдельных зеркал и от подмены манифеста
+  (неподписанный/с изменёнными полями отклоняется). `updateAvailable` считается по версиям: сначала semver
+  (`version`), при равной версии — числовой `build` (versionCode, если известны оба). Semver приоритетнее, потому
+  что у установленных пакетов `versionCode` смещён (`+1000/+2000` у split APK, `+5000` у universal-пакета
+  обновления).
 - `UpdateService.downloadAndInstall()` — кандидаты URL: основной URL → зеркала из манифеста → зеркала из шаблонов
-  (`{url}`). Скачивание потоковое (прогресс), проверка размера и SHA-256, затем платформенная установка:
+  (`{url}`). Скачивание **потоковое в файл** (`.part` → rename после успеха) с инкрементальным SHA-256: тяжёлый
+  universal APK (~290 МБ) больше не буферизуется в RAM, прогресс идёт по мере записи; при несовпадении размера/SHA-256
+  или обрыве `.part` удаляется и пробуется следующее зеркало. Затем платформенная установка:
   - **Android/TV:** файл `omnicinema-update.apk` во временный каталог → MethodChannel
-    `com.thodstein.omnicinema/updater.installApk` → `FileProvider` + системный установщик пакетов (`REQUEST_INSTALL_PACKAGES`;
-    при необходимости приложение открывает настройки «Установка неизвестных приложений»). Fallback — открыть ссылку на
-    скачивание в браузере.
-  - **Windows/Linux:** файл сохраняется в «Загрузки» (или temp), открывается Проводником; пользователь распаковывает
-    portable-архив и заменяет файлы.
+    `com.thodstein.omnicinema/updater.installApk` → `FileProvider` + системный установщик пакетов (`REQUEST_INSTALL_PACKAGES`).
+    Если пользователь не разрешил установку из OmniCinema (`INSTALL_PERMISSION_REQUIRED`) или установщик вернул
+    ошибку, показывается русское сообщение с путём исправления — **без** скрытого открытия браузера; ссылка на
+    скачивание используется только как fallback при отсутствии нативного канала.
+  - **Windows:** приложение скачивает zip, пишет `apply-update.ps1` и запускает его отдельным процессом: скрипт ждёт
+    завершения `omnicinema.exe` (`WaitForExit`), распаковывает архив (`Expand-Archive -Force`) в staging, копирует
+    файлы поверх каталога установки, перезапускает `omnicinema.exe` и пишет `update.log` при сбое. Приложение после
+    успешного запуска скрипта завершается, чтобы файлы не были заблокированы. **Linux/macOS:** файл сохраняется в
+    «Загрузки»/temp и открывается Проводником.
   - **Web/PWA:** открывается ссылка на скачивание в новой вкладке.
 - `UpdateController` — состояния: `idle → checking → available | upToDate | error`; `available → downloading → done |
 error`; прогресс в процентах; русские сообщения об ошибках (включая перечень недоступных источников); выбранный канал
   обновлений (`UpdateChannel.beta` по умолчанию / `UpdateChannel.stable`) сохраняется в `SharedPreferences`
   (`updates.channel`) и переключается чипами в карточке «Обновления».
 - Подпись Android-сборок: CI подписывает release APK ключом из секретов репозитория
-  (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Без стабильного
-  ключа Android не установит обновление поверх старой версии — секреты обязательны для обновляемых сборок.
+  (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) со всеми тремя
+  схемами — **V1 (JAR) + V2 + V3** (`enableV1Signing/enableV2Signing/enableV3Signing = true` в
+  `android/app/build.gradle.kts`). V1 нужен Huawei/HarmonyOS (их анализатор читает сертификат из `META-INF/*.SF`),
+  V2/V3 — Android 7+. Без стабильного ключа Android не установит обновление поверх старой версии — секреты
+  обязательны для обновляемых сборок. Схемы проверяются в CI двумя независимыми способами: `apksigner verify
+--min-sdk-version 23` (без флага v1-проверка пропускается из-за `minSdk = 29`) и Rust-guard
+  `node scripts/oc-guard.mjs apk-signing <apk>...` (парсит ZIP central directory и APK Signing Block без внешних
+  утилит; тесты — `cargo test` в `tools/oc-guard`).
 
 ### 1.4 CI/CD (`.github/workflows/build.yml`)
 
 - **Кнопка «Run workflow»** (`workflow_dispatch`, `publish=true` по умолчанию): полная сборка + публикация **нового
-  релиза `build-<N>`** (заголовок «OmniCinema 0.1.0 (сборка N)», метка Latest, все артефакты и подписанный манифест),
+  релиза `build-<N>`** (заголовок «OmniCinema 0.2.0 (сборка N)», метка Latest, все артефакты и подписанный манифест),
   обновление rolling-алиаса `auto-latest` и манифеста в ветке `updates`.
 - **Push тега `vX.Y.Z`** — стабильный GitHub Release (`--latest`) с теми же артефактами.
 - **Push в `main`** — сборка + новый релиз `build-<N>` и обновление `auto-latest`; **PR** — только проверки, без
   публикации. Старые релизы `build-*` автоматически чистятся (остаются 8 последних; `auto-latest` и стабильные теги не
   затрагиваются).
-- Job'ы: `meta` (версия и монотонный build = build из pubspec + номер запуска − 1), `guards` (Rust guard CLI, синтаксис
-  плагинов, prettier), `hub` (gofmt, go vet, go test, `docker build backend`), `client-test` (dart format, flutter
-  analyze/test), `android` (split APK + universal APK + TV APK), `windows` (zip), `web` (PWA zip с локальным CanvasKit),
-  `publish` (новый релиз `build-<N>` + алиас `auto-latest` + `omnicinema_update.json` + `SHA256SUMS.txt` + ветка
+- Job'ы: `meta` (версия из pubspec, монотонный `build = pub_build + номер запуска − 1` и `update_build = build + 5000`),
+  `guards` (Rust guard CLI, синтаксис плагинов, prettier), `hub` (gofmt, go vet, go test, `docker build backend`),
+  `client-test` (dart format, flutter analyze/test), `android` (split APK с `--build-number=APP_BUILD` + universal и TV
+  APK с `--build-number=UPDATE_BUILD`, проверка подписи `apksigner` + `oc-guard apk-signing`), `windows` (zip, сборка с
+  `UPDATE_BUILD`), `web` (PWA zip с локальным CanvasKit, `UPDATE_BUILD`), `publish` (новый релиз `build-<N>` + алиас
+  `auto-latest` + `omnicinema_update.json` с `--build UPDATE_BUILD --build-seq APP_BUILD` + `SHA256SUMS.txt` + ветка
   `updates` + purge jsDelivr + очистка старых `build-*`).
 - Версия берётся из `apps/client/pubspec.yaml`; номер сборки монотонно растёт с каждым запуском, поэтому установленное
   приложение видит новые сборки как обновление.

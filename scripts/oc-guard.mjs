@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // oc-guard.mjs — лаунчер нативного Rust guard CLI (tools/oc-guard).
 // Собирает release-бинарник при первом использовании или изменении исходников и запускает его.
-// Usage: node scripts/oc-guard.mjs <all|structure|manifest|openapi|no-python|stubs|secrets|skills> [--root <dir>]
+// Usage: node scripts/oc-guard.mjs <all|structure|manifest|openapi|no-python|stubs|secrets|skills|apk-signing <apk>...> [--root <dir>]
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -81,7 +81,7 @@ function ensureBinary() {
 
 const args = process.argv.slice(2);
 if (args.length === 0) {
-  console.error('usage: node scripts/oc-guard.mjs <all|structure|manifest|openapi|no-python|stubs|secrets|skills> [--root <dir>]');
+  console.error('usage: node scripts/oc-guard.mjs <all|structure|manifest|openapi|no-python|stubs|secrets|skills|apk-signing <apk>...> [--root <dir>]');
   process.exit(2);
 }
 

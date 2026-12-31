@@ -1,3 +1,4 @@
+mod apk;
 mod hygiene;
 mod manifest;
 mod openapi;
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: oc-guard <all|structure|manifest|openapi|no-python|stubs|secrets|skills> [--root <dir>]"
+        "usage: oc-guard <all|structure|manifest|openapi|no-python|stubs|secrets|skills|apk-signing <apk>...> [--root <dir>]"
     );
     std::process::exit(2);
 }
@@ -18,6 +19,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut cmd: Option<String> = None;
     let mut root: Option<String> = None;
+    let mut extra: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -34,7 +36,7 @@ fn main() {
         } else if cmd.is_none() {
             cmd = Some(arg.to_string());
         } else {
-            usage();
+            extra.push(arg.to_string());
         }
         i += 1;
     }
@@ -45,6 +47,9 @@ fn main() {
     };
     let base = base.canonicalize().unwrap_or(base);
     let Some(cmd) = cmd else { usage() };
+    if cmd != "apk-signing" && !extra.is_empty() {
+        usage();
+    }
 
     let code = match cmd.as_str() {
         "all" => {
@@ -82,6 +87,7 @@ fn main() {
         "stubs" => hygiene::run_stubs(&base),
         "secrets" => hygiene::run_secrets(&base),
         "skills" => skills::run(&base),
+        "apk-signing" => apk::run(&extra),
         _ => usage(),
     };
     std::process::exit(code);

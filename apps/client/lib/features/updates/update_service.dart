@@ -1,12 +1,11 @@
 ﻿import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import '../../core/app_config.dart';
 import '../../core/app_version.dart';
+import 'update_file_writer.dart';
 import 'update_installer.dart';
 import 'update_manifest.dart';
 import 'update_signature.dart';
@@ -53,6 +52,7 @@ class UpdateService {
     bool? requireSignature,
     UpdateSignatureVerifier? signatureVerifier,
     this.timeout = const Duration(seconds: 15),
+    this.streamIdleTimeout = const Duration(seconds: 30),
   }) : _manifestUrls = manifestUrls ?? AppConfig.manifestUrls,
        _mirrorTemplates = mirrorTemplates ?? AppConfig.mirrorTemplates,
        _platformKey = platformKey ?? AppConfig.platformAssetKey,
@@ -69,9 +69,17 @@ class UpdateService {
              publicKeys: verificationKeys ?? AppConfig.updateSigningPublicKeys,
            );
 
+  /// Per-source timeout for fetching the update manifest, so one blocked CDN
+  /// mirror (e.g. jsDelivr from Russia) cannot hold the whole check for long.
+  static const Duration manifestSourceTimeout = Duration(seconds: 4);
+
   final http.Client client;
   final AppVersion currentVersion;
   final Duration timeout;
+
+  /// Maximum pause between two response chunks while downloading an asset.
+  final Duration streamIdleTimeout;
+
   final List<String> _manifestUrls;
   final List<String> _mirrorTemplates;
   final String _platformKey;
@@ -157,9 +165,9 @@ class UpdateService {
       }
       // Per-source timeout is shorter than the download timeout so one blocked
       // mirror cannot hold the whole check for long.
-      final manifestTimeout = timeout < const Duration(seconds: 8)
+      final manifestTimeout = timeout < manifestSourceTimeout
           ? timeout
-          : const Duration(seconds: 8);
+          : manifestSourceTimeout;
       final response = await client.get(uri).timeout(manifestTimeout);
       if (response.statusCode != 200) {
         return (
@@ -215,8 +223,8 @@ class UpdateService {
         'В обновлении ${manifest.version} нет сборки для «$_platformKey».',
       );
     }
-    if (_platformKey == 'web') {
-      final install = await _installer.install(asset, null);
+    if (!_installer.downloadToFile || _platformKey == 'web') {
+      final install = await _installer.installLink(asset);
       return DownloadOutcome(
         asset: asset,
         sourceUrl: asset.url,
@@ -229,7 +237,12 @@ class UpdateService {
     final errors = <String>[];
     for (final candidate in candidates) {
       try {
-        final outcome = await _downloadFrom(candidate, asset, onProgress);
+        final outcome = await _downloadFrom(
+          candidate,
+          asset,
+          manifest.build,
+          onProgress,
+        );
         return outcome;
       } on TimeoutException {
         errors.add('$candidate: таймаут');
@@ -245,39 +258,47 @@ class UpdateService {
   Future<DownloadOutcome> _downloadFrom(
     String url,
     UpdateAsset asset,
+    int build,
     DownloadProgressCallback? onProgress,
   ) async {
-    final uri = Uri.parse(url);
+    final uri = Uri.tryParse(url);
+    if (uri == null) {
+      throw UpdateException('некорректный URL');
+    }
     final request = http.Request('GET', uri);
     final streamed = await client.send(request).timeout(timeout);
     if (streamed.statusCode != 200) {
       await streamed.stream.drain<void>();
       throw UpdateException('HTTP ${streamed.statusCode}');
     }
-    final total = streamed.contentLength;
-    final builder = BytesBuilder(copy: false);
-    var received = 0;
-    await for (final chunk in streamed.stream.timeout(timeout)) {
-      builder.add(chunk);
-      received += chunk.length;
-      onProgress?.call(received, total);
-    }
-    final bytes = builder.takeBytes();
-    if (bytes.isEmpty) {
-      throw UpdateException('пустой ответ');
-    }
-    if (asset.size > 0 && bytes.length != asset.size) {
-      throw UpdateException(
-        'размер ${bytes.length} не совпадает с ожидаемым ${asset.size}',
+    final targetPath = await _installer.prepareTarget(asset, build: build);
+    final partPath = '$targetPath.part';
+    try {
+      final written = await writeUpdateStreamToFile(
+        path: partPath,
+        stream: streamed.stream,
+        idleTimeout: streamIdleTimeout,
+        totalHint: streamed.contentLength,
+        onProgress: onProgress,
       );
-    }
-    if (asset.sha256.isNotEmpty) {
-      final actual = sha256.convert(bytes).toString();
-      if (actual != asset.sha256) {
+      if (written.size == 0) {
+        throw UpdateException('пустой ответ');
+      }
+      if (asset.size > 0 && written.size != asset.size) {
+        throw UpdateException(
+          'размер ${written.size} не совпадает с ожидаемым ${asset.size}',
+        );
+      }
+      if (asset.sha256.isNotEmpty &&
+          written.sha256.toLowerCase() != asset.sha256.toLowerCase()) {
         throw UpdateException('контрольная сумма SHA-256 не совпала');
       }
+      await promoteUpdateFile(partPath, targetPath);
+    } catch (_) {
+      await deleteUpdateFileIfExists(partPath);
+      rethrow;
     }
-    final install = await _installer.install(asset, Uint8List.fromList(bytes));
+    final install = await _installer.installFile(asset, targetPath);
     return DownloadOutcome(
       asset: asset,
       sourceUrl: url,

@@ -33,6 +33,20 @@ class AppVersion {
     );
   }
 
+  /// Human-readable CI build sequence behind the APK versionCode.
+  ///
+  /// Release packages carry versionCode offsets: split APKs add `1000`
+  /// (armeabi-v7a) or `2000` (arm64-v8a) and the universal update packages
+  /// add `5000` so they can upgrade any split build. The published build
+  /// sequence (`build-<N>`, `build_number` in the update manifest) is the
+  /// remainder.
+  int get displayBuild {
+    if (build >= 5000) return build - 5000;
+    if (build >= 2000) return build - 2000;
+    if (build >= 1000) return build - 1000;
+    return build;
+  }
+
   /// Compares semantic versions first; when the version names are equal,
   /// falls back to the numeric build number (when both are known).
   ///
@@ -51,6 +65,6 @@ class AppVersion {
 
   @override
   String toString() => build > 0
-      ? '$major.$minor.$patch (сборка $build)'
+      ? '$major.$minor.$patch (сборка $displayBuild)'
       : '$major.$minor.$patch';
 }

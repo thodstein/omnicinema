@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_config.dart';
 import '../../core/app_version.dart';
+import '../../ui/brand_mark.dart';
 import '../../ui/theme_controller.dart';
 import '../../ui/tv_settings_card.dart';
 import '../account/account_card.dart';
@@ -983,7 +984,7 @@ class _UpdatesCard extends StatelessWidget {
         final available = manifest!;
         children.addAll([
           Text(
-            'Доступно обновление ${available.version} (сборка ${available.build})',
+            'Доступно обновление ${available.version} (сборка ${available.displayBuild})',
             style: theme.textTheme.titleSmall?.copyWith(
               fontWeight: FontWeight.w700,
             ),
@@ -1416,12 +1417,39 @@ class _AboutCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return _SectionCard(
       title: 'О приложении',
       icon: Icons.info_outline,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            children: [
+              const OmniBrandMark(size: 52),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'OmniCinema',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      'Личный кинотеатр: фильмы, сериалы, ТВ и радио',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Text('Версия: $version · ${AppConfig.platformLabel}'),
           const SizedBox(height: 4),
           Text('Сборка варианта: ${AppConfig.variant}'),

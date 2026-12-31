@@ -51,7 +51,10 @@ PocketBase, `media_kit`, встроенный VPN и генератор проф
   catch-up, избранными каналами и «Недавними».
 - Настройки воспроизведения: любимая студия озвучки (`preferred_studio`), предпочитаемое качество, авто-скип интро.
 - Офлайн-загрузки (Range-докачка, HLS), встроенный VPN (sing-box libbox / desktop sidecar, генератор WARP/Worker/PAC),
-  обновления по кнопке с Ed25519-подписью манифеста.
+  обновления по кнопке с Ed25519-подписью манифеста (потоковая загрузка без RAM-буфера, Windows self-update,
+  подпись APK V1+V2+V3 для Android и HarmonyOS).
+- Кино-брендинг: иконка-хлопушка (Android adaptive/legacy/monochrome, TV-баннер, Windows ICO, Web/PWA, favicon),
+  тёмный splash и векторная марка `OmniBrandMark` в шапке, рейле, TV-заставке и «О приложении».
 - Разбор open-source доноров и аналогов — `docs/11_OPEN_SOURCE_DONORS.md`.
 
 ## Быстрый старт

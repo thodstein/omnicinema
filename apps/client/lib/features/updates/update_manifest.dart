@@ -101,6 +101,7 @@ class UpdateManifest {
     required this.format,
     required this.version,
     required this.build,
+    this.buildNumber = 0,
     required this.releaseTag,
     required this.releasedAt,
     required this.notes,
@@ -112,7 +113,19 @@ class UpdateManifest {
 
   final int format;
   final String version;
+
+  /// Platform version code used for update comparison (Android versionCode,
+  /// Windows build number). Universal/TV APKs compensate the split-APK ABI
+  /// offsets so this value is always comparable with the installed version.
   final int build;
+
+  /// Human-readable build sequence number (`build_number` in the manifest).
+  /// Falls back to [build] for legacy manifests without the field.
+  final int buildNumber;
+
+  /// Build number shown in the UI.
+  int get displayBuild => buildNumber > 0 ? buildNumber : build;
+
   final String releaseTag;
   final String releasedAt;
   final String notes;
@@ -140,10 +153,13 @@ class UpdateManifest {
     }
     final rawSignature = json['signature'];
     final payloadMap = Map<String, dynamic>.from(json)..remove('signature');
+    final build = (json['build'] as num?)?.toInt() ?? 0;
+    final parsedBuildNumber = (json['build_number'] as num?)?.toInt() ?? 0;
     return UpdateManifest(
       format: (json['format'] as num?)?.toInt() ?? 1,
       version: (json['version'] ?? '').toString(),
-      build: (json['build'] as num?)?.toInt() ?? 0,
+      build: build,
+      buildNumber: parsedBuildNumber > 0 ? parsedBuildNumber : build,
       releaseTag: (json['release_tag'] ?? '').toString(),
       releasedAt: (json['released_at'] ?? '').toString(),
       notes: (json['notes'] ?? '').toString(),
