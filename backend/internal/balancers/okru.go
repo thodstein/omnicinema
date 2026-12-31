@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 )
@@ -40,6 +39,7 @@ var (
 	reOKRuFormAction  = regexp.MustCompile(`(?s)<form[^>]*action="([^"]+)"`)
 	reOKRuSearchProps = regexp.MustCompile(`(?s)<video-search-result[^>]*\bdata-props="([^"]*)"`)
 	reOKRuLinkID      = regexp.MustCompile(`/video/(\d+)`)
+	reOKRuSourcePath  = regexp.MustCompile(`^/video(?:embed)?/(\d+)/?$`)
 	reOKRuExternalTag = regexp.MustCompile(`(?i)youtube|vk|rutube|dailymotion|vimeo|external|embed|live`)
 )
 
@@ -124,6 +124,21 @@ func (o *OKRu) SearchRequest(ctx context.Context, req streams.ResolveRequest) ([
 		return nil, errors.New("okru: base_url не задан в манифесте")
 	}
 	queries := uniqueNonEmpty(req.Title, req.OriginalTitle)
+	if id := okruExactID(req); id != "" {
+		options, err := o.resolveCandidate(ctx, okruSearchCard{ID: id, Title: firstNonEmpty(req.Title, req.OriginalTitle)}, req)
+		if len(options) > 0 {
+			return options, nil
+		}
+		if len(queries) == 0 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("okru: %w", streams.ErrNoMatch)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
 	if len(queries) == 0 {
 		return nil, errors.New("okru: пустой запрос")
 	}
@@ -168,6 +183,35 @@ func (o *OKRu) SearchRequest(ctx context.Context, req streams.ResolveRequest) ([
 		return nil, ctx.Err()
 	}
 	return nil, fmt.Errorf("okru: %w", streams.ErrNoMatch)
+}
+
+func okruExactID(req streams.ResolveRequest) string {
+	mediaID := strings.TrimSpace(req.MediaID)
+	if strings.HasPrefix(strings.ToLower(mediaID), "okru:") {
+		id := strings.TrimSpace(mediaID[len("okru:"):])
+		if reOKRuVideoID.MatchString(id) {
+			return id
+		}
+		return ""
+	}
+	sourceURL := strings.TrimSpace(req.SourceURL)
+	if sourceURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(sourceURL)
+	if err != nil || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	host = strings.TrimPrefix(host, "www.")
+	host = strings.TrimPrefix(host, "m.")
+	if host != "ok.ru" {
+		return ""
+	}
+	if match := reOKRuSourcePath.FindStringSubmatch(parsed.Path); len(match) == 2 && reOKRuVideoID.MatchString(match[1]) {
+		return match[1]
+	}
+	return ""
 }
 
 func (o *OKRu) search(ctx context.Context, query string) ([]okruSearchCard, error) {
@@ -553,43 +597,23 @@ func okruCandidateScore(card okruSearchCard, req streams.ResolveRequest) int {
 }
 
 func (o *OKRu) resolveCandidates(ctx context.Context, candidates []okruSearchCard, req streams.ResolveRequest) ([]streams.StreamOption, error) {
-	results := make([][]streams.StreamOption, len(candidates))
-	errs := make([]error, len(candidates))
-	var wg sync.WaitGroup
-	for i := range candidates {
-		i := i
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			options, err := o.resolveCandidate(ctx, candidates[i], req)
-			results[i], errs[i] = options, err
-		}()
-	}
-	wg.Wait()
-	seen := map[string]bool{}
-	var options []streams.StreamOption
-	var errMsgs []string
-	for i := range results {
-		if errs[i] != nil && len(errMsgs) < 3 {
-			errMsgs = append(errMsgs, errs[i].Error())
-		}
-		for _, opt := range results[i] {
-			key := strings.ToLower(strings.TrimSpace(opt.PlayURL))
-			if key == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			options = append(options, opt)
-			if len(options) >= okruMaxOptions*2 {
-				break
-			}
-		}
-	}
+	options, errs := resolveCandidatesConcurrently(ctx, candidates, func(candidateCtx context.Context, card okruSearchCard) ([]streams.StreamOption, error) {
+		return o.resolveCandidate(candidateCtx, card, req)
+	})
 	if len(options) > 0 {
-		return options, nil
+		return dedupeCandidateOptions(options, okruMaxOptions*2), nil
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	var errMsgs []string
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if len(errMsgs) < 3 {
+			errMsgs = append(errMsgs, err.Error())
+		}
 	}
 	if len(errMsgs) > 0 {
 		return nil, fmt.Errorf("okru: %s", strings.Join(errMsgs, "; "))

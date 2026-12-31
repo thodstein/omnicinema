@@ -67,6 +67,7 @@ type ResolveRequest struct {
 	Year            int    `json:"year"`
 	Season          int    `json:"season"`
 	Episode         int    `json:"episode"`
+	KPID            int    `json:"kp_id,omitempty"`
 	SourceURL       string `json:"source_url,omitempty"`
 }
 
@@ -104,6 +105,31 @@ func (r *Resolver) SetBalancers(balancers ...Balancer) *Resolver {
 	r.invalidateCacheLocked()
 	r.cfgMu.Unlock()
 	return r
+}
+
+// SetSearchers atomically replaces torrent aggregators (manifest hot reload)
+// and invalidates cached resolve results.
+func (r *Resolver) SetSearchers(searchers ...torrents.Searcher) *Resolver {
+	copied := make([]torrents.Searcher, 0, len(searchers))
+	for _, searcher := range searchers {
+		if searcher != nil {
+			copied = append(copied, searcher)
+		}
+	}
+	r.cfgMu.Lock()
+	r.searchers = copied
+	r.balVersion.Add(1)
+	r.invalidateCacheLocked()
+	r.cfgMu.Unlock()
+	return r
+}
+
+func (r *Resolver) copySearchers() []torrents.Searcher {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	out := make([]torrents.Searcher, len(r.searchers))
+	copy(out, r.searchers)
+	return out
 }
 
 // SetExcludedTrackers defines tracker names whose results must never appear
@@ -210,8 +236,14 @@ func NewResolver(searchers []torrents.Searcher, tracker *health.Tracker, timeout
 	if timeout <= 0 {
 		timeout = 4500 * time.Millisecond
 	}
+	copied := make([]torrents.Searcher, 0, len(searchers))
+	for _, searcher := range searchers {
+		if searcher != nil {
+			copied = append(copied, searcher)
+		}
+	}
 	return &Resolver{
-		searchers: searchers,
+		searchers: copied,
 		tracker:   tracker,
 		timeout:   timeout,
 		ttl:       5 * time.Minute,
@@ -233,7 +265,7 @@ func (r *Resolver) cacheKey(req ResolveRequest, preferred string) string {
 		strings.ToLower(strings.TrimSpace(req.SourceURL)),
 		preferred,
 		strings.ToLower(strings.TrimSpace(req.IMDBID)),
-		fmt.Sprintf("%d|%d|%d", req.Year, req.Season, req.Episode),
+		fmt.Sprintf("%d|%d|%d|%d", req.Year, req.Season, req.Episode, req.KPID),
 		strings.ToLower(strings.TrimSpace(req.Category)),
 		// The same title may resolve differently for standard and kids profiles:
 		// balancers such as OK.ru/PeerTube/Rutube reject kids via AppliesTo, so a
@@ -294,7 +326,8 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 	if strings.EqualFold(strings.TrimSpace(req.Category), "adult") {
 		return nil, errors.New("контент для взрослых доступен только через Vault")
 	}
-	if len(r.searchers) == 0 && len(r.copyBalancers()) == 0 {
+	searchers := r.copySearchers()
+	if len(searchers) == 0 && len(r.copyBalancers()) == 0 {
 		return nil, errors.New("не настроены торрент-агрегаторы и балансеры")
 	}
 	preferred := release.NormalizeStudio(req.PreferredStudio)
@@ -317,11 +350,11 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		latency int
 		ok      bool
 	}
-	hits := make([]hit, len(r.searchers))
+	hits := make([]hit, len(searchers))
 	balancers := r.copyBalancers()
 	bhits := make([]balHit, len(balancers))
 	var balancerTimedOut atomic.Bool
-	for i, searcher := range r.searchers {
+	for i, searcher := range searchers {
 		i, searcher := i, searcher
 		if r.tracker != nil && !r.tracker.IsAvailable(searcher.ID()) {
 			continue

@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thodstein/omnicinema/backend/internal/health"
+	"github.com/thodstein/omnicinema/backend/internal/torrents"
 )
 
 func TestLiveTorrServer(t *testing.T) {
@@ -69,4 +72,65 @@ func TestLiveTorrServer(t *testing.T) {
 		}
 	}
 	t.Logf("TorrServer live stop OK: remaining=%d", len(after))
+}
+
+func liveTorrentBaseURL(envName, defaultURL string) string {
+	value := strings.TrimSpace(os.Getenv(envName))
+	if value == "" {
+		return ""
+	}
+	if value == "1" {
+		return defaultURL
+	}
+	return value
+}
+
+// TestLiveResolverWithKnabenApibay verifies the standalone delivery path: a
+// resolver with only the public key-free aggregators (no Prowlarr/JacRed)
+// returns ranked torrent options within the manifest timeout.
+func TestLiveResolverWithKnabenApibay(t *testing.T) {
+	knabenBase := liveTorrentBaseURL("OMNICINEMA_LIVE_KNABEN_BASE", "https://api.knaben.org")
+	apibayBase := liveTorrentBaseURL("OMNICINEMA_LIVE_APIBAY_BASE", "https://apibay.org")
+	if knabenBase == "" && apibayBase == "" {
+		t.Skip("OMNICINEMA_LIVE_KNABEN_BASE/OMNICINEMA_LIVE_APIBAY_BASE не заданы")
+	}
+	httpClient := &http.Client{Timeout: 15 * time.Second}
+	var searchers []torrents.Searcher
+	if knabenBase != "" {
+		searchers = append(searchers, torrents.NewKnaben(knabenBase, "knaben_public", httpClient))
+	}
+	if apibayBase != "" {
+		searchers = append(searchers, torrents.NewApibay(apibayBase, "apibay_public", httpClient))
+	}
+	tracker := health.NewTracker(3, time.Minute)
+	resolver := NewResolver(searchers, tracker, 4500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	started := time.Now()
+	options, err := resolver.Resolve(ctx, ResolveRequest{Title: "Matrix"})
+	if err != nil {
+		t.Fatalf("live Resolve: %v", err)
+	}
+	var top *StreamOption
+	torrentOptions := 0
+	for i := range options {
+		if options[i].SourceType != "torrent" || options[i].MagnetURI == nil || *options[i].MagnetURI == "" {
+			continue
+		}
+		torrentOptions++
+		if top == nil {
+			top = &options[i]
+		}
+	}
+	if torrentOptions == 0 {
+		t.Fatalf("live Resolve returned no torrent options: %+v", options)
+	}
+	for _, searcher := range searchers {
+		state, ok := tracker.Get(searcher.ID())
+		if !ok || state.ConsecutiveFailures != 0 {
+			t.Fatalf("searcher %s failed in live resolve: %+v", searcher.ID(), state)
+		}
+	}
+	t.Logf("live Resolve OK: %d torrent options in %v; top: provider=%q title=%q seeders=%d source_id=%s",
+		torrentOptions, time.Since(started).Round(time.Millisecond), top.ProviderName, top.Title, *top.Seeders, top.SourceID)
 }

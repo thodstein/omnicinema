@@ -5,6 +5,62 @@
 > AFR/passthrough) реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения
 > (BLOCKED), не зависящие от кода. Журнал проверок — в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
 
+## Закрыто (2026-12-31, третья волна)
+
+### Единый каталог источников, YouTube/VK/IVI, key-free торренты, встроенные TorrServer/PocketBase и перевод
+
+- [x] **Единый поиск и галерея из всех источников:** metadata-провайдеры `vkvideo`, `okru`, `peertube`, `rutube`,
+      `youtube` (поиск + своя полка + общая полка `all_sources` «Все источники», русские подписи), точный resolve по
+      `media_id`/`source_url` в одноимённых адаптерах; бейджи источника на карточках, фильтр источников в
+      `CatalogBrowseScreen`, строка «Источник» в шторке. Live: Search «матрица» — 66 карточек из новых источников,
+      Home — полка `all_sources` 81 карточка, Kids — 0 карточек новых источников.
+- [x] **VK Video и IVI (key-free):** `vkvideo_adapter` (анонимный токен + `catalog.getVideoSearchWeb2` + `video.get`,
+      live 4K/1080p MP4 206; ссылки IP-bound ~3 сут, без кэша потоков) и `ivi` (провайдер + `ivi_adapter` только AVOD,
+      live фильм/серия 720p MP4 206; SVOD/DRM → `ErrNoMatch`).
+- [x] **YouTube с VPN:** `youtube` провайдер (Piped search, 2 инстанса + cooldown) и `youtube_adapter` (Piped поиск →
+      InnerTube `player` через SNI-фронтинг `front_sni=www.google.com` с проверкой цепочки сертификата, клиенты
+      Android VR/Android/iOS, muxed MP4 + HLS, `ErrNoMatch` на SABR/LOGIN_REQUIRED). Воспроизведение `googlevideo`
+      требует VPN: Android TUN работает для Hub и плеера; desktop — mpv `http-proxy` и Dart `findProxy` только для
+      внешних URL (loopback/LAN — direct). Live: Piped search 20 id, InnerTube `youtube:dQw4w9WgXcQ` → опция MP4.
+- [x] **OMDb и PoiskKino (публичные ключи из OSS, ротация + кэш 24 ч):** `OMDB_API_KEY`/`OMDB_API_KEY_FALLBACKS`,
+      `POISKKINO_API_KEY`/`POISKKINO_API_KEY_FALLBACKS` в `.env`, GitHub Secrets, embedded Hub, workflow, compose;
+      live OMDb 4/4, PoiskKino «Матрица (1999)» kp=301/tmdb=603. Лимиты free-тарифа: OMDb 1000/сутки, PoiskKino
+      ~200/сутки на ключ.
+- [x] **Key-free торрент-агрегаторы:** `knaben_public` (`api.knaben.org/v2/search`, `s=20`, gzip) и `apibay_public`
+      (`apibay.org`, sentinel `id:0`, магнит из hash); `buildSearchers` из манифеста (Prowlarr без ключа и JacRed без
+      URL пропускаются), `Resolver.SetSearchers` (hot reload, потокобезопасно); live Resolver без Prowlarr/JacRed —
+      60 опций за 1.7 с; E2E Hub `/health` — `knaben_public`/`apibay_public` ok. Ограничение: Knaben не индексирует
+      кириллицу (RU-контент — онлайн-балансеры).
+- [x] **Collaps и Rezka (по OSS-исследованию):** Collaps — пул list-доменов (`apicollaps.cc`) и 6 живых
+      `embed_hosts`, прямые `/embed/imdb|kp`, `kp_id` в контракте resolve, ретраи 422/406/403/5xx, единые заголовки
+      embed/потока, качество из master-плейлиста; live из РФ без прокси PASS. Rezka — зеркало `hdrzk.org` +
+      APK-заголовки/куки, логин `REZKA_LOGIN`/`REZKA_PASSWORD` (`POST /ajax/login/`), random UUID `favs`, понятная
+      классификация login-портала/403-105/session-expired; live поиск `hdrzk.org` PASS. Потоки Rezka требуют аккаунт.
+- [x] **Dailymotion:** `player_base_url` → `cdndirector.dailymotion.com` (метаданные 200 из РФ; воспроизведение — VPN,
+      403 E005).
+- [x] **Автономная поставка:** Windows zip несёт TorrServer MatriX.153 (GPL-3.0) и PocketBase v0.40.6 (MIT) с
+      pinned SHA-256, `pb_migrations` (`omnicinema_sync`, owner-only) и `licenses/`; Android APK — `libtorrserver.so`
+      в `jniLibs` для 3 ABI. Desktop launcher поднимает TorrServer на loopback (RAM-режим через `/settings`,
+      `/shutdown`), передаёт `TORRSERVER_URL` в Hub, PocketBase — на 127.0.0.1:8095; `EmbeddedHubBridge` запускает/
+      останавливает Android-sidecar (port-файл, осиротевшие процессы). Live smoke: `/echo`, `/settings` set→get,
+      `/shutdown`, PocketBase health/signup/sync/изоляция — PASS. `keepDebugSymbols` для `libtorrserver.so`.
+- [x] **Перевод описаний (отдельный переключатель):** кнопка «Перевести на русский»/переключатель оригинала в шторке,
+      «Каталог и перевод → Автоматически переводить описания иностранных источников» (`catalog.auto_translate`,
+      по умолчанию выкл.), через `POST /api/v1/subtitles/translate` (`format=text`); RU-локализация плеера остаётся
+      отдельной настройкой.
+- [x] **Проверки:** Go `gofmt`/`go vet`/`go test` — PASS (47 пакетов); live новых источников — PASS; Flutter
+      `dart format` 0, `flutter analyze` 0 issues, `flutter test` **354/354 PASS**; `oc-guard all` 7/7; prettier/
+      plugin-syntax PASS; манифест-ассет синхронен.
+- [x] **Hardening по ревью и аудиту безопасности:** `transport.SafeNetworkError` (ключи/query не в логах),
+      DoH без raw-fallback (DNS-rebinding закрыт), проверка hostname decoy-сертификата в SNI-фронте YouTube,
+      allowlist env-имён манифеста, redirect-guard у всех внешних клиентов (провайдеры/балансеры/searcher'ы),
+      SSRF-валидация потоков Collaps и ссылок Rezka, Kids не опрашивает UGC-провайдеров, лимит 16 КиБ перевода,
+      loopback-порты в compose + обязательный `HUB_API_TOKEN`, RAM-харденинг TorrServer на Android, DoH IPv4-mapped;
+      `Home(category)` фильтрует items, категории RuTube/PeerTube синхронизированы с адаптерами, embedded Hub без
+      JacRed-дефолта, Anubis Rezka с ctx/cap, ранний выход `resolveCandidates`, VK `client_id` из манифеста,
+      динамический health при hot reload, VPN-краш синхронизирует прокси, Android-мост не блокирует main thread,
+      desktop-сайдкары чистят осиротевшие pid/port, экран «Лицензии».
+
 ## Закрыто (2026-12-31, вторая волна)
 
 ### Богаче оформление, новые донорские фичи и источники
@@ -350,18 +406,34 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
       напрямую без `PARSER_PROXY_URL`/VPN (timeout ~12 с); их содержимое подтверждено архивным снапшотом/конвертером,
       парсер — тестами, а курируемый `ai_independent.json` — LIVE после push. Во встроенном Hub на Android без VPN
       YouTube-фиды (`yt_*`, AI RSS) отвечают HTTP 503 (2026-12-30), доступны при включённом встроенном VPN.
-- [ ] **Dailymotion CDN из РФ:** метаданные/поиск Dailymotion работают (клипы/концерты в каталоге), но
-      воспроизведение `cdndirector.dailymotion.com` без VPN падает (`Failed to open`); доступно при включённом
-      встроенном VPN/прокси. Collaps embed с RU-IP отдаёт HTTP 422 (нужен прокси/VPN, в APK — встроенный VPN).
-- [ ] **Остаточные ключи/аккаунты:** 2026-12-31 закрыты публичными рабочими ключами `KP_API_KEY` (Kinopoisk API
-      Unofficial, 200 LIVE), `TRAKT_CLIENT_ID` (200 LIVE), `ALLOHA_TOKEN` (embed-flow Alloha 14 опций / HLS 206 LIVE),
-      `HDVB_TOKEN` (HDVB 1080p/720p HLS LIVE), `ALLOHA_PUBLIC_IP`; они заведены в `.env`, GitHub Secrets и
-      `--dart-define` embedded Hub. `ALLOHA_SECRET_TOKEN` не требуется текущим embed-путём. Остаётся только
-      `REZKA_COOKIE` (аккаунт Rezka) — без него Rezka live недоступна, см. пункт ниже.
-- [ ] **Rezka live с локального IP:** код и live-проверка адаптера готовы (`TestLiveRezka` — 5 потоков через прокси с
-      разрешённой geo), но с машины Rezka недоступна для потоков: RU-IP после Anubis редиректит на login-портал
-      `hdrezka.sb`; DE-выход публичных VLESS-нод получает `url:false`; среди 7045 публичных VLESS-нод нет CIS-выходов,
-      публичные CIS-прокси мертвы/заблокированы. Нужен RU/CIS-прокси без VPN-флага (CIS, не RU) или `REZKA_COOKIE`.
+- [ ] **Dailymotion CDN из РФ:** метаданные/поиск Dailymotion переведены на `cdndirector.dailymotion.com` (200 из РФ),
+      но плеерный HLS из РФ по-прежнему 403 `E005` (гео-блок) — воспроизведение доступно при включённом встроенном
+      VPN/прокси. Collaps с RU-IP теперь работает без прокси (live PASS); 422/406 одного embed-хоста обходятся пулом
+      `embed_hosts`.
+- [ ] **YouTube / Piped / Invidious / Vimeo:** Invidious API из РФ недоступен (401/`credentials_required`/gandalf PoW,
+      остальные инстансы network-blocked); Piped — только 2 инстанса (`api.piped.private.coffee`, `pipedapi.ducks.party`),
+      у них работает `search` (используется провайдером YouTube), но `/streams` отдаёт потоки лишь для закэшированных
+      популярных видео. Метаданные и InnerTube `player` работают через SNI-фронтинг, но `googlevideo` (RU GGC
+      `92.50.230.x`) блокируется на TLS — **воспроизведение YouTube только при включённом VPN** (Android TUN; desktop
+      через системный прокси sing-box → mpv `http-proxy`/Dart `findProxy`). Vimeo — CAPTCHA/401 (нужен аккаунт/ключ).
+- [ ] **Остаточные ключи/аккаунты:** 2026-12-31 закрыты публичными рабочими ключами `KP_API_KEY`, `TRAKT_CLIENT_ID`,
+      `ALLOHA_TOKEN` (+ `ALLOHA_TOKEN_FALLBACKS`), `HDVB_TOKEN`, `ALLOHA_PUBLIC_IP`, `OMDB_API_KEY` (+ 4 fallback),
+      `POISKKINO_API_KEY` (+ 2 fallback) — заведены в `.env`, GitHub Secrets и `--dart-define` embedded Hub.
+      `ALLOHA_SECRET_TOKEN` не требуется текущим embed-путём. Остаётся только `REZKA_LOGIN`/`REZKA_PASSWORD` или
+      `REZKA_COOKIE` (аккаунт Rezka) — без него Rezka-потоки недоступны, см. пункт ниже. Публичные OSS-ключи имеют
+      суточные лимиты (OMDb 1000/сутки, PoiskKino ~200/сутки, KP 500/сутки) и могут быть отозваны — запасные ключи
+      обязательны.
+- [ ] **Rezka live без аккаунта:** с 09.04.2026 Rezka требует аккаунт (Premium): RU-IP `rezka.ag` после Anubis →
+      `301 hdrezka.sb` (login-портал), DE-выход → 403 «Ошибка доступа (105/403)». Публичных валидных cookie/аккаунтов
+      в OSS нет. Добавлено живое зеркало `hdrzk.org` с APK-заголовками (поиск/каталог работают, live PASS) и логин
+      `POST /ajax/login/` через `REZKA_LOGIN`/`REZKA_PASSWORD`; без кредов адаптер возвращает понятную ошибку
+      (вход/сессия/IP), а не пустой ответ. Создание аккаунта — решение пользователя (email-код).
+- [ ] **Автономная поставка — что осталось:** TorrServer и PocketBase теперь входят в Windows zip, TorrServer — в
+      Android APK (`libtorrserver.so`); Prowlarr/JacRed остаются только в Docker-контуре (заменены key-free Knaben +
+      Apibay; Knaben не индексирует кириллицу — RU-контент идёт через онлайн-балансеры). PocketBase на Android не
+      встраивается (нет официальных сборок; ModernC SQLite падает SIGSYS — аккаунт/синк опциональны). Проверить на
+      реальном Android-устройстве/эмуляторе запуск `libtorrserver.so` из `nativeLibraryDir` и полный Windows-sidecar
+      цикл на релизном zip (в CI собирается, локальный Windows APK/ATL-сборка недоступна).
 - [ ] **Локальный Docker engine:** Docker CLI/Desktop отсутствует, WSL-дистрибутивы не установлены; `docker compose up`
       и live-сервисы локально не запустить. `docker compose config` проверен standalone-бинарём Compose v5.8.1;
       Docker-образ Hub (`ubuntu:24.04`) собирается в CI-джобе Go Hub; внешний Linux Piper 1.9.2 рассчитан на glibc ≥ 2.38.

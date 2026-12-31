@@ -346,6 +346,86 @@ func TestSearchValidatesQueryAndSkipsCooldownProviders(t *testing.T) {
 	}
 }
 
+func TestHomeFiltersShelfItemsByCategoryBeforeMerge(t *testing.T) {
+	var seenCategory atomic.Value
+	categories := []string{"movies", "series", "concerts", "clips"}
+	movieA := MediaCard{ID: "vm:1", MediaType: "movie", Category: "movies", Title: "Фильм A"}
+	clipA := MediaCard{ID: "vc:1", MediaType: "clip", Category: "clips", Title: "Клип A"}
+	concertA := MediaCard{ID: "vx:1", MediaType: "concert", Category: "concerts", Title: "Концерт A"}
+	movieB := MediaCard{ID: "vk:1", MediaType: "movie", Category: "movies", Title: "Фильм B"}
+	clipB := MediaCard{ID: "vl:1", MediaType: "clip", Category: "clips", Title: "Клип B"}
+
+	providerA := &fakeProvider{
+		id:         "video_a",
+		categories: categories,
+		homeFn: func(ctx context.Context, category string) ([]Shelf, error) {
+			seenCategory.Store(category)
+			// A provider that returns mixed categories must still be filtered.
+			return []Shelf{
+				{ID: "video_a", Title: "A", Items: []MediaCard{movieA, clipA, concertA}},
+				{ID: "all_sources", Title: "Все источники", Items: []MediaCard{movieA, clipA, concertA}},
+			}, nil
+		},
+	}
+	providerB := &fakeProvider{
+		id:         "video_b",
+		categories: categories,
+		homeFn: func(ctx context.Context, category string) ([]Shelf, error) {
+			return []Shelf{
+				{ID: "video_b", Title: "B", Items: []MediaCard{movieB, clipB}},
+				{ID: "all_sources", Title: "Все источники", Items: []MediaCard{movieB, clipB}},
+			}, nil
+		},
+	}
+	service := NewService(Options{Providers: []Provider{providerA, providerB}})
+
+	movies, err := service.Home(context.Background(), ProfileStandard, "movies")
+	if err != nil {
+		t.Fatalf("Home movies: %v", err)
+	}
+	if got := seenCategory.Load(); got != "movies" {
+		t.Fatalf("provider received category %v, want movies", got)
+	}
+	totalMovies := 0
+	for _, shelf := range movies {
+		for _, item := range shelf.Items {
+			if item.Category != "movies" {
+				t.Fatalf("Home(movies) shelf %q leaked category %q: %+v", shelf.ID, item.Category, item)
+			}
+			totalMovies++
+		}
+	}
+	if totalMovies != 4 {
+		t.Fatalf("Home(movies) items = %d, want 4 (video_a, video_b, merged all_sources x2): %+v", totalMovies, movies)
+	}
+	allSources := 0
+	for _, shelf := range movies {
+		if shelf.ID == "all_sources" {
+			allSources = len(shelf.Items)
+		}
+	}
+	if allSources != 2 {
+		t.Fatalf("merged all_sources shelf = %d items, want 2 movie cards: %+v", allSources, movies)
+	}
+
+	clips, err := service.Home(context.Background(), ProfileStandard, "clips")
+	if err != nil {
+		t.Fatalf("Home clips: %v", err)
+	}
+	totalClips := 0
+	for _, shelf := range clips {
+		for _, item := range shelf.Items {
+			if item.Category != "clips" {
+				t.Fatalf("Home(clips) shelf %q leaked category %q: %+v", shelf.ID, item.Category, item)
+			}
+			totalClips++
+		}
+	}
+	if totalClips != 4 {
+		t.Fatalf("Home(clips) items = %d, want 4: %+v", totalClips, clips)
+	}
+}
+
 func TestHomeCacheTTLAndKidsFilter(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	cache := NewCache().WithClock(func() time.Time { return now })

@@ -6,14 +6,45 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
 )
+
+// loadLiveManifestBalancer reads the declarative http_balancers entry from the
+// repository manifest so live tests never hardcode external hosts.
+func loadLiveManifestBalancer(id string) (manifest.HTTPBalancer, bool) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "sources.manifest.json"))
+	if err != nil {
+		return manifest.HTTPBalancer{}, false
+	}
+	parsed, _, err := manifest.Parse(raw)
+	if err != nil {
+		return manifest.HTTPBalancer{}, false
+	}
+	for _, balancer := range parsed.HTTPBalancers {
+		if balancer.ID == id {
+			return balancer, true
+		}
+	}
+	return manifest.HTTPBalancer{}, false
+}
+
+func splitLiveList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
 
 func TestLiveRezka(t *testing.T) {
 	baseURL := os.Getenv("OMNICINEMA_LIVE_REZKA_BASE")
@@ -96,9 +127,29 @@ func TestLiveKodik(t *testing.T) {
 
 func TestLiveCollaps(t *testing.T) {
 	token := os.Getenv("COLLAPS_TOKEN")
-	baseURL := os.Getenv("OMNICINEMA_LIVE_COLLAPS_BASE")
-	if token == "" || baseURL == "" {
-		t.Skip("COLLAPS_TOKEN/OMNICINEMA_LIVE_COLLAPS_BASE не заданы")
+	if token == "" {
+		t.Skip("COLLAPS_TOKEN не задан")
+	}
+	baseURL := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_COLLAPS_BASE"))
+	embedHost := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_COLLAPS_EMBED"))
+	mirrors := splitLiveList(os.Getenv("OMNICINEMA_LIVE_COLLAPS_MIRRORS"))
+	embedHosts := splitLiveList(os.Getenv("OMNICINEMA_LIVE_COLLAPS_EMBED_HOSTS"))
+	origin := "https://kinokrad.my"
+	if balancer, ok := loadLiveManifestBalancer("collaps_adapter"); ok {
+		if baseURL == "" {
+			baseURL = balancer.BaseURL
+		}
+		mirrors = append(mirrors, balancer.Mirrors...)
+		embedHosts = append(embedHosts, balancer.EmbedHosts...)
+		if embedHost == "" {
+			embedHost = balancer.EmbedHost
+		}
+		if balancer.Origin != "" {
+			origin = balancer.Origin
+		}
+	}
+	if baseURL == "" {
+		t.Skip("OMNICINEMA_LIVE_COLLAPS_BASE и collaps_adapter в манифесте не заданы")
 	}
 	title := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_COLLAPS_TITLE"))
 	if title == "" {
@@ -110,7 +161,16 @@ func TestLiveCollaps(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	adapter := NewCollaps(baseURL, os.Getenv("OMNICINEMA_LIVE_COLLAPS_EMBED"), "https://kinokrad.my", token, "collaps_adapter", liveClient(15*time.Second))
+	adapter := NewCollapsWithOptions(CollapsOptions{
+		BaseURL:    baseURL,
+		Mirrors:    mirrors,
+		EmbedHost:  embedHost,
+		EmbedHosts: embedHosts,
+		Origin:     origin,
+		Token:      token,
+		ID:         "collaps_adapter",
+		HTTP:       liveClient(15 * time.Second),
+	})
 	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: title, Year: year})
 	if err != nil {
 		t.Fatalf("Collaps live: %v", err)
@@ -118,8 +178,62 @@ func TestLiveCollaps(t *testing.T) {
 	if len(options) == 0 {
 		t.Fatal("Collaps live: no options")
 	}
-	t.Logf("Collaps live OK: %d options, first=%s %s", len(options), options[0].Quality, options[0].SourceType)
+	t.Logf("Collaps live OK: %d options, first=%s %s source=%s base_pool=%d embed_pool=%d",
+		len(options), options[0].Quality, options[0].SourceType, options[0].SourceID, len(adapter.baseURLs), len(adapter.embedHosts))
 	probeLiveStream(ctx, t, options[0])
+}
+
+// TestLiveRezkaHdrzkSearch verifies the mirror/APK-header path without
+// credentials: live search via the app_headers_hosts mirror must answer 200
+// with items. Full resolve runs only when REZKA_LOGIN/REZKA_PASSWORD are set.
+func TestLiveRezkaHdrzkSearch(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_REZKA")) != "1" {
+		t.Skip("OMNICINEMA_LIVE_REZKA=1 не задан")
+	}
+	balancer, ok := loadLiveManifestBalancer("rezka_adapter")
+	if !ok {
+		t.Fatal("rezka_adapter не найден в backend/config/sources.manifest.json")
+	}
+	baseURL := balancer.BaseURL
+	if envBase := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_REZKA_BASE")); envBase != "" {
+		baseURL = envBase
+	}
+	adapter := NewRezkaWithOptions(RezkaOptions{
+		BaseURL:         baseURL,
+		Mirrors:         balancer.Mirrors,
+		Cookie:          os.Getenv("REZKA_COOKIE"),
+		Login:           os.Getenv("REZKA_LOGIN"),
+		Password:        os.Getenv("REZKA_PASSWORD"),
+		AppHeadersHosts: balancer.AppHeadersHosts,
+		ID:              balancer.ID,
+		HTTP:            liveClient(20 * time.Second),
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	base, body, status, err := adapter.request(ctx, http.MethodGet, "/engine/ajax/search.php?q="+url.QueryEscape("Матрица"), nil, adapter.primaryBase()+"/", true)
+	if err != nil {
+		t.Fatalf("Rezka hdrzk live search: %v", err)
+	}
+	if status != http.StatusOK {
+		t.Fatalf("Rezka hdrzk live search HTTP %d (base=%s)", status, base)
+	}
+	usedHost := hostFromBase(base)
+	wantHost := ""
+	if len(balancer.AppHeadersHosts) > 0 {
+		wantHost = normalizeTargetHost(balancer.AppHeadersHosts[0])
+	}
+	if wantHost != "" && usedHost != wantHost {
+		t.Fatalf("live search used host %q, want app_headers_host %q", usedHost, wantHost)
+	}
+	items := parseRezkaLiveSearch(body)
+	if len(items) == 0 {
+		t.Fatalf("Rezka hdrzk live search returned no items: %s", body[:minInt(len(body), 300)])
+	}
+	t.Logf("Rezka hdrzk live search OK: base=%s items=%d first=%q (%s)", usedHost, len(items), items[0].Title, items[0].Href)
+	if strings.TrimSpace(os.Getenv("REZKA_LOGIN")) != "" && strings.TrimSpace(os.Getenv("REZKA_PASSWORD")) != "" {
+		options, resolveErr := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: "Матрица", Year: 1999})
+		t.Logf("Rezka live resolve with credentials: %d options, err=%v", len(options), resolveErr)
+	}
 }
 
 func TestLiveAllohaSearch(t *testing.T) {

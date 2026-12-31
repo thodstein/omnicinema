@@ -326,6 +326,19 @@ func isPublicAddr(addr netip.Addr) bool {
 		case a == 203 && b == 0: // TEST-NET-3
 			return false
 		}
+		return true
+	}
+	if addr.Is6() {
+		b := addr.As16()
+		// Documentation prefix 2001:db8::/32.
+		if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8 {
+			return false
+		}
+		// Discard-only prefix 100::/64.
+		if b[0] == 0x01 && b[1] == 0x00 && b[2] == 0 && b[3] == 0 &&
+			b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 {
+			return false
+		}
 	}
 	return true
 }
@@ -336,12 +349,16 @@ type ipResolver interface {
 }
 
 // DoHDialer dials public hostnames through DNS-over-HTTPS, falling back to
-// the system resolver when DoH is unavailable. Local service names and IP
-// literals always bypass DoH.
+// explicitly public addresses from the system resolver when DoH is
+// unavailable. It never dials the raw hostname through the system resolver
+// for public names: a poisoned/rebinding answer must not open a connection to
+// loopback/private addresses. Local service names and IP literals always
+// bypass DoH.
 type DoHDialer struct {
-	resolver ipResolver
-	dialer   *net.Dialer
-	lookup   time.Duration
+	resolver     ipResolver
+	dialer       *net.Dialer
+	lookup       time.Duration
+	systemLookup func(ctx context.Context, host string) []netip.Addr
 }
 
 // NewDoHDialer builds a dialer with the shared DoH resolver cache.
@@ -369,7 +386,7 @@ func (d *DoHDialer) DialContext(ctx context.Context, network, addr string) (net.
 	// (Alloha, Kodik, ...), so do not pay a DoH round-trip for every host.
 	// Poisoned answers (loopback/private for public names) are ignored here
 	// and resolved through DoH below.
-	if systemIPs := lookupSystemPublicIPs(ctx, host); len(systemIPs) > 0 {
+	if systemIPs := d.systemPublicIPs(ctx, host); len(systemIPs) > 0 {
 		if conn, dialErr := d.dialIPs(ctx, network, port, systemIPs); dialErr == nil {
 			return conn, nil
 		}
@@ -378,9 +395,21 @@ func (d *DoHDialer) DialContext(ctx context.Context, network, addr string) (net.
 	addrs, lookupErr := d.resolver.LookupIP(lookupCtx, host)
 	cancel()
 	if lookupErr != nil || len(addrs) == 0 {
-		// DoH unavailable (or host only resolvable internally): preserve the
-		// regular system resolver behaviour.
-		return d.dialer.DialContext(ctx, network, addr)
+		// DoH unavailable: only fall back to explicitly public addresses from
+		// the system resolver. Never hand the raw hostname back to dialer: a
+		// DNS-rebinding/poisoned answer could point at loopback or a private
+		// network (SSRF).
+		fallback := d.systemPublicIPs(ctx, host)
+		if len(fallback) == 0 {
+			return nil, fmt.Errorf("doh: не удалось получить публичный адрес %s", host)
+		}
+		if conn, dialErr := d.dialIPs(ctx, network, port, fallback); dialErr == nil {
+			return conn, nil
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		} else {
+			return nil, dialErr
+		}
 	}
 	if conn, dialErr := d.dialIPs(ctx, network, port, addrs); dialErr == nil {
 		return conn, nil
@@ -389,6 +418,28 @@ func (d *DoHDialer) DialContext(ctx context.Context, network, addr string) (net.
 	} else {
 		return nil, dialErr
 	}
+}
+
+func (d *DoHDialer) systemPublicIPs(ctx context.Context, host string) []netip.Addr {
+	lookup := d.systemLookup
+	if lookup == nil {
+		lookup = lookupSystemPublicIPs
+	}
+	return filterPublicAddrs(lookup(ctx, host))
+}
+
+func filterPublicAddrs(ips []netip.Addr) []netip.Addr {
+	out := make([]netip.Addr, 0, len(ips))
+	seen := make(map[netip.Addr]bool, len(ips))
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if !isPublicAddr(ip) || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		out = append(out, ip)
+	}
+	return out
 }
 
 func (d *DoHDialer) dialIPs(ctx context.Context, network, port string, addrs []netip.Addr) (net.Conn, error) {
@@ -418,14 +469,7 @@ func lookupSystemPublicIPs(ctx context.Context, host string) []netip.Addr {
 	if err != nil {
 		return nil
 	}
-	out := make([]netip.Addr, 0, len(ips))
-	for _, ip := range ips {
-		ip = ip.Unmap()
-		if ip.Is4() && isPublicAddr(ip) {
-			out = append(out, ip)
-		}
-	}
-	return out
+	return filterPublicAddrs(ips)
 }
 
 func isLocalHost(host string) bool {

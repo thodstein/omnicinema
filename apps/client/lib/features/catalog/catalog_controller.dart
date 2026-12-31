@@ -258,6 +258,7 @@ class CatalogController extends ChangeNotifier {
       season: season,
       episode: episode,
       sourceUrl: card.sourceUrl,
+      kpId: card.kpId ?? 0,
     );
     try {
       final results = await Future.wait<Object>([

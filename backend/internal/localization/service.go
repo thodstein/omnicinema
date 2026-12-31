@@ -38,6 +38,9 @@ const (
 	DefaultSourceLanguage = "en"
 	DefaultMaxCues        = 3000
 	DefaultMaxSubtitle    = 1 << 20
+	// MaxTextTranslateBytes bounds plain-text subtitle translation requests
+	// (format empty/text/txt); subtitle documents keep MaxSubtitleBytes.
+	MaxTextTranslateBytes = 16 << 10
 	DefaultMaxJobs        = 2
 	DefaultJobTTL         = 24 * time.Hour
 	defaultSpeed          = 1.0
@@ -390,7 +393,13 @@ func (s *Service) Translate(ctx context.Context, format, content, sourceLang, ta
 	if strings.TrimSpace(content) == "" {
 		return "", "", invalid("пустой текст для перевода")
 	}
-	if int64(len(content)) > comp.MaxSubtitleBytes {
+	format = strings.ToLower(strings.TrimSpace(format))
+	plainText := format == "" || format == "text" || format == "txt"
+	if plainText {
+		if int64(len(content)) > MaxTextTranslateBytes {
+			return "", "", invalid("текст для перевода больше лимита %d байт", MaxTextTranslateBytes)
+		}
+	} else if int64(len(content)) > comp.MaxSubtitleBytes {
 		return "", "", invalid("текст больше лимита %d байт", comp.MaxSubtitleBytes)
 	}
 	if comp.Translator == nil {
@@ -410,8 +419,7 @@ func (s *Service) Translate(ctx context.Context, format, content, sourceLang, ta
 	if src == "" {
 		src = comp.SourceLanguage
 	}
-	format = strings.ToLower(strings.TrimSpace(format))
-	if format == "" || format == "text" || format == "txt" {
+	if plainText {
 		out, err := comp.Translator.Translate(ctx, content, src, target)
 		if err != nil {
 			return "", "", err

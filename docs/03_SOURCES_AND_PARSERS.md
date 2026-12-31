@@ -577,3 +577,91 @@ Overview/Genres/IMDb/TMDB/KP/PosterURL/SourceURL`, классификация fi
 - **Проверено живьём (2026-12-31, direct из РФ):** OK.ru 20 options / HLS `vd374.okcdn.ru` 200; PeerTube 1 option /
   HLS `peertube.dngr.us` 200; Wikipedia/Wikidata PASS; Alloha 14 options / fallback PASS. Внешние блокеры: VK Video
   (login required), Piped/Invidious (бот-защита/нестабильные инстансы), Vimeo (CAPTCHA/401), OMDb (нужен ключ).
+
+## 18. Восьмая волна: единый каталог источников, YouTube/VK/IVI, key-free торренты и встроенные движки (2026-12-31)
+
+- **Манифест `1.3.0`:** новые поля `metadata_providers.*.{thumbnail_url_template,auth_url,client_id,instances}`,
+  `http_balancers.*.{instances,front_sni,embed_hosts,app_headers_hosts,login_env,password_env}`,
+  `torrent_providers.aggregators[].base_url`; валидация URL/шаблонов/плейсхолдеров/hostname/имён env в `manifest.go`
+  и Rust guard; ассет клиента синхронизирован (`SHA-256` совпадает).
+- **VK Video (`vkvideo_adapter` + metadata-провайдер `vkvideo`, без ключей):** анонимный токен
+  `POST https://login.vk.ru/?act=get_anonym_token` (`app_id/client_id=6287487`, TTL 24 ч, кэш под мьютексом,
+  обновление по `expires`/401/код 5/1116), поиск `POST /method/catalog.getVideoSearchWeb2?v=5.264`,
+  точный resolve `video.get`; фильтры длительности/года/маркеров/сезона-серии; ссылки IP-привязаны (`srcIp`) и живут
+  ~3 сут — адаптер не кэширует потоки; `ErrNoMatch`, kids fail-closed, SSRF/redirect-валидация. Карточки
+  `vkvideo:<owner_id>_<video_id>`, точный resolve по `media_id`/`source_url`. Live: 4K/1080p MP4 206.
+- **IVI (`ivi_adapter` + провайдер `ivi`, без ключей):** поиск `/mobileapi/search/v7/`, справочник жанров
+  `/mobileapi/categories/v3/`; потоки только AVOD (`drm_only=false`, `content_paid_types` содержит `AVOD`),
+  `POST https://api.ivi.ru/light/` (`da.content.get`), коды `4500/4506` → `ErrNoMatch`, MP4 до 720p, серии через
+  `compilationinfo/v6` + `videofromcompilation/v5`; ссылки живут ~10 ч; kids fail-closed. Live: фильм и серия 720p
+  MP4 206.
+- **OK.ru / RuTube / PeerTube — metadata-провайдеры каталога** (`okru`, `rutube`, `peertube`): поиск и полки
+  (своя полка + вклад в общую `all_sources` «Все источники»), карточки `okru:<id>`, `rutube:<id>`,
+  `peertube:<host>:<uuid>`; в адаптерах — точный resolve по `media_id`/`source_url` (embed/play options/instance API)
+  с fallback на поиск по названию. SepiaSearch из РФ: TLS 1.2, без keep-alive, страницы по 3 (до 4 страниц).
+- **YouTube (`youtube` metadata-провайдер + `youtube_adapter`):**
+  - поиск/метаданные — Piped API (`instances`: `api.piped.private.coffee`, `pipedapi.ducks.party`; failover +
+    60-секундный cooldown), карточки `youtube:<video_id>`, постер `i.ytimg.com/vi/<id>/hqdefault.jpg` и
+    `source_url` по шаблонам манифеста;
+  - потоки — InnerTube `POST https://www.youtube.com/youtubei/v1/player?prettyPrint=false` через
+    `transport.NewSNIFrontedChainClient` (decoy-SNI `front_sni=www.google.com` из манифеста, проверка цепочки/срока/EKU
+    сертификата против системных корней без hostname); клиенты `ANDROID_VR` → `ANDROID` → `IOS`; muxed MP4 (`formats`)
+    и `hlsManifestUrl`; SABR/`LOGIN_REQUIRED`/`UNPLAYABLE` → `ErrNoMatch` (не сбой health); kids отклоняются;
+  - **воспроизведение требует VPN:** с РФ `googlevideo` (GGC `92.50.230.x`) блокируется на TLS при любом SNI.
+    В приложении с включённым встроенным VPN: Android — TUN маршрутизирует Hub и плеер; desktop — системный прокси
+    sing-box пробрасывается в mpv (`http-proxy`) и Dart HTTP (`findProxy`) только для внешних URL (loopback/LAN —
+    всегда `DIRECT`).
+- **OMDb (`omdb`) и PoiskKino (`poiskkino`) — keyed metadata-провайдеры:** ключи только env
+  (`OMDB_API_KEY`/`OMDB_API_KEY_FALLBACKS`, `POISKKINO_API_KEY`/`POISKKINO_API_KEY_FALLBACKS`), ротация по
+  401/402/403/429/лимиту с sticky-успешным ключом, кэш 24 ч; OMDb форсирует HTTP/1.1 (нестабильность HTTP/2 из РФ) с
+  сохранением DoH/прокси-диала; PoiskKino `https://api.poiskkino.dev/v1.4` (`X-API-KEY`); лимиты free-тарифов:
+  OMDb 1000/сутки, PoiskKino ~200/сутки на ключ — запасные ключи обязательны.
+- **Key-free торрент-агрегаторы (`knaben_public`, `apibay_public`):** `GET https://api.knaben.org/v2/search`
+  (`q`, `sf=title`, `c=2000000,3000000,6000000`, `o=seeders`, `d=desc`, `s=20`; ответ `{hits:[...]}`; gzip;
+  кириллица возвращает 0 — нормальный пустой результат) и `GET https://apibay.org/q.php?q=&cat=200` (100 записей,
+  строковые поля, sentinel `id:"0"`, магнит из `info_hash`; gzip обязателен — Go транспорт сжимает автоматически).
+  `buildSearchers` строит агрегаторы из манифеста (Prowlarr только при `PROWLARR_API_KEY`, JacRed при `JACRED_URL`,
+  публичные через `split.Proxied()`), `Resolver.SetSearchers` обновляет их hot reload; standalone resolves 60
+  торрент-опций за 1.7 с без Prowlarr/JacRed (live).
+- **Collaps (`collaps_adapter`):** пул list-доменов `base_url` + `mirrors` (`apicollaps.cc`) с failover/кэшем,
+  пул `embed_hosts` (6 живых хостов, `embed_host` сохранён), порядок кандидатов `iframe_url` → хосты×path/
+  `/embed/movie/{id}` → `/embed/imdb/{digits}` → `/embed/kp/{kp_id}` (`kp_id` добавлен в `POST /streams/resolve` и
+  openapi), 422/406/403/5xx — ошибка хоста (перебор, не `ErrNoMatch`), одинаковые UA/Origin/Referer/sec-ch/sec-fetch
+  для embed и потока, качество из HLS master (`RESOLUTION=`). Live из РФ без прокси: 1 опция HLS 200.
+- **Rezka (`rezka_adapter`):** зеркала `mirrors = [hdrzk.org, rezka-ua.tv]`; для `app_headers_hosts` (`hdrzk.org`) —
+  APK-заголовки (`X-Hdrezka-Android-App: 1`, `...-Version: 2.2.5`, `X-Requested-With`, APK-cookies), логин
+  `POST /ajax/login/` через env `REZKA_LOGIN`/`REZKA_PASSWORD` (`login_env`/`password_env`), random UUID `favs`,
+  классификация `login-портал`/`403 (105/403)`/`session-expired`/`405` с понятными русскими ошибками без утечки
+  кредов. Live: поиск `hdrzk.org` с APK-заголовками — 5 элементов; потоки требуют аккаунт (см. `docs/10_BACKLOG.md`).
+- **Dailymotion:** `player_base_url` → `https://cdndirector.dailymotion.com` (метаданные 200 из РФ); плеерный HLS из
+  РФ по-прежнему 403 `E005` (гео-блок, воспроизведение при VPN).
+- **TorrServer и PocketBase в автономной поставке:** Windows zip несёт `TorrServer-windows-amd64.exe` (MatriX.153,
+  GPL-3.0, SHA-256 pinned) и `pocketbase.exe` (v0.40.6, MIT, SHA-256 pinned) + `pb_migrations` + `licenses/`;
+  Android APK — `libtorrserver.so` для `arm64-v8a`/`armeabi-v7a`/`x86_64` в `jniLibs` (pinned SHA-256, `keepDebugSymbols`).
+  Desktop launcher поднимает TorrServer на свободном loopback-порту (`--ip 127.0.0.1 --port <p> --path
+<appSupport>/embedded_torrserver`, RAM `UseDisk=false`), передаёт `TORRSERVER_URL` в Hub, в фоне применяет
+  `/settings` (`EnableBonjour=false`, `EnableLPD=false`, `UseDisk=false`, `TorrentsSavePath=""`) и останавливает
+  `/shutdown`; PocketBase запускается на `127.0.0.1:8095` (если свободен; здоровый переиспользуется, занятый чужим —
+  пропуск) с миграцией `omnicinema_sync` (owner-only правила, relation `user`). Android `EmbeddedHubBridge` запускает
+  TorrServer из `nativeLibraryDir`, хранит port-файл и останавливает осиротевшие процессы. Live smoke: `/echo` →
+  `MatriX.153`, `/settings` set→get подтверждён, `/shutdown`; PocketBase health/signup/sync-запись и изоляция
+  пользователей — PASS.
+- **Проверки (локально, 2026-12-31):** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS
+  (47 пакетов); live: VK Video, IVI, YouTube (Piped search + InnerTube player + SAN decoy-сертификата), OK.ru/PeerTube/
+  RuTube/VK-провайдеры, Knaben/Apibay (Resolver 60 опций), Collaps, Rezka hdrzk search, Dailymotion metadata — PASS.
+  Flutter: `dart format` 0, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **354/354 PASS**.
+  `node scripts/oc-guard.mjs all` 7/7, prettier/plugin-syntax PASS, манифест-ассет синхронен.
+- **Hardening по ревью/аудиту:** общий `transport.SafeNetworkError` (OMDb-ключи и query не попадают в ошибки/логи/
+  health), DoH-dialer fail-closed без raw-fallback (DNS-rebinding/PeerTube SSRF закрыт), SNI-фронт YouTube проверяет
+  hostname decoy-сертификата (`www.google.com`), allowlist env-имён манифеста (Go + guard), `NewRedirectGuardedClient`
+  у всех внешних провайдеров/балансеров/searcher'ов, SSRF-валидация HLS/DASH-ссылок Collaps и ссылок Rezka, Kids не
+  опрашивает не-kids/UGC-провайдеров, лимит 16 КиБ для текстового перевода, токен Collaps только доверенным
+  embed-хостам, `updateRule` PocketBase фиксирует `user`, compose слушает loopback и требует `HUB_API_TOKEN`,
+  Android-sidecar применяет RAM-настройки TorrServer, клиентский DoH трактует IPv4-mapped IPv6 как локальные;
+  `Home(category)` фильтрует items, категории RuTube/PeerTube синхронизированы с адаптерами, embedded Hub без
+  JacRed-дефолта, Anubis Rezka ограничен по difficulty/ctx, ранний выход `resolveCandidates`, VK `client_id` из
+  манифеста, hot reload обновляет health-список, VPN-краш синхронизирует прокси, Android-мост не блокирует main
+  thread, desktop-сайдкары чистят осиротевшие pid/port (`sidecars.json`), экран «Лицензии».
+- **Остаточные внешние ограничения:** YouTube/Dailymotion-воспроизведение без VPN; Rezka-потоки без аккаунта; Vimeo
+  (CAPTCHA/401); VK ID-ссылки IP-bound; публичные OSS-ключи OMDb/PoiskKino/Trakt/KP/HDVB/Alloha имеют суточные лимиты
+  и могут быть отозваны; Piped-инстансы нестабильны (failover); Invidious API из РФ недоступен (401/gandalf).

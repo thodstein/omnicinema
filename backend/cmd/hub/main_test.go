@@ -9,8 +9,89 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/config"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
+	"github.com/thodstein/omnicinema/backend/internal/torrents"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
 )
+
+func TestBuildSearchersFromManifest(t *testing.T) {
+	split, err := transport.New("", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer split.CloseIdleConnections()
+	m := &manifest.Manifest{
+		TorrentProviders: manifest.TorrentProviders{
+			Aggregators: []manifest.Aggregator{
+				{ID: "jacred_local", Type: "jacred", Priority: 1, Enabled: true},
+				{ID: "prowlarr_local", Type: "prowlarr", Priority: 2, Enabled: true},
+				{ID: "knaben_public", Type: "knaben", BaseURL: "https://api.knaben.org", Priority: 3, Enabled: true},
+				{ID: "apibay_public", Type: "apibay", BaseURL: "https://apibay.org", Priority: 4, Enabled: true},
+				{ID: "disabled_public", Type: "knaben", BaseURL: "https://disabled.example", Priority: 5, Enabled: false},
+				{ID: "missing_url", Type: "apibay", Priority: 6, Enabled: true},
+				{ID: "unknown_agg", Type: "mystery", Priority: 7, Enabled: true},
+			},
+		},
+	}
+	byID := func(searchers []torrents.Searcher) map[string]torrents.Searcher {
+		out := map[string]torrents.Searcher{}
+		for _, s := range searchers {
+			out[s.ID()] = s
+		}
+		return out
+	}
+
+	// Standalone Hub without PROWLARR_API_KEY: local Prowlarr is skipped,
+	// JacRed stays (default URL), public key-free aggregators are registered.
+	cfg := config.Config{JacRedURL: "http://jacred:9117", ProwlarrURL: "http://prowlarr:9696"}
+	got := byID(buildSearchers(cfg, m, split, zap.NewNop()))
+	if len(got) != 3 {
+		t.Fatalf("searchers = %d, want 3: %v", len(got), got)
+	}
+	if _, ok := got["jacred_local"].(*torrents.JacRedClient); !ok {
+		t.Fatalf("jacred_local missing or wrong type: %T", got["jacred_local"])
+	}
+	if _, ok := got["knaben_public"].(*torrents.KnabenClient); !ok {
+		t.Fatalf("knaben_public missing or wrong type: %T", got["knaben_public"])
+	}
+	if _, ok := got["apibay_public"].(*torrents.ApibayClient); !ok {
+		t.Fatalf("apibay_public missing or wrong type: %T", got["apibay_public"])
+	}
+	for _, skipped := range []string{"prowlarr_local", "disabled_public", "missing_url", "unknown_agg"} {
+		if _, ok := got[skipped]; ok {
+			t.Fatalf("searcher %q must not be registered: %v", skipped, got)
+		}
+	}
+
+	// PROWLARR_API_KEY set: Prowlarr is registered (Docker topology).
+	cfg.ProwlarrAPIKey = "test-key"
+	got = byID(buildSearchers(cfg, m, split, zap.NewNop()))
+	if len(got) != 4 {
+		t.Fatalf("searchers with key = %d, want 4: %v", len(got), got)
+	}
+	if _, ok := got["prowlarr_local"].(*torrents.ProwlarrClient); !ok {
+		t.Fatalf("prowlarr_local missing or wrong type: %T", got["prowlarr_local"])
+	}
+
+	// Manifest hot reload: disabling public aggregators or clearing base_url
+	// removes them on the next build.
+	m.TorrentProviders.Aggregators[2].Enabled = false
+	m.TorrentProviders.Aggregators[3].BaseURL = ""
+	got = byID(buildSearchers(cfg, m, split, zap.NewNop()))
+	if _, ok := got["knaben_public"]; ok {
+		t.Fatal("disabled knaben_public must be dropped after manifest reload")
+	}
+	if _, ok := got["apibay_public"]; ok {
+		t.Fatal("apibay_public without base_url must be skipped")
+	}
+
+	// Fully unconfigured local services are skipped, and nil manifest is safe.
+	if searchers := buildSearchers(config.Config{}, m, split, zap.NewNop()); len(searchers) != 0 {
+		t.Fatalf("unconfigured local searchers must be skipped: %v", searchers)
+	}
+	if searchers := buildSearchers(cfg, nil, split, zap.NewNop()); len(searchers) != 0 {
+		t.Fatalf("nil manifest must return no searchers: %v", searchers)
+	}
+}
 
 func TestBuildProvidersReflectsManifestChanges(t *testing.T) {
 	split, err := transport.New("", time.Second)
@@ -313,14 +394,67 @@ func TestBuildProvidersRegistersWikipedia(t *testing.T) {
 	}
 }
 
+func TestBuildProvidersRegistersIVIAndKeyedProviders(t *testing.T) {
+	split, err := transport.New("", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer split.CloseIdleConnections()
+	m := &manifest.Manifest{
+		MetadataProviders: manifest.MetadataProviders{
+			MoviesAndSeries: []manifest.MetadataProvider{
+				{ID: "ivi", Type: "ivi", BaseURL: "https://api.ivi.ru", Enabled: true},
+				{ID: "omdb", Type: "omdb", BaseURL: "https://www.omdbapi.com",
+					SourceURLTemplate: "https://www.imdb.com/title/{imdb_id}/", Enabled: true},
+				{ID: "poiskkino", Type: "poiskkino", BaseURL: "https://api.poiskkino.dev/v1.4", Enabled: true},
+			},
+		},
+	}
+	ids := func(providers []catalog.Provider) map[string]bool {
+		out := map[string]bool{}
+		for _, p := range providers {
+			out[p.ID()] = true
+		}
+		return out
+	}
+	// Without API keys only the key-free IVI provider is registered.
+	got := ids(buildProviders(config.Config{}, m, split, zap.NewNop()))
+	if !got["ivi"] || got["omdb"] || got["poiskkino"] {
+		t.Fatalf("keyless providers = %v, want only ivi", got)
+	}
+	cfg := config.Config{
+		OMDBAPIKey:               "omdb-1",
+		OMDBAPIKeyFallbacks:      []string{"omdb-2"},
+		PoiskKinoAPIKey:          "pk-1",
+		PoiskKinoAPIKeyFallbacks: []string{"pk-2"},
+	}
+	got = ids(buildProviders(cfg, m, split, zap.NewNop()))
+	for _, want := range []string{"ivi", "omdb", "poiskkino"} {
+		if !got[want] {
+			t.Fatalf("provider %q missing with keys: %v", want, got)
+		}
+	}
+	// Hot reload disabling a provider removes it from the next build.
+	m.MetadataProviders.MoviesAndSeries[0].Enabled = false
+	m.MetadataProviders.MoviesAndSeries[1].Enabled = false
+	got = ids(buildProviders(cfg, m, split, zap.NewNop()))
+	if got["ivi"] || got["omdb"] || !got["poiskkino"] {
+		t.Fatalf("hot-reloaded providers = %v", got)
+	}
+}
+
 func TestAllohaTokenEnvHelpers(t *testing.T) {
-	t.Setenv("CUSTOM_ALLOHA_FALLBACKS", " fallback-b, fallback-a ,,fallback-b ")
-	got := envList("CUSTOM_ALLOHA_FALLBACKS", []string{"ignored"})
+	t.Setenv("ALLOHA_TOKEN_FALLBACKS", " fallback-b, fallback-a ,,fallback-b ")
+	got := envList(zap.NewNop(), "ALLOHA_TOKEN_FALLBACKS", []string{"ignored"})
 	if len(got) != 2 || got[0] != "fallback-b" || got[1] != "fallback-a" {
 		t.Fatalf("envList = %v", got)
 	}
-	if got := envList("UNSET_ALLOHA_FALLBACKS", []string{"x", " y "}); len(got) != 2 || got[0] != "x" || got[1] != "y" {
+	t.Setenv("ALLOHA_TOKEN_FALLBACKS", "")
+	if got := envList(zap.NewNop(), "ALLOHA_TOKEN_FALLBACKS", []string{"x", " y "}); len(got) != 2 || got[0] != "x" || got[1] != "y" {
 		t.Fatalf("envList fallback = %v", got)
+	}
+	if got := envList(zap.NewNop(), "HUB_API_TOKEN", []string{"should-not-leak"}); got != nil {
+		t.Fatalf("disallowed envList must be rejected: %v", got)
 	}
 	tokens := mergeTokens("primary", []string{"primary", " second ", "", "second"})
 	if len(tokens) != 2 || tokens[0] != "primary" || tokens[1] != "second" {

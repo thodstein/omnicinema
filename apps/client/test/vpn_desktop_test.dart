@@ -329,6 +329,7 @@ void main() {
     expect(caps.engineVersion, 'sing-box version 1.12.0');
     expect(await platform.prepare(), isTrue);
     expect(await platform.status(), VpnState.disconnected);
+    expect(platform.proxyUrl, isNull);
 
     final config = _config(
       jsonEncode({
@@ -343,6 +344,7 @@ void main() {
     await platform.connect(config);
     expect(await platform.status(), VpnState.connected);
     expect(await platform.lastError(), isNull);
+    expect(platform.proxyUrl, 'http://127.0.0.1:23456');
     expect(launcher.started, hasLength(1));
     expect(launcher.started.single.sublist(0, 3), [
       '/usr/bin/sing-box',
@@ -366,6 +368,7 @@ void main() {
     expect(saved['proxy']['ProxyEnable'], '0x0');
 
     await platform.disconnect();
+    expect(platform.proxyUrl, isNull);
     expect(launcher.processes.single.killed, isTrue);
     expect(proxy.restored, hasLength(1));
     expect(proxy.restored.single['ProxyEnable'], '0x0');
@@ -381,6 +384,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(await platform.status(), VpnState.error);
     expect(await platform.lastError(), contains('неожиданно завершился'));
+    expect(platform.proxyUrl, isNull);
     expect(proxy.restored, hasLength(2));
     expect(store.configs, isEmpty);
     expect(store.state, isNull);
@@ -449,6 +453,7 @@ void main() {
     expect(store2.state, isNull);
     expect(proxy2.restored, hasLength(1));
     expect(await failing.status(), VpnState.error);
+    expect(failing.proxyUrl, isNull);
 
     // Immediate sidecar exit produces stderr details and cleans up.
     final launcher3 = FakeLauncher()
@@ -511,6 +516,7 @@ void main() {
     expect(store.deletedConfigs, contains('/vpn-state/vpn-old.json'));
     expect(store.state, isNull);
     expect(await platform.status(), VpnState.disconnected);
+    expect(platform.proxyUrl, isNull);
   });
 
   test('VpnController reports DNS warnings and Hub connectivity (with LAN hint when connected)', () async {
@@ -588,6 +594,59 @@ void main() {
     expect(controller.hubCheckMessage, isNull);
     controller.dispose();
   });
+
+  test(
+    'VpnController clears proxy and notifies when sing-box crashes',
+    () async {
+      final launcher = FakeLauncher();
+      final proxy = FakeProxyController();
+      final store = MemoryVpnStateStore();
+      final platform = DesktopSingBoxVpnPlatform(
+        launcher: launcher,
+        proxy: proxy,
+        stateStore: store,
+        platformName: 'linux',
+        startupDelay: const Duration(milliseconds: 5),
+      );
+      final controller = VpnController(
+        platform: platform,
+        store: _MemoryVpnStore(),
+      );
+      var notifications = 0;
+      final observedProxies = <String?>[];
+      controller.addListener(() {
+        notifications++;
+        observedProxies.add(controller.proxyUrl);
+      });
+      await controller.init();
+      expect(
+        await controller.saveConfigText(
+          jsonEncode({
+            'outbounds': [
+              {'type': 'vless', 'tag': 'proxy', 'server': 'vpn.example'},
+            ],
+          }),
+        ),
+        isTrue,
+      );
+      await controller.connect();
+      expect(controller.state, VpnState.connected);
+      expect(controller.proxyUrl, 'http://127.0.0.1:23456');
+      final beforeCrash = notifications;
+
+      launcher.processes.last.finish(9);
+      for (var i = 0; i < 60 && controller.state != VpnState.error; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(controller.state, VpnState.error);
+      expect(controller.proxyUrl, isNull);
+      expect(platform.proxyUrl, isNull);
+      expect(controller.message, contains('неожиданно завершился'));
+      expect(notifications, greaterThan(beforeCrash));
+      expect(observedProxies.last, isNull);
+      controller.dispose();
+    },
+  );
 
   test(
     'Hub probe checks /api/v1/health and detects local network hosts',

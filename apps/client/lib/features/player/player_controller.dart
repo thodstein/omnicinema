@@ -373,6 +373,12 @@ class PlayerController extends ChangeNotifier {
   String? _ruSubtitleData;
   String _ruSubtitleTitle = 'Русские (перевод)';
 
+  /// HTTP proxy currently applied to media backends (desktop VPN sidecar).
+  String? _httpProxy;
+
+  /// Current HTTP proxy URL, or `null` for direct connections.
+  String? get httpProxy => _httpProxy;
+
   // Internal state.
   int _locGeneration = 0;
   String? _activeLocalizationCacheKey;
@@ -409,6 +415,7 @@ class PlayerController extends ChangeNotifier {
     // Apply the loaded preferences before the first open; hooks run
     // synchronously up to their first await and must never block playback.
     unawaited(_applyPlaybackAppearance(backend));
+    unawaited(_applyHttpProxyTo(backend));
     backend.addListener(_onPrimaryChanged);
     return backend;
   }
@@ -417,8 +424,29 @@ class PlayerController extends ChangeNotifier {
     if (_voice != null) return _voice!;
     final backend = _voiceBackendFactory();
     _voice = backend;
+    unawaited(_applyHttpProxyTo(backend));
     backend.addListener(_onVoiceChanged);
     return backend;
+  }
+
+  Future<void> _applyHttpProxyTo(PlaybackBackend backend) async {
+    try {
+      await backend.setHttpProxy(_httpProxy);
+    } catch (_) {}
+  }
+
+  /// Updates the HTTP proxy for media requests and pushes it to the active
+  /// backends. [proxyUrl] is `null` for direct playback (VPN disconnected or
+  /// Android TUN mode).
+  Future<void> setHttpProxy(String? proxyUrl) async {
+    final normalized = proxyUrl?.trim() ?? '';
+    final next = normalized.isEmpty ? null : normalized;
+    _httpProxy = next;
+    if (_disposed) return;
+    final primary = _primary;
+    if (primary != null) await _applyHttpProxyTo(primary);
+    final voice = _voice;
+    if (voice != null) await _applyHttpProxyTo(voice);
   }
 
   VoiceTrackResolver _ensureResolver() {
@@ -605,6 +633,9 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {
       playbackPreferences = const PlaybackPreferences();
     }
+    if (gen != _openGeneration) return;
+    final existingBackend = _primary;
+    if (existingBackend != null) await _applyHttpProxyTo(existingBackend);
     if (gen != _openGeneration) return;
     try {
       localSkipMarkers = await _loadLocalSkipMarkers(next);
@@ -2754,6 +2785,7 @@ class PlayerController extends ChangeNotifier {
           season: nextSeason,
           episode: nextEpisode,
           sourceUrl: req.card.sourceUrl,
+          kpId: req.card.kpId ?? 0,
         ),
       );
       if (options.isEmpty) {

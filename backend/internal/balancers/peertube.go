@@ -2,6 +2,7 @@ package balancers
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 )
@@ -22,13 +22,17 @@ const (
 	peerTubeProviderName       = "peertube"
 	peerTubeUserAgent          = "OmniCinema-Hub/1.0"
 	peerTubeMaxResponseBytes   = 8 << 20
-	peerTubeSearchCount        = 20
+	peerTubeSearchPageSize     = 3
+	peerTubeMaxSearchPages     = 4
 	peerTubeMaxCandidates      = 3
 	peerTubeMaxOptions         = 10
 	peerTubeMinDurationSeconds = 180
 )
 
-var rePeerTubeUUID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+var (
+	rePeerTubeUUID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	rePeerTubeHost = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$`)
+)
 
 // PeerTube is a key-free balancer adapter backed by the public SepiaSearch
 // index (PeerTube's federated search) and each video's origin instance API.
@@ -54,8 +58,52 @@ func NewPeerTube(baseURL, id string, httpClient *http.Client) *PeerTube {
 	return &PeerTube{
 		id:      id,
 		baseURL: base,
-		http:    newRedirectValidatingClient(httpClient, base),
+		http:    newRedirectValidatingClient(sepiasearchHTTPClient(httpClient), base),
 	}
+}
+
+// sepiasearchHTTPClient derives a private client for SepiaSearch: TLS 1.2
+// max and no keep-alive. Verified live (2026-12-31, RU network): TLS 1.3
+// responses larger than ~16 KB stall after the first TLS record and reused
+// connections stall on the next request. Custom test transports are kept
+// untouched; the shared base client is never mutated.
+func sepiasearchHTTPClient(base *http.Client) *http.Client {
+	if base == nil {
+		base = &http.Client{}
+	}
+	source, ok := base.Transport.(*http.Transport)
+	if base.Transport == nil {
+		source, ok = http.DefaultTransport.(*http.Transport), true
+	}
+	if !ok || source == nil {
+		return base
+	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+	if source.TLSClientConfig != nil {
+		tlsConfig = source.TLSClientConfig.Clone()
+		tlsConfig.MinVersion = tls.VersionTLS12
+		tlsConfig.MaxVersion = tls.VersionTLS12
+	}
+	clone := *base
+	clone.Transport = &http.Transport{
+		Proxy:                 source.Proxy,
+		DialContext:           source.DialContext,
+		Dial:                  source.Dial,
+		DialTLS:               source.DialTLS,
+		DialTLSContext:        source.DialTLSContext,
+		TLSClientConfig:       tlsConfig,
+		TLSHandshakeTimeout:   source.TLSHandshakeTimeout,
+		ResponseHeaderTimeout: source.ResponseHeaderTimeout,
+		ExpectContinueTimeout: source.ExpectContinueTimeout,
+		MaxIdleConns:          source.MaxIdleConns,
+		MaxIdleConnsPerHost:   source.MaxIdleConnsPerHost,
+		IdleConnTimeout:       source.IdleConnTimeout,
+		DisableKeepAlives:     true,
+		DisableCompression:    source.DisableCompression,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
+	}
+	return &clone
 }
 
 // ID implements streams.Balancer.
@@ -75,7 +123,7 @@ func (p *PeerTube) AppliesTo(req streams.ResolveRequest) bool {
 	if len(p.categories) > 0 {
 		return categoryAllows(req, p.categories...)
 	}
-	return categoryAllows(req, "movies", "concerts", "clips")
+	return categoryAllows(req, "movies", "series", "concerts", "clips")
 }
 
 // Search implements streams.Balancer.
@@ -132,6 +180,21 @@ func (p *PeerTube) SearchRequest(ctx context.Context, req streams.ResolveRequest
 		return nil, errors.New("peertube: base_url не задан в манифесте")
 	}
 	queries := uniqueNonEmpty(req.Title, req.OriginalTitle)
+	if origin, uuid, ok := p.peerTubeExactRef(req); ok {
+		options, err := p.resolveExact(ctx, origin, uuid, req)
+		if len(options) > 0 {
+			return options, nil
+		}
+		if len(queries) == 0 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("peertube: %w", streams.ErrNoMatch)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
 	if len(queries) == 0 {
 		return nil, errors.New("peertube: пустой запрос")
 	}
@@ -178,10 +241,104 @@ func (p *PeerTube) SearchRequest(ctx context.Context, req streams.ResolveRequest
 	return nil, fmt.Errorf("peertube: %w", streams.ErrNoMatch)
 }
 
+func (p *PeerTube) peerTubeExactRef(req streams.ResolveRequest) (string, string, bool) {
+	mediaID := strings.TrimSpace(req.MediaID)
+	if strings.HasPrefix(strings.ToLower(mediaID), "peertube:") {
+		rest := mediaID[len("peertube:"):]
+		idx := strings.LastIndex(rest, ":")
+		if idx > 0 {
+			host := strings.ToLower(strings.TrimSpace(rest[:idx]))
+			uuid := strings.TrimSpace(rest[idx+1:])
+			if host != "" && rePeerTubeHost.MatchString(host) && !strings.Contains(host, "..") && rePeerTubeUUID.MatchString(uuid) {
+				scheme := "https"
+				if base, err := url.Parse(p.baseURL); err == nil && strings.EqualFold(base.Host, host) && base.Scheme != "" {
+					scheme = base.Scheme
+				}
+				return scheme + "://" + host, uuid, true
+			}
+		}
+	}
+	sourceURL := strings.TrimSpace(req.SourceURL)
+	if sourceURL == "" {
+		return "", "", false
+	}
+	validated, err := validateEmbedURL(sourceURL, p.baseURL)
+	if err != nil {
+		return "", "", false
+	}
+	parsed, err := url.Parse(validated)
+	if err != nil || parsed.Host == "" {
+		return "", "", false
+	}
+	for _, marker := range []string{"/w/", "/videos/watch/", "/videos/embed/"} {
+		idx := strings.Index(parsed.Path, marker)
+		if idx < 0 {
+			continue
+		}
+		candidate := strings.Trim(strings.TrimPrefix(parsed.Path[idx:], marker), "/")
+		if slash := strings.Index(candidate, "/"); slash >= 0 {
+			candidate = candidate[:slash]
+		}
+		if !rePeerTubeUUID.MatchString(candidate) {
+			continue
+		}
+		origin := parsed.Scheme + "://" + parsed.Host + strings.TrimSuffix(parsed.Path[:idx], "/")
+		return origin, candidate, true
+	}
+	return "", "", false
+}
+
+func (p *PeerTube) resolveExact(ctx context.Context, origin, uuid string, req streams.ResolveRequest) ([]streams.StreamOption, error) {
+	detailURL, err := validateEmbedURL(origin+"/api/v1/videos/"+url.PathEscape(uuid), p.baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("peertube: %w", err)
+	}
+	detail, err := p.fetchDetail(ctx, detailURL)
+	if err != nil {
+		return nil, err
+	}
+	if detail == nil || detail.NSFW || detail.IsLive {
+		return nil, nil
+	}
+	video := peerTubeSearchVideo{
+		UUID: uuid,
+		Name: firstNonEmpty(req.Title, req.OriginalTitle),
+		URL:  origin + "/w/" + uuid,
+	}
+	return p.buildOptions(detail, video, req)
+}
+
 func (p *PeerTube) search(ctx context.Context, query string) ([]peerTubeSearchVideo, error) {
+	var (
+		all       []peerTubeSearchVideo
+		lastErr   error
+		anyResult bool
+	)
+	// SepiaSearch responses larger than ~16 KB can stall on some networks;
+	// small pages with fresh connections (sepiasearchHTTPClient) stay fast.
+	for page := 0; page < peerTubeMaxSearchPages; page++ {
+		data, err := p.searchPage(ctx, query, peerTubeSearchPageSize, page*peerTubeSearchPageSize)
+		if err != nil {
+			lastErr = err
+			break
+		}
+		anyResult = true
+		all = append(all, data...)
+		if len(data) < peerTubeSearchPageSize {
+			break
+		}
+	}
+	if !anyResult && lastErr != nil {
+		return nil, lastErr
+	}
+	return all, nil
+}
+
+func (p *PeerTube) searchPage(ctx context.Context, query string, count, start int) ([]peerTubeSearchVideo, error) {
 	values := url.Values{
 		"search": {query},
-		"count":  {strconv.Itoa(peerTubeSearchCount)},
+		"count":  {strconv.Itoa(count)},
+		"start":  {strconv.Itoa(start)},
 		"nsfw":   {"false"},
 	}
 	endpoint := p.baseURL + "/api/v1/search/videos?" + values.Encode()
@@ -303,43 +460,23 @@ func peerTubeCandidateScore(video peerTubeSearchVideo, req streams.ResolveReques
 }
 
 func (p *PeerTube) resolveCandidates(ctx context.Context, candidates []peerTubeSearchVideo, req streams.ResolveRequest) ([]streams.StreamOption, error) {
-	results := make([][]streams.StreamOption, len(candidates))
-	errs := make([]error, len(candidates))
-	var wg sync.WaitGroup
-	for i := range candidates {
-		i := i
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			options, err := p.resolveCandidate(ctx, candidates[i], req)
-			results[i], errs[i] = options, err
-		}()
-	}
-	wg.Wait()
-	seen := map[string]bool{}
-	var options []streams.StreamOption
-	var errMsgs []string
-	for i := range results {
-		if errs[i] != nil && len(errMsgs) < 3 {
-			errMsgs = append(errMsgs, errs[i].Error())
-		}
-		for _, opt := range results[i] {
-			key := strings.ToLower(strings.TrimSpace(opt.PlayURL))
-			if key == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			options = append(options, opt)
-			if len(options) >= peerTubeMaxOptions*2 {
-				break
-			}
-		}
-	}
+	options, errs := resolveCandidatesConcurrently(ctx, candidates, func(candidateCtx context.Context, candidate peerTubeSearchVideo) ([]streams.StreamOption, error) {
+		return p.resolveCandidate(candidateCtx, candidate, req)
+	})
 	if len(options) > 0 {
-		return options, nil
+		return dedupeCandidateOptions(options, peerTubeMaxOptions*2), nil
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	var errMsgs []string
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if len(errMsgs) < 3 {
+			errMsgs = append(errMsgs, err.Error())
+		}
 	}
 	if len(errMsgs) > 0 {
 		return nil, fmt.Errorf("peertube: %s", strings.Join(errMsgs, "; "))
@@ -386,7 +523,14 @@ func (p *PeerTube) originFor(video peerTubeSearchVideo) (string, error) {
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return "", errors.New("peertube: некорректный URL видео")
 	}
-	return parsed.Scheme + "://" + parsed.Host, nil
+	prefix := ""
+	for _, marker := range []string{"/videos/watch/", "/videos/embed/", "/w/"} {
+		if idx := strings.Index(parsed.Path, marker); idx >= 0 {
+			prefix = strings.TrimSuffix(parsed.Path[:idx], "/")
+			break
+		}
+	}
+	return parsed.Scheme + "://" + parsed.Host + prefix, nil
 }
 
 func (p *PeerTube) fetchDetail(ctx context.Context, detailURL string) (*peerTubeDetail, error) {

@@ -13,7 +13,47 @@ import (
 	"strings"
 )
 
-var rePlaylistHostPrefix = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$`)
+var (
+	rePlaylistHostPrefix  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$`)
+	reHostname            = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$`)
+	reTemplatePlaceholder = regexp.MustCompile(`\{([a-zA-Z0-9_]*)\}`)
+)
+
+// templateSampleValues maps every allowed URL-template placeholder to a sample
+// value used for validation and documents the supported placeholder set.
+var templateSampleValues = map[string]string{
+	"imdb_id":  "tt0000000",
+	"video_id": "dQw4w9WgXcQ",
+	"owner_id": "-12345",
+	"host":     "example.org",
+	"uuid":     "11111111-1111-1111-1111-111111111111",
+}
+
+func templateUnknownPlaceholder(raw string) string {
+	for _, match := range reTemplatePlaceholder.FindAllStringSubmatch(raw, -1) {
+		if _, ok := templateSampleValues[match[1]]; !ok {
+			return match[1]
+		}
+	}
+	cleaned := reTemplatePlaceholder.ReplaceAllString(raw, "x")
+	if strings.ContainsAny(cleaned, "{}") {
+		return "{"
+	}
+	return ""
+}
+
+func expandTemplateForValidation(raw string) string {
+	out := raw
+	for key, value := range templateSampleValues {
+		out = strings.ReplaceAll(out, "{"+key+"}", value)
+	}
+	return out
+}
+
+func isValidHostname(value string) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && len(value) <= 253 && reHostname.MatchString(value)
+}
 
 // FailoverPolicy mirrors failover_policy in the manifest.
 type FailoverPolicy struct {
@@ -42,6 +82,18 @@ type MetadataProvider struct {
 	Genre               string   `json:"genre,omitempty"`
 	ShelfTitle          string   `json:"shelf_title,omitempty"`
 	Collections         []string `json:"collections,omitempty"`
+	// SourceURLTemplate is an optional declarative page URL template for
+	// MediaCard.source_url (e.g. https://www.imdb.com/title/{imdb_id}/).
+	SourceURLTemplate string `json:"source_url_template,omitempty"`
+	// ThumbnailURLTemplate builds MediaCard.poster_url when the upstream
+	// response omits a thumbnail (e.g. https://i.ytimg.com/vi/{video_id}/hqdefault.jpg).
+	ThumbnailURLTemplate string `json:"thumbnail_url_template,omitempty"`
+	// AuthURL is the declarative anonymous-token endpoint (VK Video metadata).
+	AuthURL string `json:"auth_url,omitempty"`
+	// ClientID is a public application identifier (VK Video anonymous flow).
+	ClientID string `json:"client_id,omitempty"`
+	// Instances lists interchangeable public API instances (YouTube via Piped).
+	Instances []string `json:"instances,omitempty"`
 }
 
 // MetadataProviders groups providers by content segment.
@@ -84,10 +136,11 @@ func (m MetadataProviders) All() []struct {
 	return out
 }
 
-// Aggregator is a torrent aggregator (jacred / prowlarr).
+// Aggregator is a torrent aggregator (jacred / prowlarr / knaben / apibay).
 type Aggregator struct {
 	ID         string   `json:"id"`
 	Type       string   `json:"type"`
+	BaseURL    string   `json:"base_url,omitempty"`
 	Priority   int      `json:"priority"`
 	Enabled    bool     `json:"enabled"`
 	Categories []string `json:"categories"`
@@ -125,13 +178,30 @@ type HTTPBalancer struct {
 	PlayerHost           string   `json:"player_host,omitempty"`
 	LinkHost             string   `json:"link_host,omitempty"`
 	EmbedHost            string   `json:"embed_host,omitempty"`
-	Origin               string   `json:"origin,omitempty"`
-	TokenEnv             string   `json:"token_env,omitempty"`
-	TokenFallbacksEnv    string   `json:"token_fallbacks_env,omitempty"`
-	SecretTokenEnv       string   `json:"secret_token_env,omitempty"`
-	CookieEnv            string   `json:"cookie_env,omitempty"`
-	IframeReferer        string   `json:"iframe_referer,omitempty"`
-	PlaylistHostPrefix   string   `json:"playlist_host_prefix,omitempty"`
+	// EmbedHosts lists the rotating embed host pool (Collaps).
+	EmbedHosts []string `json:"embed_hosts,omitempty"`
+	// AppHeadersHosts lists mirror hostnames that require the Android app
+	// HTTP profile (Rezka: hdrzk.org).
+	AppHeadersHosts    []string `json:"app_headers_hosts,omitempty"`
+	LoginEnv           string   `json:"login_env,omitempty"`
+	PasswordEnv        string   `json:"password_env,omitempty"`
+	Origin             string   `json:"origin,omitempty"`
+	TokenEnv           string   `json:"token_env,omitempty"`
+	TokenFallbacksEnv  string   `json:"token_fallbacks_env,omitempty"`
+	SecretTokenEnv     string   `json:"secret_token_env,omitempty"`
+	CookieEnv          string   `json:"cookie_env,omitempty"`
+	IframeReferer      string   `json:"iframe_referer,omitempty"`
+	PlaylistHostPrefix string   `json:"playlist_host_prefix,omitempty"`
+	// AuthURL is the declarative anonymous-token endpoint (VK Video).
+	AuthURL string `json:"auth_url,omitempty"`
+	// ClientID is a public application identifier (VK Video anonymous token
+	// flow); not a secret, but still declared in the manifest.
+	ClientID string `json:"client_id,omitempty"`
+	// Instances lists interchangeable public API instances (YouTube/Piped).
+	Instances []string `json:"instances,omitempty"`
+	// FrontSNI is the decoy TLS SNI used by the SNI-fronted player client
+	// (YouTube InnerTube behind SNI filtering).
+	FrontSNI string `json:"front_sni,omitempty"`
 }
 
 // AIFeed is a curated AI-series feed entry.
@@ -386,12 +456,84 @@ var (
 	envNameRe     = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,63}$`)
 	sha256Re      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	voiceIDRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	reNumericID   = regexp.MustCompile(`^\d{1,20}$`)
 )
 
 const (
 	llmAPIKeyEnvAllowlist  = "LLM_TRANSLATION_API_KEY"
 	llmBaseURLEnvAllowlist = "LLM_TRANSLATION_BASE_URL"
 )
+
+// balancerEnvAllowlist maps HTTP balancer env-reference fields to the exact
+// environment variable names the manifest may reference. Any other name is
+// rejected by validation and ignored at runtime (defense in depth against
+// exfiltrating Hub secrets through a crafted manifest).
+var balancerEnvAllowlist = map[string]map[string]bool{
+	"login_env":           {"REZKA_LOGIN": true},
+	"password_env":        {"REZKA_PASSWORD": true},
+	"token_env":           {"KODIK_TOKEN": true, "COLLAPS_TOKEN": true, "ALLOHA_TOKEN": true, "HDVB_TOKEN": true},
+	"token_fallbacks_env": {"ALLOHA_TOKEN_FALLBACKS": true},
+	"secret_token_env":    {"ALLOHA_SECRET_TOKEN": true},
+	"cookie_env":          {"REZKA_COOKIE": true},
+}
+
+var reservedEnvPrefixes = []string{
+	"HUB_", "VAULT_", "LLM_", "OMNI_", "ANDROID_", "GITHUB_", "UPDATE_", "TMDB_", "KP_", "TRAKT_",
+	"OMDB_", "POISKKINO_", "PARSER_", "PROWLARR_", "CORS_", "SENTRY_", "JACRED_", "TORRSERVER_",
+	"POCKETBASE_", "FLARESOLVERR_",
+}
+
+var reservedEnvNames = map[string]bool{
+	"HOME": true, "PATH": true, "HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true,
+	"ALL_PROXY": true, "USERPROFILE": true, "TEMP": true, "TMP": true, "HOSTNAME": true,
+	"PORT": true, "PWD": true, "SHELL": true, "COMSPEC": true, "SYSTEMROOT": true,
+}
+
+func isReservedEnvName(name string) bool {
+	if reservedEnvNames[name] {
+		return true
+	}
+	for _, prefix := range reservedEnvPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAllowedManifestEnvName reports whether name is one of the exact env
+// variables the manifest schema is allowed to reference (balancer credential
+// allowlist, excluding reserved prefixes). Used as runtime defense in depth.
+func IsAllowedManifestEnvName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || !envNameRe.MatchString(name) || isReservedEnvName(name) {
+		return false
+	}
+	for _, allowed := range balancerEnvAllowlist {
+		if allowed[name] {
+			return true
+		}
+	}
+	return false
+}
+
+func validateBalancerEnvName(balancerID, field, value string) error {
+	name := strings.TrimSpace(value)
+	if name == "" {
+		return nil
+	}
+	if !envNameRe.MatchString(name) {
+		return fmt.Errorf("http_balancers.%s: %s %q должен быть именем переменной окружения", balancerID, field, value)
+	}
+	if isReservedEnvName(name) {
+		return fmt.Errorf("http_balancers.%s: %s %q использует зарезервированную переменную окружения", balancerID, field, value)
+	}
+	allowed, ok := balancerEnvAllowlist[field]
+	if !ok || !allowed[name] {
+		return fmt.Errorf("http_balancers.%s: %s %q не входит в allowlist переменных окружения", balancerID, field, value)
+	}
+	return nil
+}
 
 func isPrivateOrLocalHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
@@ -571,12 +713,16 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			}
 			seen[provider.ID] = true
 			for _, target := range []struct {
-				field string
-				value string
+				field    string
+				value    string
+				template bool
 			}{
-				{"base_url", provider.BaseURL},
-				{"player_base_url", provider.PlayerBaseURL},
-				{"wikidata_sparql_url", provider.WikidataURL},
+				{"base_url", provider.BaseURL, false},
+				{"player_base_url", provider.PlayerBaseURL, false},
+				{"wikidata_sparql_url", provider.WikidataURL, false},
+				{"auth_url", provider.AuthURL, false},
+				{"source_url_template", provider.SourceURLTemplate, true},
+				{"thumbnail_url_template", provider.ThumbnailURLTemplate, true},
 			} {
 				rawURL := strings.TrimSpace(target.value)
 				if rawURL == "" {
@@ -586,8 +732,32 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 					warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: заглушка %q", section.name, provider.ID, rawURL))
 					continue
 				}
-				if provider.Enabled && !isHTTPURL(rawURL) {
+				checkURL := rawURL
+				if target.template {
+					if unknown := templateUnknownPlaceholder(rawURL); unknown != "" {
+						addErr("metadata_providers.%s.%s: неизвестный плейсхолдер {%s} в %s", section.name, provider.ID, unknown, target.field)
+						continue
+					}
+					checkURL = expandTemplateForValidation(rawURL)
+				}
+				if provider.Enabled && !isHTTPURL(checkURL) {
 					addErr("metadata_providers.%s.%s: %s должен быть абсолютным http(s) URL", section.name, provider.ID, target.field)
+				}
+			}
+			for index, instance := range provider.Instances {
+				rawInstance := strings.TrimSpace(instance)
+				if rawInstance == "" {
+					if provider.Enabled {
+						addErr("metadata_providers.%s.%s: instances[%d] пустой", section.name, provider.ID, index)
+					}
+					continue
+				}
+				if provider.Enabled && IsPlaceholder(rawInstance) {
+					warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: instances[%d] заглушка %q", section.name, provider.ID, index, rawInstance))
+					continue
+				}
+				if provider.Enabled && !isHTTPURL(rawInstance) {
+					addErr("metadata_providers.%s.%s: instances[%d] должен быть абсолютным http(s) URL", section.name, provider.ID, index)
 				}
 			}
 			if provider.Enabled && provider.ID == "wikipedia_wikidata" {
@@ -600,7 +770,8 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			}
 			if provider.Type != "" {
 				switch provider.Type {
-				case "yts", "anilibria", "kitsu", "anilist", "dailymotion", "internetarchive":
+				case "yts", "anilibria", "kitsu", "anilist", "dailymotion", "internetarchive", "ivi", "omdb", "poiskkino",
+					"vkvideo", "okru", "peertube", "rutube", "youtube":
 				default:
 					if provider.Enabled {
 						warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: неизвестный type %q будет пропущен", section.name, provider.ID, provider.Type))
@@ -616,13 +787,34 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("metadata_providers.kids.%s: certifications_allowlist обязателен (fail-closed)", provider.ID)
 			}
 			switch provider.Type {
-			case "yts", "anilibria", "kitsu", "anilist", "dailymotion", "internetarchive":
+			case "yts", "anilibria", "kitsu", "anilist", "dailymotion", "internetarchive", "ivi", "omdb", "poiskkino",
+				"vkvideo", "okru", "peertube", "rutube", "youtube":
 				if provider.Enabled && strings.TrimSpace(provider.BaseURL) == "" {
 					addErr("metadata_providers.%s.%s: base_url обязателен для типа %q", section.name, provider.ID, provider.Type)
 				}
 				if provider.Type == "dailymotion" && provider.Enabled {
 					if strings.TrimSpace(provider.PlayerBaseURL) == "" || !isHTTPURL(provider.PlayerBaseURL) {
 						addErr("metadata_providers.%s.%s: player_base_url должен быть http(s) URL", section.name, provider.ID)
+					}
+				}
+				if provider.Type == "vkvideo" && provider.Enabled {
+					if strings.TrimSpace(provider.AuthURL) == "" || !isHTTPURL(provider.AuthURL) {
+						addErr("metadata_providers.%s.%s: auth_url обязателен и должен быть http(s) URL", section.name, provider.ID)
+					}
+					clientID := strings.TrimSpace(provider.ClientID)
+					if clientID == "" || !reNumericID.MatchString(clientID) {
+						addErr("metadata_providers.%s.%s: client_id обязателен и должен быть числовым идентификатором", section.name, provider.ID)
+					}
+				}
+				if provider.Type == "youtube" && provider.Enabled {
+					if len(provider.Instances) == 0 {
+						addErr("metadata_providers.%s.%s: instances обязателен для типа %q", section.name, provider.ID, provider.Type)
+					}
+					if tpl := strings.TrimSpace(provider.SourceURLTemplate); tpl == "" || !strings.Contains(tpl, "{video_id}") {
+						addErr("metadata_providers.%s.%s: source_url_template обязателен и должен содержать {video_id}", section.name, provider.ID)
+					}
+					if tpl := strings.TrimSpace(provider.ThumbnailURLTemplate); tpl == "" || !strings.Contains(tpl, "{video_id}") {
+						addErr("metadata_providers.%s.%s: thumbnail_url_template обязателен и должен содержать {video_id}", section.name, provider.ID)
 					}
 				}
 			}
@@ -647,6 +839,26 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		for _, category := range agg.Categories {
 			if !validCategories[category] {
 				addErr("torrent_providers.aggregators.%s: неизвестная категория %q", agg.ID, category)
+			}
+		}
+		switch agg.Type {
+		case "jacred", "prowlarr", "knaben", "apibay":
+		default:
+			if agg.Enabled {
+				warnings = append(warnings, fmt.Sprintf("torrent_providers.aggregators.%s: неизвестный type %q будет пропущен", agg.ID, agg.Type))
+			}
+		}
+		if agg.Type == "knaben" || agg.Type == "apibay" {
+			rawURL := strings.TrimSpace(agg.BaseURL)
+			if agg.Enabled {
+				switch {
+				case rawURL == "":
+					addErr("torrent_providers.aggregators.%s: base_url обязателен для типа %q", agg.ID, agg.Type)
+				case IsPlaceholder(rawURL):
+					warnings = append(warnings, fmt.Sprintf("torrent_providers.aggregators.%s: заглушка %q", agg.ID, rawURL))
+				case !isHTTPURL(rawURL):
+					addErr("torrent_providers.aggregators.%s: base_url должен быть абсолютным http(s) URL", agg.ID)
+				}
 			}
 		}
 	}
@@ -689,7 +901,10 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("http_balancers.%s: неизвестная категория %q", bal.ID, category)
 			}
 		}
-		for _, endpoint := range append([]string{bal.BaseURL, bal.PlayerHost, bal.LinkHost, bal.EmbedHost, bal.Origin, bal.IframeReferer}, bal.Mirrors...) {
+		endpoints := append([]string{bal.BaseURL, bal.PlayerHost, bal.LinkHost, bal.EmbedHost, bal.Origin, bal.IframeReferer, bal.AuthURL}, bal.Mirrors...)
+		endpoints = append(endpoints, bal.EmbedHosts...)
+		endpoints = append(endpoints, bal.Instances...)
+		for _, endpoint := range endpoints {
 			if strings.TrimSpace(endpoint) == "" {
 				continue
 			}
@@ -703,11 +918,73 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("http_balancers.%s: endpoint %q должен начинаться с http(s)://", bal.ID, endpoint)
 			}
 		}
+		if sni := strings.TrimSpace(bal.FrontSNI); sni != "" && !isValidHostname(sni) {
+			addErr("http_balancers.%s: front_sni %q должен быть корректным именем хоста", bal.ID, bal.FrontSNI)
+		}
 		if prefix := strings.TrimSpace(bal.PlaylistHostPrefix); prefix != "" && !rePlaylistHostPrefix.MatchString(prefix) {
 			addErr("http_balancers.%s: playlist_host_prefix %q должен быть именем хоста без схемы и пути", bal.ID, prefix)
 		}
 		if envName := strings.TrimSpace(bal.TokenFallbacksEnv); envName != "" && !envNameRe.MatchString(envName) {
 			addErr("http_balancers.%s: token_fallbacks_env %q должен быть именем переменной окружения", bal.ID, bal.TokenFallbacksEnv)
+		} else if err := validateBalancerEnvName(bal.ID, "token_fallbacks_env", bal.TokenFallbacksEnv); err != nil {
+			addErr("%s", err.Error())
+		}
+		for idx, host := range bal.AppHeadersHosts {
+			rawHost := strings.TrimSpace(host)
+			if rawHost == "" {
+				if bal.Enabled {
+					addErr("http_balancers.%s: app_headers_hosts[%d] пустой", bal.ID, idx)
+				}
+				continue
+			}
+			if IsPlaceholder(rawHost) {
+				if bal.Enabled {
+					warnings = append(warnings, fmt.Sprintf("http_balancers.%s: app_headers_hosts[%d] заглушка %q", bal.ID, idx, rawHost))
+				}
+				continue
+			}
+			if !isValidHostname(rawHost) {
+				addErr("http_balancers.%s: app_headers_hosts[%d] %q должен быть именем хоста без схемы", bal.ID, idx, rawHost)
+			}
+		}
+		for _, target := range []struct {
+			field string
+			value string
+		}{
+			{"login_env", bal.LoginEnv},
+			{"password_env", bal.PasswordEnv},
+			{"token_env", bal.TokenEnv},
+			{"token_fallbacks_env", bal.TokenFallbacksEnv},
+			{"secret_token_env", bal.SecretTokenEnv},
+			{"cookie_env", bal.CookieEnv},
+		} {
+			if target.field == "token_fallbacks_env" {
+				// Already validated above with its dedicated message.
+				continue
+			}
+			if err := validateBalancerEnvName(bal.ID, target.field, target.value); err != nil {
+				addErr("%s", err.Error())
+			}
+		}
+		if clientID := strings.TrimSpace(bal.ClientID); clientID != "" && !reNumericID.MatchString(clientID) {
+			addErr("http_balancers.%s: client_id %q должен быть числовым идентификатором", bal.ID, bal.ClientID)
+		}
+		if bal.Enabled && bal.ID == "vkvideo_adapter" && strings.TrimSpace(bal.ClientID) == "" {
+			addErr("http_balancers.%s: client_id обязателен и должен быть числовым идентификатором", bal.ID)
+		}
+		if bal.Enabled && (bal.ID == "vkvideo_adapter" || bal.ID == "ivi_adapter" || bal.ID == "youtube_adapter") && strings.TrimSpace(bal.BaseURL) == "" {
+			addErr("http_balancers.%s: base_url обязателен", bal.ID)
+		}
+		if bal.Enabled && bal.ID == "vkvideo_adapter" && (strings.TrimSpace(bal.AuthURL) == "" || !isHTTPURL(bal.AuthURL)) {
+			addErr("http_balancers.%s: auth_url обязателен и должен быть абсолютным http(s) URL", bal.ID)
+		}
+		if bal.Enabled && bal.ID == "youtube_adapter" {
+			if len(bal.Instances) == 0 {
+				addErr("http_balancers.%s: instances должен быть непустым", bal.ID)
+			}
+			if strings.TrimSpace(bal.FrontSNI) == "" || !isValidHostname(bal.FrontSNI) {
+				addErr("http_balancers.%s: front_sni обязателен и должен быть корректным именем хоста", bal.ID)
+			}
 		}
 	}
 

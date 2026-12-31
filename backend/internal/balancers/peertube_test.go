@@ -2,6 +2,7 @@ package balancers
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -407,15 +408,21 @@ func TestPeerTubeAppliesToAndCategories(t *testing.T) {
 	if adapter.ID() != "peertube_adapter" {
 		t.Fatalf("ID = %q", adapter.ID())
 	}
-	adapter.SetCategories([]string{"movies", "concerts"})
+	for _, category := range []string{"movies", "series", "concerts", "clips"} {
+		if !adapter.AppliesTo(streams.ResolveRequest{Category: category, ProfileType: "standard"}) {
+			t.Errorf("default AppliesTo(%q) = false, want true", category)
+		}
+	}
+	adapter.SetCategories([]string{"movies", "series", "concerts", "clips"})
 	cases := []struct {
 		name string
 		req  streams.ResolveRequest
 		want bool
 	}{
 		{"movies", streams.ResolveRequest{Category: "movies", ProfileType: "standard"}, true},
+		{"series", streams.ResolveRequest{Category: "series", ProfileType: "standard"}, true},
 		{"concerts", streams.ResolveRequest{Category: "concerts", ProfileType: "standard"}, true},
-		{"clips outside manifest", streams.ResolveRequest{Category: "clips"}, false},
+		{"clips", streams.ResolveRequest{Category: "clips", ProfileType: "standard"}, true},
 		{"kids profile", streams.ResolveRequest{Category: "movies", ProfileType: "kids"}, false},
 		{"all category", streams.ResolveRequest{ProfileType: "standard"}, true},
 	}
@@ -424,10 +431,76 @@ func TestPeerTubeAppliesToAndCategories(t *testing.T) {
 			t.Errorf("%s: AppliesTo = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+	adapter.SetCategories([]string{"movies", "concerts"})
+	if adapter.AppliesTo(streams.ResolveRequest{Category: "series"}) {
+		t.Fatal("manifest categories must still restrict PeerTube")
+	}
 	if _, err := NewPeerTube("", "peertube_adapter", nil).SearchRequest(context.Background(), streams.ResolveRequest{Title: "x"}); err == nil {
 		t.Fatal("empty base_url must fail")
 	}
 	if _, err := adapter.Search(context.Background(), "   "); err == nil {
 		t.Fatal("empty query must fail")
+	}
+}
+
+func TestPeerTubeSeriesCategoryResolve(t *testing.T) {
+	const seriesUUID = "44444444-4444-4444-4444-444444444444"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/search/videos":
+			_, _ = io.WriteString(w, peerTubeSearchJSON(
+				peerTubeSearchItem(seriesUUID, "Documentary Show 1 сезон 1 серия", peerTubeVideoOrigin+"/videos/watch/"+seriesUUID, 3600, nil),
+				peerTubeSearchItem(peerTubeOtherUUID, "Documentary Show 1 сезон 2 серия", peerTubeVideoOrigin+"/videos/watch/"+peerTubeOtherUUID, 120, nil),
+			))
+		case strings.HasPrefix(r.URL.Path, "/api/v1/videos/"):
+			_, _ = io.WriteString(w, peerTubeDetailJSON(seriesUUID, "Documentary Show 1 сезон 1 серия",
+				[]map[string]any{
+					{"fileUrl": "https://cdn.peertube.example/series-720.mp4", "resolution": map[string]any{"id": 720, "label": "720p"}, "size": 700},
+				}, nil, nil))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, _ := newRewriteClient(t, server)
+	adapter := NewPeerTube(peerTubeSearchHost, "peertube_adapter", client)
+	adapter.SetCategories([]string{"movies", "series", "concerts", "clips"})
+
+	options, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{
+		Title: "Documentary Show", Category: "series", Season: 1, Episode: 1,
+	})
+	if err != nil {
+		t.Fatalf("series search resolve: %v", err)
+	}
+	if len(options) != 1 || options[0].PlayURL != "https://cdn.peertube.example/series-720.mp4" || !strings.Contains(options[0].Title, "сезон 1, серия 1") {
+		t.Fatalf("unexpected series options: %+v", options)
+	}
+
+	exact, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{
+		MediaID: "peertube:peertube.example:" + seriesUUID, Category: "series", Season: 1, Episode: 2,
+	})
+	if err != nil || len(exact) != 1 || !strings.Contains(exact[0].Title, "сезон 1, серия 2") {
+		t.Fatalf("exact series resolve = %+v, %v", exact, err)
+	}
+}
+
+func TestPeerTubeSepiaSearchClientCapsTLS12(t *testing.T) {
+	baseTransport := &http.Transport{}
+	client := sepiasearchHTTPClient(&http.Client{Transport: baseTransport})
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == baseTransport || tr.TLSClientConfig == nil {
+		t.Fatalf("unexpected transport: %T", client.Transport)
+	}
+	if tr.TLSClientConfig.MaxVersion != tls.VersionTLS12 || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 ||
+		!tr.DisableKeepAlives || tr.ForceAttemptHTTP2 {
+		t.Fatalf("unexpected TLS/keepalive config: %+v keepalive=%v h2=%v", tr.TLSClientConfig, tr.DisableKeepAlives, tr.ForceAttemptHTTP2)
+	}
+	if baseTransport.TLSClientConfig != nil || baseTransport.ForceAttemptHTTP2 || baseTransport.DisableKeepAlives {
+		t.Fatal("base transport must not be mutated")
+	}
+	// Custom test transports are passed through untouched.
+	custom := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("stub") })}
+	if sepiasearchHTTPClient(custom) != custom {
+		t.Fatal("custom transport must be preserved")
 	}
 }

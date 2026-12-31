@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_config.dart';
@@ -14,6 +15,7 @@ import '../localization/localization_screen.dart';
 import '../profiles/pin_dialogs.dart';
 import '../profiles/profile_controller.dart';
 import 'playback_preferences.dart';
+import 'translation_preferences.dart';
 import '../updates/update_controller.dart';
 import '../updates/update_manifest.dart';
 import '../vpn/vpn_controller.dart';
@@ -32,6 +34,7 @@ class SettingsScreen extends StatelessWidget {
     this.profileController,
     this.themeController,
     this.playbackPreferencesStore,
+    required this.translationPreferencesStore,
     this.kidsMode = false,
     this.vpnGeneratorControllerFactory,
   });
@@ -43,6 +46,7 @@ class SettingsScreen extends StatelessWidget {
   final ProfileController? profileController;
   final ThemeController? themeController;
   final PlaybackPreferencesStore? playbackPreferencesStore;
+  final TranslationPreferencesStore translationPreferencesStore;
   final bool kidsMode;
 
   /// Optional factory for tests/DI of the VPN profile generator screen.
@@ -92,6 +96,8 @@ class SettingsScreen extends StatelessWidget {
               _AppearanceCard(controller: themeController!),
               const SizedBox(height: 16),
             ],
+            _TranslationPreferencesCard(store: translationPreferencesStore),
+            const SizedBox(height: 16),
             _PlaybackPreferencesCard(store: playbackPreferencesStore),
             const SizedBox(height: 16),
             const TvSettingsCard(),
@@ -288,6 +294,138 @@ class _AppearanceCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Catalog text-translation toggle ("Каталог и перевод"). Independent of the
+/// player RU-localization (dubbing/subtitles) settings.
+class _TranslationPreferencesCard extends StatefulWidget {
+  const _TranslationPreferencesCard({required this.store});
+
+  final TranslationPreferencesStore store;
+
+  @override
+  State<_TranslationPreferencesCard> createState() =>
+      _TranslationPreferencesCardState();
+}
+
+class _TranslationPreferencesCardState
+    extends State<_TranslationPreferencesCard> {
+  bool _autoTranslate = false;
+  bool _loading = true;
+  bool _saving = false;
+  bool _loadFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _loadFailed = false;
+    });
+    try {
+      final prefs = await widget.store.load();
+      if (!mounted) return;
+      setState(() {
+        _autoTranslate = prefs.autoTranslate;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
+    }
+  }
+
+  Future<void> _setAutoTranslate(bool value) async {
+    if (_saving) return;
+    setState(() {
+      _autoTranslate = value;
+      _saving = true;
+    });
+    var saved = true;
+    try {
+      await widget.store.save(TranslationPreferences(autoTranslate: value));
+    } catch (_) {
+      saved = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (!saved) _autoTranslate = !value;
+    });
+    if (!saved) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Не удалось сохранить настройку перевода'),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return _SectionCard(
+      title: 'Каталог и перевод',
+      icon: Icons.language_outlined,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: LinearProgressIndicator(
+                key: ValueKey('settings-auto-translate-loading'),
+              ),
+            )
+          else if (_loadFailed) ...[
+            Text(
+              'Не удалось загрузить настройку перевода',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const ValueKey('settings-auto-translate-retry'),
+              onPressed: () => unawaited(_load()),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Повторить'),
+            ),
+          ] else
+            SwitchListTile(
+              key: const ValueKey('settings-auto-translate-overview'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Автоматически переводить описания иностранных источников',
+              ),
+              subtitle: const Text(
+                'Переводит описания и заголовки зарубежных источников через '
+                'встроенный переводчик Hub. RU-локализация плеера '
+                '(озвучка/субтитры) настраивается отдельно.',
+              ),
+              secondary: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : null,
+              value: _autoTranslate,
+              onChanged: _saving
+                  ? null
+                  : (value) => unawaited(_setAutoTranslate(value)),
+            ),
+        ],
       ),
     );
   }
@@ -1291,8 +1429,117 @@ class _AboutCard extends StatelessWidget {
           SelectableText('Репозиторий: ${AppConfig.repoUrl}'),
           const SizedBox(height: 4),
           SelectableText('Релизы и зеркала: ${AppConfig.releasesUrl}'),
+          const SizedBox(height: 4),
+          SelectableText(
+            'Встроенные компоненты: TorrServer MatriX.153 (GPL-3.0) — '
+            'https://github.com/YouROK/TorrServer; PocketBase v0.40.6 '
+            '(MIT) — https://github.com/pocketbase/pocketbase',
+            key: const ValueKey('about-third-party-sidecars'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('about-licenses-button'),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const _LicensesDialog(),
+              ),
+              icon: const Icon(Icons.description_outlined),
+              label: const Text('Лицензии'),
+            ),
+          ),
         ],
       ),
+    );
+  }
+}
+
+class _LicensesDialog extends StatefulWidget {
+  const _LicensesDialog();
+
+  @override
+  State<_LicensesDialog> createState() => _LicensesDialogState();
+}
+
+class _LicensesDialogState extends State<_LicensesDialog> {
+  static const String _assetPath = 'assets/licenses/THIRD_PARTY_NOTICES.md';
+
+  late Future<String> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  Future<String> _load() => rootBundle.loadString(_assetPath);
+
+  void _retry() {
+    setState(() {
+      _future = _load();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: const Text('Лицензии и сторонние компоненты'),
+      content: SizedBox(
+        width: 560,
+        height: 340,
+        child: FutureBuilder<String>(
+          future: _future,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(
+                child: CircularProgressIndicator(
+                  key: ValueKey('licenses-loading'),
+                ),
+              );
+            }
+            if (snapshot.hasError) {
+              return Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline, size: 32),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Не удалось загрузить текст лицензий',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      key: const ValueKey('licenses-retry-button'),
+                      onPressed: _retry,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              );
+            }
+            final text = snapshot.data?.trim() ?? '';
+            if (text.isEmpty) {
+              return const Center(child: Text('Файл лицензий пуст'));
+            }
+            return SingleChildScrollView(
+              key: const ValueKey('licenses-scroll'),
+              child: SelectableText(text, style: theme.textTheme.bodySmall),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('licenses-close-button'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Закрыть'),
+        ),
+      ],
     );
   }
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,6 +35,84 @@ func (f *fakeSearcher) Search(ctx context.Context, query string) ([]torrents.Res
 		}
 	}
 	return f.results, f.err
+}
+
+func TestResolverSetSearchersHotSwap(t *testing.T) {
+	first := &fakeSearcher{id: "knaben_public", results: []torrents.Result{
+		{Title: "Matrix.1999.1080p", MagnetURI: "magnet:?xt=urn:btih:1111111111111111111111111111111111111111", InfoHash: "1111111111111111111111111111111111111111", Seeders: 20},
+	}}
+	second := &fakeSearcher{id: "apibay_public", results: []torrents.Result{
+		{Title: "Matrix.1999.720p", MagnetURI: "magnet:?xt=urn:btih:2222222222222222222222222222222222222222", InfoHash: "2222222222222222222222222222222222222222", Seeders: 15, Tracker: "The Pirate Bay"},
+	}}
+	resolver := NewResolver([]torrents.Searcher{first}, nil, time.Second)
+	options, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Matrix"})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(options) != 1 || options[0].SourceID != "knaben_public:1111111111111111111111111111111111111111" {
+		t.Fatalf("unexpected initial options: %+v", options)
+	}
+	// Replacing searchers at runtime must invalidate cached results and route
+	// the same request through the new aggregator.
+	resolver.SetSearchers(second)
+	options, err = resolver.Resolve(context.Background(), ResolveRequest{Title: "Matrix"})
+	if err != nil {
+		t.Fatalf("Resolve after SetSearchers: %v", err)
+	}
+	if len(options) != 1 || options[0].SourceID != "apibay_public:2222222222222222222222222222222222222222" || options[0].ProviderName != "The Pirate Bay" {
+		t.Fatalf("unexpected hot-swapped options: %+v", options)
+	}
+	if first.calls.Load() != 1 {
+		t.Fatalf("old searcher must not be queried after swap: calls=%d", first.calls.Load())
+	}
+	// SetSearchers(nil) removes all aggregators when no balancers exist.
+	resolver.SetSearchers()
+	if _, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Matrix"}); err == nil {
+		t.Fatal("resolver without searchers/balancers must fail")
+	}
+}
+
+func TestResolverSetSearchersConcurrent(t *testing.T) {
+	first := &fakeSearcher{id: "knaben_public", results: []torrents.Result{
+		{Title: "Matrix.1999.1080p", MagnetURI: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", InfoHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Seeders: 10},
+	}}
+	second := &fakeSearcher{id: "apibay_public", results: []torrents.Result{
+		{Title: "Matrix.1999.720p", MagnetURI: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", InfoHash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Seeders: 8},
+	}}
+	resolver := NewResolver([]torrents.Searcher{first}, nil, 2*time.Second)
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				resolver.SetSearchers(first, second)
+				if (worker+i)%2 == 0 {
+					resolver.SetSearchers(second)
+				} else {
+					resolver.SetSearchers(first)
+				}
+			}
+		}(w)
+	}
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				options, err := resolver.Resolve(context.Background(), ResolveRequest{Title: "Matrix"})
+				if err != nil {
+					t.Errorf("Resolve under concurrent SetSearchers: %v", err)
+					return
+				}
+				if len(options) == 0 {
+					t.Errorf("Resolve returned no options under concurrent SetSearchers")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestResolverRanksAndDemotesLowSeeders(t *testing.T) {
@@ -306,5 +385,21 @@ func TestStreamerFailsWithoutTorrServerURL(t *testing.T) {
 	streamer := NewStreamer(NewTorrServer("", nil))
 	if _, err := streamer.Stream(context.Background(), StreamRequest{MagnetURI: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DeviceClass: "tv"}); err == nil {
 		t.Fatal("empty TORRSERVER_URL must fail")
+	}
+}
+
+func TestResolveRequestKPIDBindingAndCacheKey(t *testing.T) {
+	var req ResolveRequest
+	if err := json.Unmarshal([]byte(`{"title":"Матрица","kp_id":301}`), &req); err != nil {
+		t.Fatalf("kp_id JSON bind: %v", err)
+	}
+	if req.KPID != 301 {
+		t.Fatalf("KPID = %d, want 301", req.KPID)
+	}
+	resolver := NewResolver(nil, nil, time.Second)
+	base := resolver.cacheKey(ResolveRequest{Title: "Матрица"}, "")
+	withKP := resolver.cacheKey(ResolveRequest{Title: "Матрица", KPID: 301}, "")
+	if base == withKP {
+		t.Fatal("cache key must include kp_id")
 	}
 }

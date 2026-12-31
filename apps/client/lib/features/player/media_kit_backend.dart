@@ -7,6 +7,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../settings/playback_preferences.dart';
 import 'mpv_chapters.dart';
 import 'mpv_chapters_observer.dart';
+import 'media_proxy_policy.dart';
 import 'mpv_fps.dart';
 import 'mpv_property.dart';
 import 'playback_backend.dart';
@@ -38,6 +39,9 @@ class MediaKitBackend extends PlaybackBackend {
   double _estimatedFps = 0;
   double _containerFps = 0;
   bool _audioPassthrough = false;
+  String? _httpProxy;
+  String? _currentUrl;
+  final MpvHttpProxyTracker _httpProxyTracker = MpvHttpProxyTracker();
   double _subtitleFontSize = PlaybackPreferences.defaultSubtitleFontSize;
   double _subtitleBackgroundOpacity =
       PlaybackPreferences.defaultSubtitleBackgroundOpacity;
@@ -206,6 +210,25 @@ class MediaKitBackend extends PlaybackBackend {
   }
 
   @override
+  Future<void> setHttpProxy(String? proxyUrl) async {
+    final normalized = proxyUrl?.trim() ?? '';
+    _httpProxy = normalized.isEmpty ? null : normalized;
+    if (_closed) return;
+    await _applyHttpProxyForUrl(_currentUrl);
+  }
+
+  /// Applies mpv's global `http-proxy` only for external http(s) streams.
+  /// Local/LAN URLs (TorrServer `127.0.0.1`, embedded Hub, ...) always reset
+  /// the property to `''`. Skips the mpv call when the effective value did
+  /// not change.
+  Future<void> _applyHttpProxyForUrl(String? url) async {
+    if (!_videoEnabled || _closed) return;
+    final next = _httpProxyTracker.update(url: url, proxy: _httpProxy);
+    if (next == null) return;
+    await setMpvProperty(_player, 'http-proxy', next);
+  }
+
+  @override
   Future<void> open(
     String url, {
     Duration? startPosition,
@@ -213,6 +236,7 @@ class MediaKitBackend extends PlaybackBackend {
     String? title,
     bool autoPlay = true,
   }) async {
+    _currentUrl = url;
     _externalSubtitles.clear();
     _selectedSubtitleId = null;
     _estimatedFps = 0;
@@ -236,6 +260,7 @@ class MediaKitBackend extends PlaybackBackend {
     if (_audioPassthrough) {
       await _applyAudioPassthrough();
     }
+    await _applyHttpProxyForUrl(url);
     final media = Media(
       url,
       httpHeaders: headers,

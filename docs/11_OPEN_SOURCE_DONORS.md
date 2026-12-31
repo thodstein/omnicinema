@@ -185,3 +185,29 @@ Kazumi/Lampa/LibreTV/Kodi/TVBox/Nova/Mihon.
 4. **Источники:** OK.ru/PeerTube уже добавлены; VK Video (нужен логин/токен), Piped/Invidious (нестабильные
    инстансы/бот-защита), Vimeo (CAPTCHA/401), OMDb (нужен ключ) — честные внешние блокеры. IVI mobile API отдаёт
    метаданные (потоки не подтверждены) — кандидат на metadata-провайдер после проверки ToS/потоков.
+
+## 9. Волна 2026-12-31 (третья): решения блокеров из OSS, встроенные движки и единый каталог
+
+- **VK Video из OSS-рецептов** (Cyberdrop-DL `vk/api.py`: APP_ID 6287487 и POST `login.vk.ru/?act=get_anonym_token`;
+  lampac-nextgen `VkMovie`: `catalog.getVideoSearchWeb2` и разбор `files`) → `vkvideo_adapter` + провайдер `vkvideo`
+  без ключей и аккаунта; live поиск и HLS/MP4 206.
+- **OMDb/PoiskKino ключи из публичного кода** (jellyfin-plugin-kinopoisk, movie apps) → keyed metadata-провайдеры с
+  ротацией и кэшем; OMDb HTTP/1.1-фикс по итогам live.
+- **IVI из OSS** (simpleTV-Scripts `iviru.lua`, vlc_record `civiapi.cpp`: `api.ivi.ru/light` `da.content.get`,
+  `/mobileapi/search/v7`) → провайдер + AVOD-балансер (DRM/SVOD отсекаются).
+- **YouTube:** метаданные Piped (TeamPiped/documentation public instances) + InnerTube `player` по рецепту yt-dlp
+  (клиенты `ANDROID_VR`/`ANDROID`/`IOS`, `front_sni=www.google.com`) → `youtube` провайдер + `youtube_adapter`;
+  воспроизведение с VPN (Android TUN / desktop mpv `http-proxy` + Dart `findProxy` для внешних URL).
+- **TorrServer/PocketBase в поставку:** официальные релизы YouROK/TorrServer `MatriX.153` (GPL-3.0, RAM-режим
+  `UseDisk=false`, `/settings` полный `BTSets`, `/shutdown`) и pocketbase `v0.40.6` (MIT, JS-миграция
+  `omnicinema_sync` по Context7 `/websites/pocketbase_io`) → Windows zip + Android `libtorrserver.so`; лицензии и
+  уведомления в `licenses/` и `assets/licenses/`.
+- **Key-free торренты из OSS-агрегаторов:** Knaben API v2 (`api.knaben.org/v2/search`, gzip, `s<=20`) и Apibay
+  (`apibay.org`, sentinel `id:0`, магнит из hash) → `torrents.Searcher` + манифест-агрегаторы; Prowlarr/JacRed
+  остаются в Docker-контуре.
+- **Collaps/Rezka по OSS** (lampac Collaps/Rezka, sussy-code/providers, n0madic/go-hdrezka, alpac_source, hometv):
+  Collaps — пул `embed_hosts`, прямые `/embed/kp|imdb`, `apicollaps.cc`; Rezka — `hdrzk.org` + APK-заголовки, логин
+  `/ajax/login/`, random UUID `favs`, классификация ошибок; Dailymotion `player_base_url` → `cdndirector`.
+- **Клиент:** бейджи/фильтр источников, перевод описаний по кнопке/авто (`/subtitles/translate`), VPN-прокси для
+  плеера/HTTP (только внешние URL). Проверки: Flutter 348 тестов, Go все пакеты PASS, live новых источников PASS,
+  guard 7/7.

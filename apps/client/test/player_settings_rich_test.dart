@@ -15,6 +15,7 @@ import 'package:omnicinema/features/localization/localization_controller.dart';
 import 'package:omnicinema/features/localization/localization_models.dart';
 import 'package:omnicinema/features/player/player_controller.dart';
 import 'package:omnicinema/features/settings/playback_preferences.dart';
+import 'package:omnicinema/features/settings/translation_preferences.dart';
 import 'package:omnicinema/features/settings/settings_screen.dart';
 import 'package:omnicinema/features/updates/update_controller.dart';
 import 'package:omnicinema/features/updates/update_installer.dart';
@@ -290,6 +291,7 @@ Future<void> _pumpSettings(
           vpnController: vpn,
           accountController: account,
           playbackPreferencesStore: store,
+          translationPreferencesStore: MemoryTranslationPreferencesStore(),
           themeController: themeController,
         ),
       ),

@@ -239,8 +239,13 @@ func TestOKRuParsesSearchPropsWithoutRenderedCards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("props-only resolve: %v", err)
 	}
-	if len(options) != 2 {
-		t.Fatalf("props-only options = %d, want 2: %+v", len(options), options)
+	// resolveCandidates returns the first non-empty candidate result early
+	// (cancelling the rest), so only one of the two matched cards resolves.
+	if len(options) != 1 {
+		t.Fatalf("props-only options = %d, want 1 (first non-empty candidate): %+v", len(options), options)
+	}
+	if options[0].SourceID != "okru_adapter:2510709590684:hls" && options[0].SourceID != "okru_adapter:888:hls" {
+		t.Fatalf("unexpected option source: %+v", options[0])
 	}
 	mu.Lock()
 	requested := append([]string(nil), detailIDs...)

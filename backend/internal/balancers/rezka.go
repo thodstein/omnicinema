@@ -2,10 +2,12 @@ package balancers
 
 import (
 	"context"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/thodstein/omnicinema/backend/internal/release"
@@ -24,25 +27,58 @@ import (
 )
 
 // Rezka is a balancer adapter for HDrezka/Rezka HTML pages and the
-// /ajax/get_cdn_series/ endpoint (verified against lampac-nextgen Rezka module).
-// base_url, mirrors, cookie env and mirror_auto_resolve are declarative.
+// /ajax/get_cdn_series/ endpoint (verified against lampac-nextgen Rezka module
+// and the HDrezka Android app v2.2.5 HTTP profile). base_url, mirrors,
+// app_headers_hosts, login_env/password_env and cookie env are declarative.
 type Rezka struct {
-	id         string
-	baseURL    []string
-	cookie     string
-	http       *http.Client
-	categories []string
+	id              string
+	baseURL         []string
+	cookie          string
+	loginName       string
+	loginPassword   string
+	appHeadersHosts map[string]bool
+	http            *http.Client
+	categories      []string
 
 	anubisMu     sync.Mutex
 	anubisPrimed time.Time
+
+	baseMu        sync.Mutex
+	preferredBase int
+
+	loginMu  sync.Mutex
+	loggedIn map[string]bool
 }
 
-// NewRezka creates a Rezka balancer adapter. The first baseURL is primary,
-// mirrors are tried on network/5xx failures when mirror_auto_resolve is on.
-func NewRezka(baseURL string, mirrors []string, cookie, id string, httpClient *http.Client) *Rezka {
-	if strings.TrimSpace(id) == "" {
+// RezkaOptions declares the manifest-driven Rezka configuration.
+type RezkaOptions struct {
+	BaseURL         string
+	Mirrors         []string
+	Cookie          string
+	Login           string
+	Password        string
+	AppHeadersHosts []string
+	ID              string
+	HTTP            *http.Client
+}
+
+const (
+	rezkaBrowserUA    = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	rezkaAPKUserAgent = "Mozilla/5.0 (Linux; Android 14; samsung) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	rezkaAPKVersion   = "2.2.5"
+	rezkaAPKPackage   = "com.falcofemoralis.hdrezkaapp"
+	rezkaAPKCookies   = "hdmbbs=1; dle_user_taken=1; allowed_comments=1; _ym_isad=1; _ym_visorc=b; dle_newpm=0"
+	rezkaAnubisAPI    = "/.within.website/x/cmd/anubis/api/pass-challenge"
+)
+
+// NewRezkaWithOptions creates a Rezka balancer adapter from the full manifest
+// entry (mirrors, APK-header hosts and account env credentials included).
+func NewRezkaWithOptions(opts RezkaOptions) *Rezka {
+	id := strings.TrimSpace(opts.ID)
+	if id == "" {
 		id = "rezka_adapter"
 	}
+	httpClient := opts.HTTP
 	if httpClient == nil {
 		httpClient = &http.Client{}
 	}
@@ -53,7 +89,7 @@ func NewRezka(baseURL string, mirrors []string, cookie, id string, httpClient *h
 		httpClient = &cloned
 	}
 	var bases []string
-	for _, candidate := range append([]string{baseURL}, mirrors...) {
+	for _, candidate := range append([]string{opts.BaseURL}, opts.Mirrors...) {
 		trimmed := strings.TrimRight(strings.TrimSpace(candidate), "/")
 		if trimmed == "" {
 			continue
@@ -69,17 +105,55 @@ func NewRezka(baseURL string, mirrors []string, cookie, id string, httpClient *h
 			bases = append(bases, trimmed)
 		}
 	}
-	return &Rezka{id: id, baseURL: bases, cookie: strings.TrimSpace(cookie), http: httpClient}
+	base := ""
+	if len(bases) > 0 {
+		base = bases[0]
+	}
+	// Redirect guard: upstream redirects must never reach local/private hosts.
+	httpClient = newRedirectValidatingClient(httpClient, base)
+	adapter := &Rezka{
+		id:              id,
+		baseURL:         bases,
+		cookie:          strings.TrimSpace(opts.Cookie),
+		loginName:       strings.TrimSpace(opts.Login),
+		loginPassword:   strings.TrimSpace(opts.Password),
+		appHeadersHosts: normalizeRezkaHosts(opts.AppHeadersHosts),
+		http:            httpClient,
+		loggedIn:        map[string]bool{},
+	}
+	// Prefer an APK-header mirror first when configured: the plain web hosts
+	// are usually the login portal for anonymous clients.
+	if adapter.preferredBase == 0 {
+		for i, base := range bases {
+			if adapter.isAppHost(hostFromBase(base)) {
+				adapter.preferredBase = i
+				break
+			}
+		}
+	}
+	return adapter
+}
+
+// NewRezka keeps the legacy constructor used by existing callers/tests.
+func NewRezka(baseURL string, mirrors []string, cookie, id string, httpClient *http.Client) *Rezka {
+	return NewRezkaWithOptions(RezkaOptions{
+		BaseURL: baseURL,
+		Mirrors: mirrors,
+		Cookie:  cookie,
+		ID:      id,
+		HTTP:    httpClient,
+	})
 }
 
 // ID implements streams.Balancer.
 func (r *Rezka) ID() string { return r.id }
 
-// AppliesTo restricts Rezka to movie/series/dorama/kids requests.
+// SetCategories applies the declarative categories from the manifest.
 func (r *Rezka) SetCategories(categories []string) {
 	r.categories = normalizeCategories(categories)
 }
 
+// AppliesTo restricts Rezka to movie/series/dorama/kids requests.
 func (r *Rezka) AppliesTo(req streams.ResolveRequest) bool {
 	if len(r.categories) > 0 {
 		return categoryAllows(req, r.categories...)
@@ -153,6 +227,11 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 	form.Set("id", itemID)
 	form.Set("translator_id", translatorID)
 	favs := firstMatch(reRezkaFavs, page)
+	if favs == "" {
+		// The Android app sends a random UUID when ctrl_favs is absent from
+		// the page (new mirrors omit the hidden input).
+		favs = randomUUIDv4()
+	}
 	if action == "get_movie" {
 		form.Set("is_camrip", "0")
 		form.Set("is_ads", "0")
@@ -173,6 +252,8 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 		return nil, fmt.Errorf("rezka: ajax HTTP %d", status)
 	}
 	var payload struct {
+		Success  json.RawMessage `json:"success"`
+		Message  string          `json:"message"`
 		URL      json.RawMessage `json:"url"`
 		Subtitle json.RawMessage `json:"subtitle"`
 	}
@@ -188,6 +269,9 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 		_ = json.Unmarshal(payload.Subtitle, &subtitle)
 	}
 	if strings.TrimSpace(encoded) == "" || strings.Contains(strings.ToLower(encoded), "false") {
+		if message := sanitizeRezkaMessage(payload.Message); message != "" {
+			return nil, fmt.Errorf("rezka: ajax: %s", message)
+		}
 		return nil, fmt.Errorf("rezka: ajax не вернул ссылку на поток")
 	}
 	decoded := decodeRezkaStream(encoded)
@@ -205,6 +289,11 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 		if !isPlayableURL(link.url) {
 			continue
 		}
+		validated, validateErr := validateEmbedURL(link.url, r.primaryBase())
+		if validateErr != nil {
+			continue
+		}
+		link.url = validated
 		sourceID := fmt.Sprintf("%s:rezka:%s:%s", r.id, itemID, translatorID)
 		if episode > 0 {
 			sourceID += fmt.Sprintf(":s%d:e%d", season, episode)
@@ -227,12 +316,301 @@ func (r *Rezka) primaryBase() string {
 	return r.baseURL[0]
 }
 
+func (r *Rezka) baseOrder() []int {
+	r.baseMu.Lock()
+	defer r.baseMu.Unlock()
+	n := len(r.baseURL)
+	out := make([]int, 0, n)
+	if n == 0 {
+		return out
+	}
+	start := r.preferredBase
+	if start < 0 || start >= n {
+		start = 0
+	}
+	for i := 0; i < n; i++ {
+		out = append(out, (start+i)%n)
+	}
+	return out
+}
+
+func (r *Rezka) setPreferredBase(idx int) {
+	r.baseMu.Lock()
+	r.preferredBase = idx
+	r.baseMu.Unlock()
+}
+
+func hostFromBase(base string) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return ""
+	}
+	if !strings.Contains(base, "://") {
+		base = "https://" + base
+	}
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	return normalizeTargetHost(parsed.Hostname())
+}
+
+func normalizeRezkaHosts(hosts []string) map[string]bool {
+	out := make(map[string]bool, len(hosts))
+	for _, raw := range hosts {
+		host := strings.TrimSpace(raw)
+		if host == "" {
+			continue
+		}
+		if strings.Contains(host, "://") || strings.Contains(host, "/") {
+			host = hostFromBase(host)
+		}
+		host = normalizeTargetHost(host)
+		if host != "" {
+			out[host] = true
+		}
+	}
+	return out
+}
+
+func (r *Rezka) isAppHost(host string) bool {
+	if len(r.appHeadersHosts) == 0 {
+		return false
+	}
+	return r.appHeadersHosts[normalizeTargetHost(host)]
+}
+
+func (r *Rezka) hasLoginCreds() bool {
+	return r.loginName != "" && r.loginPassword != ""
+}
+
+func rezkaBaseKey(base string) string {
+	return strings.ToLower(strings.TrimRight(strings.TrimSpace(base), "/"))
+}
+
+func (r *Rezka) invalidateLogin(base string) {
+	r.loginMu.Lock()
+	delete(r.loggedIn, rezkaBaseKey(base))
+	r.loginMu.Unlock()
+}
+
+// login authenticates the adapter's account on a single mirror. It posts the
+// Android app login form (/ajax/login/) and relies on the cookie jar to keep
+// PHPSESSID + dle_user_id/dle_password. The password never appears in errors.
+func (r *Rezka) login(ctx context.Context, base string) error {
+	if !r.hasLoginCreds() {
+		return fmt.Errorf("rezka: не заданы логин/пароль аккаунта (REZKA_LOGIN/REZKA_PASSWORD)")
+	}
+	key := rezkaBaseKey(base)
+	r.loginMu.Lock()
+	defer r.loginMu.Unlock()
+	if r.loggedIn[key] {
+		return nil
+	}
+	trimmedBase := strings.TrimRight(base, "/")
+	form := url.Values{}
+	form.Set("login_name", r.loginName)
+	form.Set("login_password", r.loginPassword)
+	form.Set("login_not_save", "0")
+	target := trimmedBase + "/ajax/login/"
+	status, body, err := r.doRequest(ctx, http.MethodPost, target, form, trimmedBase+"/", true)
+	if err != nil {
+		var portal *rezkaPortalError
+		if errors.As(err, &portal) {
+			return portal
+		}
+		msg := err.Error()
+		msg = strings.ReplaceAll(msg, r.loginPassword, "***")
+		msg = strings.ReplaceAll(msg, r.loginName, "***")
+		return fmt.Errorf("rezka: вход не выполнен: %s", msg)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("rezka: вход не выполнен: HTTP %d", status)
+	}
+	if !rezkaLoginSucceeded([]byte(body)) {
+		message := sanitizeRezkaMessage(rezkaResponseMessage([]byte(body)))
+		message = strings.ReplaceAll(message, r.loginPassword, "***")
+		message = strings.ReplaceAll(message, r.loginName, "***")
+		if message == "" {
+			message = "некорректный ответ сервера"
+		}
+		return &rezkaAuthError{Message: message}
+	}
+	r.loggedIn[key] = true
+	return nil
+}
+
+func rezkaLoginSucceeded(body []byte) bool {
+	var payload struct {
+		Success json.RawMessage `json:"success"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return false
+	}
+	return rezkaJSONBool(payload.Success)
+}
+
+func rezkaJSONBool(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return false
+	}
+	var flag bool
+	if json.Unmarshal(raw, &flag) == nil {
+		return flag
+	}
+	var number json.Number
+	if json.Unmarshal(raw, &number) == nil {
+		return number.String() != "0" && number.String() != ""
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		switch strings.ToLower(strings.TrimSpace(text)) {
+		case "true", "1", "yes":
+			return true
+		}
+	}
+	return false
+}
+
+func rezkaResponseMessage(body []byte) string {
+	var payload struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ""
+	}
+	return firstNonEmpty(payload.Message, payload.Error)
+}
+
+func sanitizeRezkaMessage(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	raw = html.UnescapeString(reRezkaTagStrip.ReplaceAllString(raw, " "))
+	raw = strings.Join(strings.Fields(raw), " ")
+	if len([]rune(raw)) > 200 {
+		raw = string([]rune(raw)[:200])
+	}
+	return raw
+}
+
+type rezkaAuthError struct {
+	Message string
+}
+
+func (e *rezkaAuthError) Error() string {
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = "неверные учётные данные"
+	}
+	return "rezka: вход не выполнен: " + msg
+}
+
+type rezkaPortalError struct {
+	Base     string
+	Location string
+}
+
+func (e *rezkaPortalError) Error() string {
+	host := ""
+	if location := strings.TrimSpace(e.Location); location != "" {
+		if parsed, err := url.Parse(location); err == nil && parsed.Host != "" {
+			host = parsed.Host
+		}
+	}
+	if host == "" {
+		host = hostFromBase(e.Base)
+	}
+	if host == "" {
+		return "rezka: требуется вход в аккаунт (login-портал)"
+	}
+	return fmt.Sprintf("rezka: требуется вход в аккаунт (%s login-портал)", host)
+}
+
+type rezkaForbiddenError struct {
+	Base      string
+	IPBlocked bool
+}
+
+func (e *rezkaForbiddenError) Error() string {
+	if e.IPBlocked {
+		return "rezka: доступ ограничен по IP/VPN (403/105)"
+	}
+	return "rezka: HTTP 403 (возможно, требуется вход в аккаунт)"
+}
+
+type rezkaSessionError struct{}
+
+func (e *rezkaSessionError) Error() string {
+	return "rezka: сессия истекла — задайте REZKA_LOGIN/REZKA_PASSWORD или REZKA_COOKIE"
+}
+
+var reRezkaLoginTitle = regexp.MustCompile(`(?is)<title>[^<]*вход[^<]*</title>`)
+
+// isRezkaLoginPage detects the login-portal page (hdrezka.sb) so it is never
+// parsed as a film/series page.
+func isRezkaLoginPage(body string) bool {
+	if body == "" {
+		return false
+	}
+	if reRezkaLoginTitle.MatchString(body) {
+		return true
+	}
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "вход на hdrezka") {
+		return true
+	}
+	if strings.Contains(lower, `name="login_name"`) && strings.Contains(lower, `name="login_password"`) {
+		if !strings.Contains(lower, "data-translator_id") && !strings.Contains(lower, `id="ctrl_favs"`) &&
+			!strings.Contains(lower, "b-content__inline_item") &&
+			(strings.Contains(lower, "login_not_save") || strings.Contains(lower, `action="/ajax/login/"`) || strings.Contains(lower, "вход")) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRezkaAccessBlocked(body string) bool {
+	lower := strings.ToLower(body)
+	if !strings.Contains(lower, "ошибка доступа") {
+		return false
+	}
+	return strings.Contains(lower, "105") || strings.Contains(lower, "403")
+}
+
+func isRezkaSessionExpired(body string) bool {
+	// Keep the check to short JSON/error bodies: full pages may embed JS
+	// strings with similar wording.
+	if len(body) > 8192 {
+		return false
+	}
+	lower := strings.ToLower(body)
+	return strings.Contains(lower, "сессия истекла") ||
+		strings.Contains(lower, "время сессии истекло") ||
+		strings.Contains(lower, "session expired") ||
+		strings.Contains(lower, "session has expired")
+}
+
 func ajaxBasePath(base, path string) string {
 	base = strings.TrimRight(base, "/")
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
 		return path
 	}
 	return base + "/" + strings.TrimLeft(path, "/")
+}
+
+func refererForBase(referer, base, primary string) string {
+	referer = strings.TrimSpace(referer)
+	if referer == "" {
+		return strings.TrimRight(base, "/") + "/"
+	}
+	if primary != "" && strings.HasPrefix(referer, primary) {
+		return strings.TrimRight(base, "/") + strings.TrimPrefix(referer, primary)
+	}
+	return referer
 }
 
 var (
@@ -488,11 +866,15 @@ type rezkaLink struct {
 	url     string
 }
 
+var (
+	reRezkaLinkEntry = regexp.MustCompile(`\[([^\]]+)\]([^,\[]+)`)
+	reRezkaLinkURL   = regexp.MustCompile(`https?://[^\[\n\r, ]+`)
+)
+
 func parseRezkaLinks(decoded string) []rezkaLink {
-	reAny := regexp.MustCompile(`\[([^\]]+)\]([^,\[]+)`)
 	var out []rezkaLink
 	seen := map[string]bool{}
-	for _, match := range reAny.FindAllStringSubmatch(decoded, -1) {
+	for _, match := range reRezkaLinkEntry.FindAllStringSubmatch(decoded, -1) {
 		label := strings.TrimSpace(match[1])
 		value := match[2]
 		if strings.Contains(label, "mp4") || strings.Contains(label, "hls") || strings.Contains(label, "dash") {
@@ -505,7 +887,7 @@ func parseRezkaLinks(decoded string) []rezkaLink {
 				continue
 			}
 		}
-		urlMatch := regexp.MustCompile(`https?://[^\[\n\r, ]+`).FindString(value)
+		urlMatch := reRezkaLinkURL.FindString(value)
 		if urlMatch == "" {
 			continue
 		}
@@ -606,19 +988,6 @@ func decodeLegacyBase64(raw string) (string, error) {
 	return string(data), nil
 }
 
-func (r *Rezka) get(ctx context.Context, rawURL, accept string) (string, error) {
-	base, body, status, err := r.request(ctx, http.MethodGet, rawURL, nil, r.primaryBase()+"/", false)
-	_ = base
-	if err != nil {
-		return "", err
-	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("rezka: %s HTTP %d", rawURL, status)
-	}
-	_ = accept
-	return body, nil
-}
-
 func sitePath(rawURL string) string {
 	rawURL = strings.TrimSpace(rawURL)
 	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
@@ -639,11 +1008,6 @@ func sitePath(rawURL string) string {
 	return rawURL
 }
 
-const (
-	rezkaBrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	rezkaAnubisAPI = "/.within.website/x/cmd/anubis/api/pass-challenge"
-)
-
 var reAnubisChallenge = regexp.MustCompile(`(?s)<script[^>]*id="anubis_challenge"[^>]*>(.*?)</script>`)
 
 type anubisChallengeDoc struct {
@@ -659,10 +1023,25 @@ type anubisChallengeDoc struct {
 	} `json:"challenge"`
 }
 
+const (
+	// maxAnubisDifficulty bounds the proof-of-work work unit: 6 leading hex
+	// zeros already need ~16.7M sha256 attempts on average, anything above
+	// would stall the resolve pipeline instead of failing fast.
+	maxAnubisDifficulty    = 6
+	rezkaAnubisSolveBudget = 5 * time.Second
+	rezkaAnubisIterations  = 20_000_000
+	rezkaAnubisCheckEvery  = 2048
+)
+
 // solveAnubisChallenge parses the Anubis proof-of-work challenge page and
 // returns the solution parameters for pass-challenge (fast algorithm:
 // hex(sha256(randomData + nonce)) with the configured leading zero nibbles).
-func solveAnubisChallenge(html string, elapsed time.Duration) (id, nonce, response string, err error) {
+// The solver respects ctx cancellation and a bounded budget (elapsed, or
+// rezkaAnubisSolveBudget when elapsed <= 0).
+func solveAnubisChallenge(ctx context.Context, html string, elapsed time.Duration) (id, nonce, response string, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	match := reAnubisChallenge.FindStringSubmatch(html)
 	if len(match) != 2 {
 		return "", "", "", fmt.Errorf("anubis: challenge not found")
@@ -681,36 +1060,117 @@ func solveAnubisChallenge(html string, elapsed time.Duration) (id, nonce, respon
 	if difficulty <= 0 {
 		difficulty = doc.Rules.Difficulty
 	}
-	if difficulty < 0 || difficulty > 16 {
+	if difficulty < 0 {
 		return "", "", "", fmt.Errorf("anubis: unsupported difficulty %d", difficulty)
 	}
+	if difficulty > maxAnubisDifficulty {
+		return "", "", "", fmt.Errorf("anubis: слишком высокая сложность %d", difficulty)
+	}
+	budget := elapsed
+	if budget <= 0 {
+		budget = rezkaAnubisSolveBudget
+	}
+	deadline := time.Now().Add(budget)
 	prefix := strings.Repeat("0", difficulty)
 	sum := sha256.New()
-	limit := 20_000_000
-	for n := 0; n < limit; n++ {
+	for n := 0; n < rezkaAnubisIterations; n++ {
+		if n%rezkaAnubisCheckEvery == 0 {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", "", "", ctxErr
+			}
+			if time.Now().After(deadline) {
+				return "", "", "", fmt.Errorf("anubis: превышен лимит времени решения")
+			}
+		}
 		nonce = strconv.Itoa(n)
 		sum.Reset()
 		_, _ = sum.Write([]byte(doc.Challenge.RandomData))
 		_, _ = sum.Write([]byte(nonce))
 		response = hex.EncodeToString(sum.Sum(nil))
 		if strings.HasPrefix(response, prefix) {
-			_ = elapsed
 			return doc.Challenge.ID, nonce, response, nil
 		}
 	}
 	return "", "", "", fmt.Errorf("anubis: solution not found")
 }
 
+// mergeRezkaCookies merges cookie strings ("a=1; b=2") preserving order; later
+// values override earlier ones with the same name (env cookie over APK
+// defaults, jar cookies appended afterwards by net/http).
+func mergeRezkaCookies(parts ...string) string {
+	type cookiePair struct{ name, value string }
+	var pairs []cookiePair
+	index := map[string]int{}
+	for _, part := range parts {
+		for _, segment := range strings.Split(part, ";") {
+			segment = strings.TrimSpace(segment)
+			if segment == "" {
+				continue
+			}
+			eq := strings.Index(segment, "=")
+			if eq <= 0 {
+				continue
+			}
+			name := strings.TrimSpace(segment[:eq])
+			value := strings.TrimSpace(segment[eq+1:])
+			if name == "" {
+				continue
+			}
+			if i, ok := index[name]; ok {
+				pairs[i].value = value
+				continue
+			}
+			index[name] = len(pairs)
+			pairs = append(pairs, cookiePair{name: name, value: value})
+		}
+	}
+	out := make([]string, 0, len(pairs))
+	for _, pair := range pairs {
+		out = append(out, pair.name+"="+pair.value)
+	}
+	return strings.Join(out, "; ")
+}
+
+var rezkaUUIDCounter atomic.Uint64
+
+// randomUUIDv4 returns a random RFC 4122 version 4 UUID for the favs form
+// field when the page does not carry ctrl_favs.
+func randomUUIDv4() string {
+	var b [16]byte
+	if _, err := crand.Read(b[:]); err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d-%d", time.Now().UnixNano(), rezkaUUIDCounter.Add(1))))
+		copy(b[:], sum[:16])
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// doRequest performs a single HTTP request with either the browser profile or
+// the HDrezka Android app profile (for app_headers_hosts), merging the APK
+// static cookies, the env cookie and the cookie jar. Redirects into a login
+// portal are stopped via a per-request CheckRedirect policy.
 func (r *Rezka) doRequest(ctx context.Context, method, target string, form url.Values, referer string, xhr bool) (int, string, error) {
 	var bodyReader io.Reader
-	if method == http.MethodPost {
+	if method == http.MethodPost && form != nil {
 		bodyReader = strings.NewReader(form.Encode())
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, bodyReader)
 	if err != nil {
 		return 0, "", err
 	}
-	req.Header.Set("User-Agent", rezkaBrowserUA)
+	parsedTarget, _ := url.Parse(target)
+	appHost := false
+	targetHost := ""
+	if parsedTarget != nil {
+		targetHost = normalizeTargetHost(parsedTarget.Hostname())
+		appHost = r.isAppHost(targetHost)
+	}
+	userAgent := rezkaBrowserUA
+	if appHost {
+		userAgent = rezkaAPKUserAgent
+	}
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
 	req.Header.Set("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
 	req.Header.Set("Cache-Control", "no-cache")
@@ -719,24 +1179,42 @@ func (r *Rezka) doRequest(ctx context.Context, method, target string, form url.V
 	if referer != "" {
 		req.Header.Set("Referer", referer)
 	}
+	if appHost {
+		req.Header.Set("X-Hdrezka-Android-App", "1")
+		req.Header.Set("X-Hdrezka-Android-App-Version", rezkaAPKVersion)
+		if xhr {
+			req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		} else {
+			req.Header.Set("X-Requested-With", rezkaAPKPackage)
+		}
+	}
 	if xhr {
 		req.Header.Set("Accept", "application/json, text/javascript, */*; q=0.01")
-		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		if !appHost {
+			req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		}
 		req.Header.Set("Pragma", "no-cache")
 		req.Header.Set("Sec-Fetch-Dest", "empty")
 		req.Header.Set("Sec-Fetch-Mode", "cors")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		if parsed, perr := url.Parse(target); perr == nil && parsed.Scheme != "" {
-			req.Header.Set("Origin", parsed.Scheme+"://"+parsed.Host)
+		if parsedTarget != nil && parsedTarget.Scheme != "" {
+			req.Header.Set("Origin", parsedTarget.Scheme+"://"+parsedTarget.Host)
 		}
 		if method == http.MethodPost {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
 		}
 	}
-	if r.cookie != "" {
-		req.Header.Set("Cookie", r.cookie)
+	var cookieHeader string
+	if appHost {
+		cookieHeader = mergeRezkaCookies(rezkaAPKCookies, r.cookie)
+	} else {
+		cookieHeader = mergeRezkaCookies(r.cookie)
 	}
-	resp, err := r.http.Do(req)
+	if cookieHeader != "" {
+		req.Header.Set("Cookie", cookieHeader)
+	}
+	client := r.clientForHost(targetHost)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -748,17 +1226,58 @@ func (r *Rezka) doRequest(ctx context.Context, method, target string, form url.V
 	return resp.StatusCode, string(data), nil
 }
 
+// clientForHost returns a shallow client clone that refuses redirects into a
+// login portal (path /login or a host outside the configured mirrors).
+func (r *Rezka) clientForHost(originalHost string) *http.Client {
+	cloned := *r.http
+	baseHosts := map[string]bool{}
+	for _, base := range r.baseURL {
+		if host := hostFromBase(base); host != "" {
+			baseHosts[host] = true
+		}
+	}
+	previous := r.http.CheckRedirect
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("rezka: слишком много редиректов")
+		}
+		if req.URL == nil {
+			return errors.New("rezka: некорректный редирект")
+		}
+		location := req.URL.String()
+		targetHost := normalizeTargetHost(req.URL.Hostname())
+		if strings.Contains(strings.ToLower(req.URL.Path), "/login") {
+			return &rezkaPortalError{Base: originalHost, Location: location}
+		}
+		if targetHost != originalHost && !baseHosts[targetHost] {
+			return &rezkaPortalError{Base: originalHost, Location: location}
+		}
+		if previous != nil {
+			return previous(req, via)
+		}
+		return nil
+	}
+	return &cloned
+}
+
 func (r *Rezka) solveAnubis(ctx context.Context, base, html string) error {
-	id, nonce, response, err := solveAnubisChallenge(html, 0)
+	started := time.Now()
+	id, nonce, response, err := solveAnubisChallenge(ctx, html, 0)
 	if err != nil {
 		return err
+	}
+	// Anubis expects a positive elapsed-time marker; report the measured solve
+	// duration in milliseconds with a small floor.
+	elapsedMS := time.Since(started).Milliseconds()
+	if elapsedMS < 10 {
+		elapsedMS = 10
 	}
 	params := url.Values{
 		"id":          {id},
 		"response":    {response},
 		"nonce":       {nonce},
 		"redir":       {"/"},
-		"elapsedTime": {strconv.Itoa(10)},
+		"elapsedTime": {strconv.FormatInt(elapsedMS, 10)},
 	}
 	passURL := strings.TrimRight(base, "/") + rezkaAnubisAPI + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, passURL, nil)
@@ -797,48 +1316,181 @@ func (r *Rezka) ensureAnubis(ctx context.Context) {
 	}
 }
 
-// request performs GET/POST across the primary base and mirrors. It retries
-// the next mirror on transport errors or 5xx/429/403 responses.
+type rezkaBaseResult struct {
+	body   string
+	status int
+}
+
+// request performs GET/POST across the primary base and mirrors, preferring
+// the last working mirror. Auth-required responses trigger one transparent
+// login (when REZKA_LOGIN/REZKA_PASSWORD are configured) and then retry the
+// same mirror; portal/403/session errors follow the mirror fallback chain.
 func (r *Rezka) request(ctx context.Context, method, path string, form url.Values, referer string, xhr bool) (string, string, int, error) {
 	if len(r.baseURL) == 0 {
 		return "", "", 0, fmt.Errorf("rezka: нет base_url")
 	}
 	path = sitePath(path)
 	var lastErr error
+	var portalErr *rezkaPortalError
+	var ipErr *rezkaForbiddenError
+	var sessionErr *rezkaSessionError
 	var lastStatus int
-	for _, base := range r.baseURL {
-		target := ajaxBasePath(base, path)
-		var data string
-		var status int
-		var err error
-		for attempt := 0; attempt < 2; attempt++ {
-			status, data, err = r.doRequest(ctx, method, target, form, referer, xhr)
-			if err != nil {
-				break
+	for _, idx := range r.baseOrder() {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return "", "", lastStatus, lastErr
 			}
-			if !strings.Contains(data, "anubis_challenge") {
-				break
-			}
-			if solveErr := r.solveAnubis(ctx, base, data); solveErr != nil {
-				err = solveErr
-				break
-			}
+			return "", "", lastStatus, err
 		}
-		if err != nil {
+		base := r.baseURL[idx]
+		baseReferer := refererForBase(referer, base, r.primaryBase())
+		result, err := r.requestOnBase(ctx, base, method, path, form, baseReferer, xhr)
+		if err == nil {
+			r.setPreferredBase(idx)
+			return base, result.body, result.status, nil
+		}
+		if result.status != 0 {
+			lastStatus = result.status
+		}
+		var authErr *rezkaAuthError
+		if errors.As(err, &authErr) {
+			// Wrong credentials cannot be fixed by another mirror.
+			return "", "", lastStatus, authErr
+		}
+		var portal *rezkaPortalError
+		var forbidden *rezkaForbiddenError
+		var expired *rezkaSessionError
+		switch {
+		case errors.As(err, &portal):
+			portalErr = portal
 			lastErr = err
-			continue
+		case errors.As(err, &forbidden):
+			if forbidden.IPBlocked {
+				ipErr = forbidden
+			}
+			lastErr = err
+		case errors.As(err, &expired):
+			sessionErr = expired
+			lastErr = err
+		default:
+			lastErr = err
 		}
-		lastStatus = status
-		if status == http.StatusForbidden || status == http.StatusTooManyRequests || status >= 500 {
-			lastErr = fmt.Errorf("rezka: %s HTTP %d", target, status)
-			continue
+	}
+	switch {
+	case ipErr != nil:
+		return "", "", lastStatus, ipErr
+	case sessionErr != nil:
+		return "", "", lastStatus, sessionErr
+	case portalErr != nil:
+		return "", "", lastStatus, portalErr
+	case lastErr != nil:
+		return "", "", lastStatus, lastErr
+	default:
+		return "", "", lastStatus, fmt.Errorf("rezka: HTTP %d", lastStatus)
+	}
+}
+
+func (r *Rezka) requestOnBase(ctx context.Context, base, method, path string, form url.Values, referer string, xhr bool) (rezkaBaseResult, error) {
+	target := ajaxBasePath(base, path)
+	var result rezkaBaseResult
+	loginRetried := false
+	for attempt := 0; attempt < 4; attempt++ {
+		status, data, err := r.fetchWithAnubis(ctx, base, method, target, form, referer, xhr)
+		if err != nil {
+			var portal *rezkaPortalError
+			if errors.As(err, &portal) {
+				if r.hasLoginCreds() && !loginRetried {
+					r.invalidateLogin(base)
+					if loginErr := r.login(ctx, base); loginErr != nil {
+						return result, loginErr
+					}
+					loginRetried = true
+					continue
+				}
+				return result, portal
+			}
+			return result, err
 		}
-		return base, data, status, nil
+		result = rezkaBaseResult{body: data, status: status}
+
+		// Login portal served as a regular page: never parse it as content.
+		if isRezkaLoginPage(data) {
+			if r.hasLoginCreds() && !loginRetried {
+				r.invalidateLogin(base)
+				if loginErr := r.login(ctx, base); loginErr != nil {
+					return result, loginErr
+				}
+				loginRetried = true
+				continue
+			}
+			return result, &rezkaPortalError{Base: base}
+		}
+
+		// AJAX/JSON "session expired" (may arrive as HTTP 200 or 403).
+		if isRezkaSessionExpired(data) {
+			if r.hasLoginCreds() && !loginRetried {
+				r.invalidateLogin(base)
+				if loginErr := r.login(ctx, base); loginErr != nil {
+					return result, loginErr
+				}
+				loginRetried = true
+				continue
+			}
+			return result, &rezkaSessionError{}
+		}
+
+		// HTTP 403: distinguish geo/IP block (105/403) from auth-required.
+		if status == http.StatusForbidden {
+			if isRezkaAccessBlocked(data) {
+				return result, &rezkaForbiddenError{Base: base, IPBlocked: true}
+			}
+			if r.hasLoginCreds() && !loginRetried {
+				r.invalidateLogin(base)
+				if loginErr := r.login(ctx, base); loginErr != nil {
+					return result, loginErr
+				}
+				loginRetried = true
+				continue
+			}
+			return result, &rezkaForbiddenError{Base: base}
+		}
+
+		// 405 on the AJAX endpoint is the login portal answering the request.
+		if status == http.StatusMethodNotAllowed && (xhr || strings.Contains(path, "/ajax/")) {
+			if r.hasLoginCreds() && !loginRetried {
+				r.invalidateLogin(base)
+				if loginErr := r.login(ctx, base); loginErr != nil {
+					return result, loginErr
+				}
+				loginRetried = true
+				continue
+			}
+			return result, &rezkaPortalError{Base: base}
+		}
+
+		if status == http.StatusTooManyRequests || status >= 500 {
+			return result, fmt.Errorf("rezka: %s HTTP %d", target, status)
+		}
+		if strings.Contains(data, "anubis_challenge") {
+			return result, fmt.Errorf("rezka: Anubis-проверка не пройдена")
+		}
+		return result, nil
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("rezka: HTTP %d", lastStatus)
+	return result, fmt.Errorf("rezka: не удалось выполнить запрос (%s)", target)
+}
+
+func (r *Rezka) fetchWithAnubis(ctx context.Context, base, method, target string, form url.Values, referer string, xhr bool) (int, string, error) {
+	status, data, err := r.doRequest(ctx, method, target, form, referer, xhr)
+	if err != nil {
+		return status, data, err
 	}
-	return "", "", lastStatus, lastErr
+	if !strings.Contains(data, "anubis_challenge") {
+		return status, data, nil
+	}
+	if solveErr := r.solveAnubis(ctx, base, data); solveErr != nil {
+		return status, data, solveErr
+	}
+	return r.doRequest(ctx, method, target, form, referer, xhr)
 }
 
 func minInt(a, b int) int {

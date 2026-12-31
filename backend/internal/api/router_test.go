@@ -34,10 +34,8 @@ func (stubProvider) Home(ctx context.Context, category string) ([]catalog.Shelf,
 	}}}, nil
 }
 
-func newTestRouter(t *testing.T, token string) *gin.Engine {
-	t.Helper()
-	gin.SetMode(gin.TestMode)
-	raw := []byte(`{
+func testManifestRaw() []byte {
+	return []byte(`{
 		"manifest_version":"1.0.0","auto_update_interval_hours":12,
 		"failover_policy":{"healthcheck_interval_minutes":15,"timeout_ms":4500,"max_consecutive_failures_before_demote":3,"use_proxy_for_parsers_only":true,"direct_stream_bypass_proxy":true},
 		"metadata_providers":{"movies_and_series":[{"id":"tmdb","priority":1,"base_url":"https://api.themoviedb.org/3","enabled":true}],"doramas":[{"id":"shikimori","priority":1,"enabled":true}],"ai_series":[{"id":"curated_ai_catalog","priority":1,"enabled":true}],"kids":[{"id":"tmdb_kids","priority":1,"enabled":true,"certifications_allowlist":["0+","G"]}]},
@@ -47,6 +45,12 @@ func newTestRouter(t *testing.T, token string) *gin.Engine {
 		"iptv_sources":{"auto_refresh_hours":6,"failover_by_channel_name":true,"epg_xmltv_urls":["https://epg.example/epg.xml.gz"],"playlists":[]},
 		"adult_vault_sources":{"isolated":true,"require_vault_token":true,"disable_disk_thumbnail_cache":true,"disable_global_history":true,"torrent_indexers":["pornolab"],"http_adapters":["tube_adapter_1"],"tube_adapters":[{"id":"tube_adapter_1","type":"eporner","base_url":"https://tube.example/api","enabled":true}]}
 	}`)
+}
+
+func newTestRouter(t *testing.T, token string) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	raw := testManifestRaw()
 	path := filepath.Join(t.TempDir(), "manifest.json")
 	if err := writeFile(path, raw); err != nil {
 		t.Fatal(err)
@@ -88,6 +92,112 @@ func decode(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 	return payload
 }
 
+func TestSubtitlesTranslatePlainTextByteLimit(t *testing.T) {
+	srv, _ := newLocalizationRouter(t, true, true)
+	exact := strings.Repeat("a", 16384)
+	status, payload := apiJSON(t, http.MethodPost, srv.URL+"/api/v1/subtitles/translate", "secret-token",
+		`{"format":"text","content":"`+exact+`","source_language":"en","target_language":"ru"}`)
+	if status != http.StatusOK {
+		t.Fatalf("16384-byte text translate status = %d (%v), want 200", status, payload)
+	}
+	tooLarge := strings.Repeat("a", 16385)
+	for _, format := range []string{"text", "txt", ""} {
+		status, payload = apiJSON(t, http.MethodPost, srv.URL+"/api/v1/subtitles/translate", "secret-token",
+			`{"format":"`+format+`","content":"`+tooLarge+`","source_language":"en","target_language":"ru"}`)
+		if status != http.StatusBadRequest {
+			t.Fatalf("format %q 16385-byte text status = %d (%v), want 400", format, status, payload)
+		}
+		message, _ := payload["error"].(string)
+		if !strings.Contains(message, "16384") || !strings.Contains(message, "лимит") {
+			t.Fatalf("format %q error = %q, want Russian limit message", format, message)
+		}
+	}
+	// Subtitle documents keep the existing MaxSubtitleBytes limit (1 MiB in tests).
+	srt := "1\n00:00:01,000 --> 00:00:02,000\n" + strings.Repeat("b", 17000) + "\n"
+	status, payload = apiJSON(t, http.MethodPost, srv.URL+"/api/v1/subtitles/translate", "secret-token",
+		`{"format":"srt","content":`+mustJSONString(srt)+`,"source_language":"en","target_language":"ru"}`)
+	if status != http.StatusOK {
+		t.Fatalf("subtitle translate status = %d (%v), want 200", status, payload)
+	}
+}
+
+func TestHealthProvidersFollowDynamicFunc(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	if err := writeFile(path, testManifestRaw()); err != nil {
+		t.Fatal(err)
+	}
+	loader := manifest.NewLoader(path, "", nil, time.Hour)
+	if _, err := loader.Load(context.Background()); err != nil {
+		t.Fatalf("load manifest: %v", err)
+	}
+	tracker := health.NewTracker(3, time.Minute)
+	tracker.RecordSuccess("torrserver", time.Millisecond)
+
+	var current []string
+	router := NewRouter(Deps{
+		Token:    "secret-token",
+		Manifest: loader,
+		Health:   tracker,
+		HealthProvidersFunc: func() []string {
+			return current
+		},
+	})
+	namesFor := func(body []byte) map[string]bool {
+		t.Helper()
+		var payload struct {
+			Providers []struct {
+				Name string `json:"name"`
+			} `json:"providers"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode providers: %v: %s", err, string(body))
+		}
+		out := map[string]bool{}
+		for _, provider := range payload.Providers {
+			out[provider.Name] = true
+		}
+		return out
+	}
+
+	current = []string{"torrserver", "searcher_old", "balancer_old"}
+	rec := doRequest(router, http.MethodGet, "/api/v1/health", "secret-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status = %d: %s", rec.Code, rec.Body.String())
+	}
+	names := namesFor(rec.Body.Bytes())
+	if !names["searcher_old"] || !names["balancer_old"] || !names["torrserver"] {
+		t.Fatalf("initial health providers = %v", names)
+	}
+
+	// Simulate manifest hot reload updating dynamic provider IDs.
+	current = []string{"torrserver", "searcher_new", "balancer_new"}
+	rec = doRequest(router, http.MethodGet, "/api/v1/health", "secret-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status = %d: %s", rec.Code, rec.Body.String())
+	}
+	names = namesFor(rec.Body.Bytes())
+	if names["searcher_old"] || names["balancer_old"] || !names["searcher_new"] || !names["balancer_new"] {
+		t.Fatalf("reloaded health providers = %v", names)
+	}
+	rec = doRequest(router, http.MethodGet, "/api/v1/sources/manifest", "secret-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manifest status = %d: %s", rec.Code, rec.Body.String())
+	}
+	names = namesFor(rec.Body.Bytes())
+	if names["searcher_old"] || !names["searcher_new"] {
+		t.Fatalf("reloaded manifest providers = %v", names)
+	}
+}
+
+func mustJSONString(value string) string {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
+}
+
 func TestStreamsResolveRequestValidation(t *testing.T) {
 	router := newTestRouter(t, "secret-token")
 	post := func(body string) *httptest.ResponseRecorder {
@@ -110,6 +220,8 @@ func TestStreamsResolveRequestValidation(t *testing.T) {
 		`{"title":"x","imdb_id":"tt123;drop"}`,
 		`{"title":"x","year":9999}`,
 		`{"title":"x","season":-1}`,
+		`{"title":"x","kp_id":-1}`,
+		`{"title":"x","kp_id":1000000001}`,
 	}
 	for _, body := range invalid {
 		if rec := post(body); rec.Code != http.StatusBadRequest {
@@ -117,7 +229,7 @@ func TestStreamsResolveRequestValidation(t *testing.T) {
 		}
 	}
 	// Valid payload reaches the resolver (unconfigured in this test => 503).
-	if rec := post(`{"title":"Дюна","media_id":"yts:42","source_url":"https://www.dailymotion.com/video/x71oeo5","category":"movies","profile_type":"standard","year":2021,"imdb_id":"tt1160419"}`); rec.Code != http.StatusServiceUnavailable {
+	if rec := post(`{"title":"Дюна","media_id":"yts:42","source_url":"https://www.dailymotion.com/video/x71oeo5","category":"movies","profile_type":"standard","year":2021,"imdb_id":"tt1160419","kp_id":301}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("valid resolve payload blocked: %d %s", rec.Code, rec.Body.String())
 	}
 	// Oversized JSON body is rejected before parsing (64 KiB limit).

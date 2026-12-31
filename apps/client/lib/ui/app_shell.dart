@@ -12,6 +12,7 @@ import '../features/localization/localization_controller.dart';
 import '../features/profiles/profile_controller.dart';
 import '../features/settings/playback_preferences.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/settings/translation_preferences.dart';
 import '../features/settings/tv_preferences.dart';
 import '../features/updates/update_controller.dart';
 import '../features/vault/vault_controller.dart';
@@ -44,6 +45,7 @@ class AppShell extends StatefulWidget {
     this.isTvOverride,
     this.themeController,
     this.playbackPreferencesStore,
+    this.translationPreferencesStore,
     this.tvPreferencesController,
     this.screensaverTimeoutOverride,
   });
@@ -60,6 +62,7 @@ class AppShell extends StatefulWidget {
   final bool? isTvOverride;
   final ThemeController? themeController;
   final PlaybackPreferencesStore? playbackPreferencesStore;
+  final TranslationPreferencesStore? translationPreferencesStore;
 
   /// Optional shared TV preferences controller; when omitted the shell owns a
   /// SharedPreferences-backed one.
@@ -77,8 +80,13 @@ class _AppShellState extends State<AppShell> with RouteAware {
   late TvPreferencesController _tvPrefs;
   late bool _ownsTvPrefs;
   late TvScreensaverController _screensaver;
+  final TranslationPreferencesStore _fallbackTranslationPrefs =
+      MemoryTranslationPreferencesStore();
   ModalRoute<void>? _subscribedRoute;
   bool _routeActive = true;
+
+  TranslationPreferencesStore get _translationPrefs =>
+      widget.translationPreferencesStore ?? _fallbackTranslationPrefs;
 
   static const _destinations =
       <({String label, IconData icon, IconData selectedIcon})>[
@@ -300,7 +308,9 @@ class _AppShellState extends State<AppShell> with RouteAware {
               downloads: widget.downloadManager,
               profiles: widget.profileController,
               vault: widget.vaultController,
+              vpnController: widget.vpnController,
               playbackPreferencesStore: widget.playbackPreferencesStore,
+              translationPreferencesStore: _translationPrefs,
               tvPreferences: _tvPrefs,
             ),
             SettingsScreen(
@@ -311,6 +321,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
               profileController: widget.profileController,
               themeController: widget.themeController,
               playbackPreferencesStore: widget.playbackPreferencesStore,
+              translationPreferencesStore: _translationPrefs,
               kidsMode: kidsMode,
             ),
           ],

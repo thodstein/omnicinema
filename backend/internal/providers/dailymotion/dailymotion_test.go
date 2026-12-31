@@ -32,7 +32,7 @@ func TestDailymotionSearchHomeAndIDs(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New("dailymotion_concerts", server.URL, "https://www.dailymotion.com", "concerts", "concert", "Концерты", "live concert", server.Client())
+	client := New("dailymotion_concerts", server.URL, "https://cdndirector.dailymotion.com", "concerts", "concert", "Концерты", "live concert", server.Client())
 	if client.ID() != "dailymotion_concerts" || len(client.Categories()) != 1 || client.Categories()[0] != "concerts" {
 		t.Fatalf("provider metadata wrong")
 	}

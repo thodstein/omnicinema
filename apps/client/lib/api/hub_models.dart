@@ -164,6 +164,7 @@ class ResolveRequest {
     this.season = 0,
     this.episode = 0,
     this.sourceUrl = '',
+    this.kpId = 0,
   });
 
   final String mediaId;
@@ -177,6 +178,9 @@ class ResolveRequest {
   final int season;
   final int episode;
   final String sourceUrl;
+
+  /// Kinopoisk id used by direct embed paths (e.g. Collaps `/embed/kp/{id}`).
+  final int kpId;
 
   Map<String, dynamic> toJson() {
     final map = <String, dynamic>{
@@ -207,6 +211,9 @@ class ResolveRequest {
     }
     if (sourceUrl.trim().isNotEmpty) {
       map['source_url'] = sourceUrl.trim();
+    }
+    if (kpId > 0) {
+      map['kp_id'] = kpId;
     }
     return map;
   }

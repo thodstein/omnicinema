@@ -18,7 +18,17 @@ const TYPED_PROVIDERS: &[&str] = &[
     "anilist",
     "dailymotion",
     "internetarchive",
+    "ivi",
+    "omdb",
+    "poiskkino",
+    "vkvideo",
+    "okru",
+    "peertube",
+    "rutube",
+    "youtube",
 ];
+
+const TYPED_AGGREGATORS: &[&str] = &["jacred", "prowlarr", "knaben", "apibay"];
 
 fn as_obj<'a>(value: &'a Value) -> Option<&'a Map<String, Value>> {
     value.as_object()
@@ -86,6 +96,69 @@ fn is_env_name(value: &str) -> bool {
         _ => return false,
     }
     chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+const RESERVED_ENV_PREFIXES: &[&str] = &[
+    "HUB_",
+    "VAULT_",
+    "LLM_",
+    "OMNI_",
+    "ANDROID_",
+    "GITHUB_",
+    "UPDATE_",
+    "TMDB_",
+    "KP_",
+    "TRAKT_",
+    "OMDB_",
+    "POISKKINO_",
+    "PARSER_",
+    "PROWLARR_",
+    "CORS_",
+    "SENTRY_",
+    "JACRED_",
+    "TORRSERVER_",
+    "POCKETBASE_",
+    "FLARESOLVERR_",
+];
+
+const RESERVED_ENV_NAMES: &[&str] = &[
+    "HOME",
+    "PATH",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "USERPROFILE",
+    "TEMP",
+    "TMP",
+    "HOSTNAME",
+    "PORT",
+    "PWD",
+    "SHELL",
+    "COMSPEC",
+    "SYSTEMROOT",
+];
+
+fn is_reserved_env_name(name: &str) -> bool {
+    RESERVED_ENV_NAMES.contains(&name)
+        || RESERVED_ENV_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+fn env_allowed_for_field(field: &str, name: &str) -> bool {
+    match field {
+        "login_env" => name == "REZKA_LOGIN",
+        "password_env" => name == "REZKA_PASSWORD",
+        "token_env" => matches!(
+            name,
+            "KODIK_TOKEN" | "COLLAPS_TOKEN" | "ALLOHA_TOKEN" | "HDVB_TOKEN"
+        ),
+        "token_fallbacks_env" => name == "ALLOHA_TOKEN_FALLBACKS",
+        "secret_token_env" => name == "ALLOHA_SECRET_TOKEN",
+        "cookie_env" => name == "REZKA_COOKIE",
+        _ => false,
+    }
 }
 
 fn is_sha256(value: &str) -> bool {
@@ -417,6 +490,21 @@ pub fn run(root: &Path) -> i32 {
                 check_categories(&mut report, &who, obj);
                 let enabled = obj.get("enabled").and_then(Value::as_bool) == Some(true);
                 if let Some(kind) = str_field(obj, "type") {
+                    if !TYPED_AGGREGATORS.contains(&kind) && enabled {
+                        report.warn(format!("{who}: неизвестный type `{kind}` будет пропущен"));
+                    }
+                    if matches!(kind, "knaben" | "apibay") && enabled {
+                        match str_field(obj, "base_url") {
+                            Some(url) if is_placeholder(url) => report.warn(format!(
+                                "{who}: включён с заглушкой `{url}` — загрузчик должен пропускать"
+                            )),
+                            Some(url)
+                                if url.starts_with("http://") || url.starts_with("https://") => {}
+                            _ => report.err(format!(
+                                "{who}: base_url обязателен и должен начинаться с http(s):// для типа `{kind}`"
+                            )),
+                        }
+                    }
                     if enabled {
                         enabled_types.insert(kind.to_string());
                     }
@@ -498,6 +586,65 @@ pub fn run(root: &Path) -> i32 {
             check_categories(&mut report, &who, obj);
             if obj.get("priority").and_then(Value::as_i64).is_none() {
                 report.warn(format!("{who}: нет числового `priority`"));
+            }
+            for key in ["mirrors", "embed_hosts"] {
+                if let Some(list) = obj.get(key).and_then(Value::as_array) {
+                    for item in list {
+                        match item.as_str() {
+                            Some(url)
+                                if url.starts_with("http://") || url.starts_with("https://") => {}
+                            _ => report.err(format!(
+                                "{who}: `{key}` должен содержать абсолютные http(s)-URL"
+                            )),
+                        }
+                    }
+                }
+            }
+            if let Some(list) = obj.get("app_headers_hosts").and_then(Value::as_array) {
+                for item in list {
+                    match item.as_str() {
+                        Some(host)
+                            if !host.trim().is_empty()
+                                && !host.contains("://")
+                                && !host.contains('/')
+                                && host.contains('.') => {}
+                        _ => report.err(format!(
+                            "{who}: `app_headers_hosts` должен содержать имена хостов без схемы"
+                        )),
+                    }
+                }
+            }
+            for key in [
+                "login_env",
+                "password_env",
+                "token_env",
+                "token_fallbacks_env",
+                "secret_token_env",
+                "cookie_env",
+            ] {
+                if let Some(value) = str_field(obj, key) {
+                    let name = value.trim();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if !is_env_name(name) {
+                        report.err(format!(
+                            "{who}: `{key}` должен быть именем переменной окружения"
+                        ));
+                        continue;
+                    }
+                    if is_reserved_env_name(name) {
+                        report.err(format!(
+                            "{who}: `{key}` использует зарезервированную переменную окружения `{name}`"
+                        ));
+                        continue;
+                    }
+                    if !env_allowed_for_field(key, name) {
+                        report.err(format!(
+                            "{who}: `{key}` = `{name}` не входит в allowlist переменных окружения"
+                        ));
+                    }
+                }
             }
         }
     } else {

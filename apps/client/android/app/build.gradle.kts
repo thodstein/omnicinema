@@ -61,10 +61,12 @@ android {
     packaging {
         jniLibs {
             // libbox.aar carries libgojni.so (sing-box + AmneziaWG, arm64-v8a only).
-            // libomnicinema_hub.so is the embedded full Go Hub per ABI; keep it
-            // extracted (executable from nativeLibraryDir) and do not strip it.
+            // libomnicinema_hub.so is the embedded full Go Hub per ABI and
+            // libtorrserver.so is the embedded TorrServer engine (RAM streaming);
+            // keep both extracted (executable from nativeLibraryDir) and unstripped.
             useLegacyPackaging = true
             keepDebugSymbols += "**/libomnicinema_hub.so"
+            keepDebugSymbols += "**/libtorrserver.so"
         }
     }
 }

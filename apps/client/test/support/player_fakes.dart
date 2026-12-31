@@ -26,6 +26,7 @@ class FakeBackend extends PlaybackBackend {
   final List<bool> openedAutoPlay = [];
   final List<String> selectedAudio = [];
   final List<String> selectedSubtitles = [];
+  final List<String?> httpProxies = [];
   final List<double> volumes = [];
   final List<double> rates = [];
   final List<Duration> seekPositions = [];
@@ -124,6 +125,11 @@ class FakeBackend extends PlaybackBackend {
   Future<void> seek(Duration position) async {
     seekPositions.add(position);
     emit(position: position);
+  }
+
+  @override
+  Future<void> setHttpProxy(String? proxyUrl) async {
+    httpProxies.add(proxyUrl);
   }
 
   @override

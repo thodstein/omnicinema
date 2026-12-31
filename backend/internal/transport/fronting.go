@@ -21,11 +21,34 @@ func NewSNIFrontedClient(decoySNI string, timeout time.Duration) (*http.Client, 
 	return newSNIFrontedClient(decoySNI, timeout, nil, nil)
 }
 
+// NewSNIFrontedChainClient is the variant for fronting proxies whose TLS
+// endpoint presents a certificate valid for the decoy front itself rather than
+// the target hostname (for example Google's edge for www.youtube.com with a
+// www.google.com decoy SNI; the edge still routes by the HTTP Host header).
+// It verifies the certificate chain, validity period and server-auth usage
+// against the system roots AND matches the certificate hostname against the
+// decoy SNI (not the target host), so an unrelated certificate can never be
+// accepted. Callers must use it exclusively with an explicit declarative
+// front_sni from the manifest.
+func NewSNIFrontedChainClient(decoySNI string, timeout time.Duration) (*http.Client, error) {
+	return newSNIFrontedClientMode(decoySNI, timeout, nil, nil, false)
+}
+
 func newSNIFrontedClient(
 	decoySNI string,
 	timeout time.Duration,
 	roots *x509.CertPool,
 	dialAddr func(ctx context.Context, network, addr string) (net.Conn, error),
+) (*http.Client, error) {
+	return newSNIFrontedClientMode(decoySNI, timeout, roots, dialAddr, true)
+}
+
+func newSNIFrontedClientMode(
+	decoySNI string,
+	timeout time.Duration,
+	roots *x509.CertPool,
+	dialAddr func(ctx context.Context, network, addr string) (net.Conn, error),
+	verifyHostname bool,
 ) (*http.Client, error) {
 	decoySNI = strings.TrimSpace(decoySNI)
 	if decoySNI == "" {
@@ -59,7 +82,7 @@ func newSNIFrontedClient(
 		}
 		cfg := &tls.Config{
 			ServerName:         decoySNI,
-			InsecureSkipVerify: true, // replaced by VerifyConnection against the real host
+			InsecureSkipVerify: true, // replaced by VerifyConnection below
 			MinVersion:         tls.VersionTLS12,
 			NextProtos:         []string{"http/1.1"},
 			VerifyConnection: func(state tls.ConnectionState) error {
@@ -70,10 +93,18 @@ func newSNIFrontedClient(
 				for _, cert := range state.PeerCertificates[1:] {
 					intermediates.AddCert(cert)
 				}
+				// Hostname mode verifies the real target host; chain mode
+				// verifies the certificate against the decoy front hostname so
+				// an attacker cannot present an arbitrary valid certificate.
+				dnsName := decoySNI
+				if verifyHostname {
+					dnsName = host
+				}
 				if _, verifyErr := state.PeerCertificates[0].Verify(x509.VerifyOptions{
-					DNSName:       host,
+					DNSName:       dnsName,
 					Roots:         roots,
 					Intermediates: intermediates,
+					KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 				}); verifyErr != nil {
 					return fmt.Errorf("fronting: проверка сертификата %s: %w", host, verifyErr)
 				}

@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 )
@@ -22,6 +21,8 @@ const (
 	rutubeBrowserUA         = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
 	rutubeMinMovieSeconds   = 600
 	rutubeMinEpisodeSeconds = 300
+	rutubeMinConcertSeconds = 300
+	rutubeMinClipSeconds    = 15
 	rutubeMaxCandidates     = 3
 	rutubeSearchLimit       = 20
 	rutubeMaxResponseBytes  = 8 << 20
@@ -35,6 +36,7 @@ var (
 	reRutubeDigits        = regexp.MustCompile(`\d+`)
 	reRutubeHLSResolution = regexp.MustCompile(`RESOLUTION=\d+x(\d+)`)
 	reRutubeURLResolution = regexp.MustCompile(`(\d{3,4})x(\d{3,4})`)
+	reRutubeSourcePath    = regexp.MustCompile(`^/(?:video|play/embed)/([A-Za-z0-9_-]{16,64})/?$`)
 )
 
 // rutubeBadTitleMarkers lists title fragments that identify clips, trailers,
@@ -82,8 +84,8 @@ func (r *Rutube) SetCategories(categories []string) {
 	r.categories = normalizeCategories(categories)
 }
 
-// AppliesTo restricts Rutube to movies/series and rejects Kids profile
-// requests entirely (user-uploaded content is not age-verified).
+// AppliesTo restricts Rutube to its supported categories and rejects Kids
+// profile requests entirely (user-uploaded content is not age-verified).
 func (r *Rutube) AppliesTo(req streams.ResolveRequest) bool {
 	if strings.EqualFold(strings.TrimSpace(req.ProfileType), "kids") {
 		return false
@@ -91,7 +93,7 @@ func (r *Rutube) AppliesTo(req streams.ResolveRequest) bool {
 	if len(r.categories) > 0 {
 		return categoryAllows(req, r.categories...)
 	}
-	return categoryAllows(req, "movies", "series")
+	return categoryAllows(req, "movies", "series", "concerts", "clips")
 }
 
 // Search implements streams.Balancer.
@@ -185,9 +187,6 @@ func (r *Rutube) SearchRequest(ctx context.Context, req streams.ResolveRequest) 
 		return nil, errors.New("rutube: base_url не задан в манифесте")
 	}
 	title := firstNonEmpty(req.Title, req.OriginalTitle)
-	if title == "" {
-		return nil, errors.New("rutube: пустой запрос")
-	}
 	isSeries := strings.EqualFold(strings.TrimSpace(req.Category), "series") ||
 		req.Season > 0 || req.Episode > 0 ||
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.MediaID)), "series:") ||
@@ -202,6 +201,24 @@ func (r *Rutube) SearchRequest(ctx context.Context, req streams.ResolveRequest) 
 		if episode <= 0 {
 			episode = 1
 		}
+	}
+	if exactID := rutubeExactID(req); exactID != "" {
+		options, err, _ := r.resolveCandidate(ctx, rutubeVideo{ID: exactID, Title: title}, req, isSeries, season, episode)
+		if len(options) > 0 {
+			return options, nil
+		}
+		if title == "" {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("rutube: %w", streams.ErrNoMatch)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	if title == "" {
+		return nil, errors.New("rutube: пустой запрос")
 	}
 	queries := buildRutubeQueries(req, isSeries, season, episode)
 	var (
@@ -245,6 +262,34 @@ func (r *Rutube) SearchRequest(ctx context.Context, req streams.ResolveRequest) 
 		return nil, ctx.Err()
 	}
 	return nil, fmt.Errorf("rutube: %w", streams.ErrNoMatch)
+}
+
+func rutubeExactID(req streams.ResolveRequest) string {
+	mediaID := strings.TrimSpace(req.MediaID)
+	if strings.HasPrefix(strings.ToLower(mediaID), "rutube:") {
+		id := strings.TrimSpace(mediaID[len("rutube:"):])
+		if reRutubeVideoID.MatchString(id) {
+			return id
+		}
+		return ""
+	}
+	sourceURL := strings.TrimSpace(req.SourceURL)
+	if sourceURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(sourceURL)
+	if err != nil || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	host = strings.TrimPrefix(host, "www.")
+	if host != "rutube.ru" && !strings.HasSuffix(host, ".rutube.ru") {
+		return ""
+	}
+	if match := reRutubeSourcePath.FindStringSubmatch(parsed.Path); len(match) == 2 && reRutubeVideoID.MatchString(match[1]) {
+		return match[1]
+	}
+	return ""
 }
 
 func buildRutubeQueries(req streams.ResolveRequest, isSeries bool, season, episode int) []string {
@@ -303,6 +348,7 @@ func (r *Rutube) search(ctx context.Context, query string) (rutubeSearchResponse
 }
 
 func filterRutubeCandidates(videos []rutubeVideo, req streams.ResolveRequest, isSeries bool, season, episode int) []rutubeVideo {
+	requestCategory := strings.ToLower(strings.TrimSpace(req.Category))
 	var candidates []rutubeVideo
 	for _, video := range videos {
 		if !reRutubeVideoID.MatchString(strings.TrimSpace(video.ID)) {
@@ -315,21 +361,32 @@ func filterRutubeCandidates(videos []rutubeVideo, req streams.ResolveRequest, is
 		// Russian age ratings (12+/16+/18+) are informational for the standard
 		// profile; explicit adult content is rejected by IsAdult above, and the
 		// Kids profile is rejected entirely in AppliesTo (fail-closed).
-		category := strings.ToLower(strings.TrimSpace(video.Category.Name))
-		if isSeries {
-			if category != "сериалы" {
+		ruCategory := strings.ToLower(strings.TrimSpace(video.Category.Name))
+		minDuration := 0
+		switch {
+		case isSeries:
+			if ruCategory != "сериалы" {
 				continue
 			}
-			if video.Duration < rutubeMinEpisodeSeconds {
+			minDuration = rutubeMinEpisodeSeconds
+		case requestCategory == "concerts":
+			if ruCategory != "концерты" {
 				continue
 			}
-		} else {
-			if category != "фильмы" && category != "кино" {
+			minDuration = rutubeMinConcertSeconds
+		case requestCategory == "clips":
+			if ruCategory != "клипы" && ruCategory != "музыка" {
 				continue
 			}
-			if video.Duration < rutubeMinMovieSeconds {
+			minDuration = rutubeMinClipSeconds
+		default:
+			if ruCategory != "фильмы" && ruCategory != "кино" {
 				continue
 			}
+			minDuration = rutubeMinMovieSeconds
+		}
+		if video.Duration < minDuration {
+			continue
 		}
 		lowerTitle := strings.ToLower(video.Title)
 		bad := false
@@ -388,11 +445,16 @@ func rutubeCandidateScore(video rutubeVideo, req streams.ResolveRequest, isSerie
 	if video.IsOfficial {
 		score += 50
 	}
-	category := strings.ToLower(strings.TrimSpace(video.Category.Name))
-	if isSeries && category == "сериалы" {
+	ruCategory := strings.ToLower(strings.TrimSpace(video.Category.Name))
+	requestCategory := strings.ToLower(strings.TrimSpace(req.Category))
+	switch {
+	case isSeries && ruCategory == "сериалы":
 		score += 20
-	}
-	if !isSeries && category == "фильмы" {
+	case requestCategory == "concerts" && ruCategory == "концерты":
+		score += 20
+	case requestCategory == "clips" && (ruCategory == "клипы" || ruCategory == "музыка"):
+		score += 20
+	case !isSeries && ruCategory == "фильмы" && (requestCategory == "" || requestCategory == "movies"):
 		score += 20
 	}
 	return score
@@ -472,44 +534,24 @@ func (r *Rutube) resolveCandidates(
 	isSeries bool,
 	season, episode int,
 ) ([]streams.StreamOption, error) {
-	type result struct {
-		options []streams.StreamOption
-		err     error
-		noMatch bool
-	}
-	results := make([]result, len(candidates))
-	var wg sync.WaitGroup
-	for i := range candidates {
-		i := i
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			options, err, noMatch := r.resolveCandidate(ctx, candidates[i], req, isSeries, season, episode)
-			results[i] = result{options: options, err: err, noMatch: noMatch}
-		}()
-	}
-	wg.Wait()
-	seen := map[string]bool{}
-	var options []streams.StreamOption
-	var networkErrors []string
-	for _, res := range results {
-		if res.err != nil && len(networkErrors) < 3 {
-			networkErrors = append(networkErrors, res.err.Error())
-		}
-		for _, opt := range res.options {
-			key := strings.ToLower(strings.TrimSpace(opt.PlayURL))
-			if key == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			options = append(options, opt)
-		}
-	}
+	options, errs := resolveCandidatesConcurrently(ctx, candidates, func(candidateCtx context.Context, candidate rutubeVideo) ([]streams.StreamOption, error) {
+		opts, err, _ := r.resolveCandidate(candidateCtx, candidate, req, isSeries, season, episode)
+		return opts, err
+	})
 	if len(options) > 0 {
-		return options, nil
+		return dedupeCandidateOptions(options, 0), nil
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	var networkErrors []string
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if len(networkErrors) < 3 {
+			networkErrors = append(networkErrors, err.Error())
+		}
 	}
 	if len(networkErrors) > 0 {
 		return nil, fmt.Errorf("rutube: %s", strings.Join(networkErrors, "; "))

@@ -64,7 +64,21 @@ const String _embeddedAllohaSecretToken = String.fromEnvironment(
   'OMNI_ALLOHA_SECRET_TOKEN',
 );
 const String _embeddedRezkaCookie = String.fromEnvironment('OMNI_REZKA_COOKIE');
+const String _embeddedRezkaLogin = String.fromEnvironment('OMNI_REZKA_LOGIN');
+const String _embeddedRezkaPassword = String.fromEnvironment(
+  'OMNI_REZKA_PASSWORD',
+);
 const String _embeddedHdvbToken = String.fromEnvironment('OMNI_HDVB_TOKEN');
+const String _embeddedOmdBKey = String.fromEnvironment('OMNI_OMDB_API_KEY');
+const String _embeddedOmdBFallbacks = String.fromEnvironment(
+  'OMNI_OMDB_API_KEY_FALLBACKS',
+);
+const String _embeddedPoiskKinoKey = String.fromEnvironment(
+  'OMNI_POISKKINO_API_KEY',
+);
+const String _embeddedPoiskKinoFallbacks = String.fromEnvironment(
+  'OMNI_POISKKINO_API_KEY_FALLBACKS',
+);
 const String _embeddedParserProxy = String.fromEnvironment(
   'OMNI_EMBEDDED_PARSER_PROXY_URL',
 );
@@ -89,7 +103,13 @@ Map<String, String> embeddedProviderEnvironment() {
   add('KP_API_KEY', _embeddedKpApiKey);
   add('TRAKT_CLIENT_ID', _embeddedTraktClientId);
   add('REZKA_COOKIE', _embeddedRezkaCookie);
+  add('REZKA_LOGIN', _embeddedRezkaLogin);
+  add('REZKA_PASSWORD', _embeddedRezkaPassword);
   add('HDVB_TOKEN', _embeddedHdvbToken);
+  add('OMDB_API_KEY', _embeddedOmdBKey);
+  add('OMDB_API_KEY_FALLBACKS', _embeddedOmdBFallbacks);
+  add('POISKKINO_API_KEY', _embeddedPoiskKinoKey);
+  add('POISKKINO_API_KEY_FALLBACKS', _embeddedPoiskKinoFallbacks);
   add('VAULT_TOKEN', _embeddedVaultToken);
   add('PARSER_PROXY_URL', _embeddedParserProxy);
   return env;

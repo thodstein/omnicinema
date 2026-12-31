@@ -38,6 +38,42 @@ func magnetFromHash(hash string) string {
 	return "magnet:?xt=urn:btih:" + hash
 }
 
+// infoHashFromMagnet extracts the btih info hash from a magnet URI (lowercase).
+func infoHashFromMagnet(magnet string) string {
+	lower := strings.ToLower(magnet)
+	idx := strings.Index(lower, "urn:btih:")
+	if idx < 0 {
+		return ""
+	}
+	rest := magnet[idx+len("urn:btih:"):]
+	if end := strings.IndexAny(rest, "&"); end >= 0 {
+		rest = rest[:end]
+	}
+	return strings.ToLower(strings.TrimSpace(rest))
+}
+
+// isZeroInfoHash reports whether an info hash is empty or all zeros (the
+// "no results" sentinel used by Apibay).
+func isZeroInfoHash(hash string) bool {
+	hash = strings.TrimSpace(hash)
+	return hash == "" || strings.Trim(hash, "0") == ""
+}
+
+// maxTorrentResponseBytes caps upstream torrent aggregator responses (16 MiB).
+const maxTorrentResponseBytes = 16 << 20
+
+// readLimitedBody reads the response body enforcing maxTorrentResponseBytes.
+func readLimitedBody(resp *http.Response, label string) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTorrentResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: чтение ответа: %w", label, err)
+	}
+	if int64(len(body)) > maxTorrentResponseBytes {
+		return nil, fmt.Errorf("%s: ответ превышает лимит %d МБ", label, maxTorrentResponseBytes>>20)
+	}
+	return body, nil
+}
+
 /* ------------------------------------------------------------------ Prowlarr */
 
 // ProwlarrClient talks to the Prowlarr API v1 (X-Api-Key auth).

@@ -212,7 +212,7 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 	results := make([]result, len(providers))
 	for i, provider := range providers {
 		i, provider := i, provider
-		if !providerServes(provider, category) {
+		if !providerFitsProfile(provider, profileType, category) {
 			continue
 		}
 		if s.tracker != nil && !s.tracker.IsAvailable(catalogTrackerID(provider.ID())) {
@@ -240,7 +240,7 @@ func (s *Service) Search(ctx context.Context, query, profileType, category strin
 	var merged []MediaCard
 	successes := 0
 	for i, provider := range providers {
-		if !providerServes(provider, category) {
+		if !providerFitsProfile(provider, profileType, category) {
 			continue
 		}
 		if results[i].provider != "" {
@@ -275,13 +275,25 @@ func filterByCategory(cards []MediaCard, category string) []MediaCard {
 	return out
 }
 
-// Home builds home shelves for the given profile and optional category.
+// Home builds home shelves for the given profile and optional category. Every
+// shelf item is restricted to the requested category when category is set.
 func (s *Service) Home(ctx context.Context, profileType, category string) ([]Shelf, error) {
+	return s.home(ctx, profileType, category, true)
+}
+
+// home builds home shelves. filterItems=false is used by Similar: providers
+// are still selected by the seed category, but returned cards may span
+// categories so cross-category recommendations keep working.
+func (s *Service) home(ctx context.Context, profileType, category string, filterItems bool) ([]Shelf, error) {
 	if category == "all" {
 		category = ""
 	}
 	providers, version, namespace := s.snapshot()
-	cacheKey := fmt.Sprintf("%s:v%d:home:%s:%s", namespace, version, profileType, category)
+	kind := "home"
+	if !filterItems {
+		kind = "home-unfiltered"
+	}
+	cacheKey := fmt.Sprintf("%s:v%d:%s:%s:%s", namespace, version, kind, profileType, category)
 	if cached, ok := s.cache.Get(cacheKey); ok {
 		return cloneShelves(cached.([]Shelf)), nil
 	}
@@ -314,7 +326,7 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 		// Detach from the first caller's context so a cancelled/timed-out
 		// caller cannot abort the shared load for all other waiters; loadHome
 		// applies its own timeout.
-		return s.loadHome(context.WithoutCancel(ctx), profileType, category, providers, cacheKey)
+		return s.loadHome(context.WithoutCancel(ctx), profileType, category, filterItems, providers, cacheKey)
 	})
 	if err != nil {
 		return nil, err
@@ -328,6 +340,7 @@ func (s *Service) Home(ctx context.Context, profileType, category string) ([]She
 func (s *Service) loadHome(
 	ctx context.Context,
 	profileType, category string,
+	filterItems bool,
 	providers []Provider,
 	cacheKey string,
 ) ([]Shelf, error) {
@@ -338,7 +351,7 @@ func (s *Service) loadHome(
 	succeeded := make([]bool, len(providers))
 	for i, provider := range providers {
 		homeProvider, ok := provider.(HomeProvider)
-		if !ok || !providerServes(provider, category) {
+		if !ok || !providerFitsProfile(provider, profileType, category) {
 			continue
 		}
 		if s.tracker != nil && !s.tracker.IsAvailable(catalogTrackerID(provider.ID())) {
@@ -375,6 +388,11 @@ func (s *Service) loadHome(
 	index := map[string]int{}
 	for _, list := range shelfResults {
 		for _, shelf := range list {
+			// Filter by requested category before merging shared shelves
+			// (all_sources): providers may return mixed categories on Home.
+			if filterItems && category != "" {
+				shelf.Items = filterByCategory(shelf.Items, category)
+			}
 			shelf.Items = s.finalize(ctx, shelf.Items, profileType)
 			if len(shelf.Items) == 0 {
 				continue
@@ -419,7 +437,7 @@ func (s *Service) Similar(ctx context.Context, profileType, category, excludeID,
 	mediaType = strings.TrimSpace(mediaType)
 	genre = strings.TrimSpace(genre)
 
-	shelves, err := s.Home(ctx, profileType, category)
+	shelves, err := s.home(ctx, profileType, category, false)
 	if err != nil {
 		return nil, err
 	}
@@ -832,6 +850,21 @@ func providerServes(provider Provider, category string) bool {
 		}
 	}
 	return false
+}
+
+// providerFitsProfile reports whether the provider may be queried for the
+// given profile and category. For the kids profile only providers that
+// explicitly declare "kids" support are queried: general/UGC providers
+// (movies, series, clips, concerts, doramas, AI feeds) never receive
+// children's search queries (privacy isolation).
+func providerFitsProfile(provider Provider, profileType, category string) bool {
+	if !providerServes(provider, category) {
+		return false
+	}
+	if profileType == ProfileKids && !providerServes(provider, "kids") {
+		return false
+	}
+	return true
 }
 
 func cloneCards(cards []MediaCard) []MediaCard {

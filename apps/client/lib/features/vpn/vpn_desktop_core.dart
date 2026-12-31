@@ -196,7 +196,8 @@ class SingBoxDesktopConfig {
 /// * State is persisted so a crash restarts cleanly (stale process killed,
 ///   proxy settings restored, temp config deleted).
 /// * Any failure cleans up proxy/config/process.
-class DesktopSingBoxVpnPlatform implements VpnPlatform {
+class DesktopSingBoxVpnPlatform
+    implements VpnPlatform, VpnProxyProvider, VpnStateSource {
   DesktopSingBoxVpnPlatform({
     required this.launcher,
     required this.proxy,
@@ -223,6 +224,26 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
   String? _configPath;
   String? _binaryPath;
   bool _recovered = false;
+  int? _proxyPort;
+  final StreamController<VpnState> _stateChanges =
+      StreamController<VpnState>.broadcast();
+
+  /// Broadcast state changes emitted on sidecar crash/recovery errors.
+  @override
+  Stream<VpnState> get stateChanges => _stateChanges.stream;
+
+  void _emitStateChange() {
+    if (!_stateChanges.isClosed) _stateChanges.add(_state);
+  }
+
+  /// Local mixed-inbound proxy URL while the sidecar is connected; `null`
+  /// otherwise (never returns a stale port after disconnect/crash).
+  @override
+  String? get proxyUrl {
+    final port = _proxyPort;
+    if (_state != VpnState.connected || port == null || port <= 0) return null;
+    return 'http://127.0.0.1:$port';
+  }
 
   @override
   Future<VpnCapabilities> capabilities() async {
@@ -322,6 +343,7 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
 
     _state = VpnState.connecting;
     _lastError = null;
+    _proxyPort = null;
     final id = 'vpn-${DateTime.now().microsecondsSinceEpoch}';
     String? configPath;
     VpnProcessHandle? process;
@@ -357,10 +379,12 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
       _process = process;
       _proxySnapshot = snapshot;
       _configPath = configPath;
+      _proxyPort = prepared.port;
       _state = VpnState.connected;
       _lastError = null;
       unawaited(_watchProcess(process));
     } catch (error) {
+      _proxyPort = null;
       try {
         process?.kill();
       } catch (_) {}
@@ -381,6 +405,7 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
       _lastError = error is VpnPlatformException
           ? error.message
           : 'Не удалось запустить VPN: $error';
+      _emitStateChange();
       if (error is VpnPlatformException) rethrow;
       throw VpnPlatformException(_lastError!);
     }
@@ -390,6 +415,7 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
     final code = await process.exitCode;
     if (!identical(_process, process)) return;
     _process = null;
+    _proxyPort = null;
     _state = VpnState.error;
     _lastError = 'sing-box неожиданно завершился (код $code)';
     final snapshot = _proxySnapshot;
@@ -409,6 +435,8 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
     try {
       await stateStore.delete();
     } catch (_) {}
+    // Notify the controller after cleanup so listeners drop the dead proxy.
+    _emitStateChange();
   }
 
   @override
@@ -419,6 +447,7 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
     _process = null;
     _proxySnapshot = null;
     _configPath = null;
+    _proxyPort = null;
     if (process != null) {
       try {
         process.kill();
@@ -449,6 +478,8 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
   Future<void> _recoverIfNeeded() async {
     if (_recovered) return;
     _recovered = true;
+    // Recovery never resumes a live sidecar: drop any stale proxy port.
+    _proxyPort = null;
     final raw = await stateStore.read();
     if (raw == null || raw.trim().isEmpty) return;
     try {
@@ -471,11 +502,15 @@ class DesktopSingBoxVpnPlatform implements VpnPlatform {
         await stateStore.deleteConfig(configPath);
       }
       await stateStore.delete();
-      if (_state == VpnState.unsupported) _state = VpnState.disconnected;
+      if (_state == VpnState.unsupported) {
+        _state = VpnState.disconnected;
+        _emitStateChange();
+      }
     } catch (error) {
       _lastError =
           'Не удалось восстановить системный прокси после прошлого запуска: $error';
       _state = VpnState.error;
+      _emitStateChange();
     }
   }
 

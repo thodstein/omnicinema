@@ -358,6 +358,7 @@ paths:
               properties:
                 media_id: { type: string, maxLength: 200 }
                 imdb_id: { type: string, maxLength: 32 }
+                kp_id: { type: integer, minimum: 0, maximum: 1000000000 }
                 title: { type: string, maxLength: 300 }
                 original_title: { type: string, maxLength: 300 }
                 source_url: { type: string, format: uri, maxLength: 500 }

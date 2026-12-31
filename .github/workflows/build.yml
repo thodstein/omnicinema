@@ -126,7 +126,13 @@ jobs:
       OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
       OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
       OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
+      OMNI_REZKA_LOGIN: ${{ secrets.REZKA_LOGIN }}
+      OMNI_REZKA_PASSWORD: ${{ secrets.REZKA_PASSWORD }}
       OMNI_HDVB_TOKEN: ${{ secrets.HDVB_TOKEN }}
+      OMNI_OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+      OMNI_OMDB_API_KEY_FALLBACKS: ${{ secrets.OMDB_API_KEY_FALLBACKS }}
+      OMNI_POISKKINO_API_KEY: ${{ secrets.POISKKINO_API_KEY }}
+      OMNI_POISKKINO_API_KEY_FALLBACKS: ${{ secrets.POISKKINO_API_KEY_FALLBACKS }}
       OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -182,6 +188,24 @@ jobs:
           CGO_ENABLED=1 GOOS=android GOARCH=amd64 CC="$TOOLCHAIN/x86_64-linux-android29-clang" \
             go build -trimpath -ldflags "-s -w" -o "$OUT/x86_64/libomnicinema_hub.so" ./cmd/hub
           ls -lh "$OUT"/*/libomnicinema_hub.so
+      - name: Download TorrServer sidecars (Android ABIs)
+        run: |
+          set -euo pipefail
+          OUT="apps/client/android/app/src/main/jniLibs"
+          mkdir -p "$OUT/arm64-v8a" "$OUT/armeabi-v7a" "$OUT/x86_64"
+          fetch_torrserver() {
+            local abi="$1" asset="$2" sha="$3"
+            local tmp="torrserver-$abi.bin"
+            curl -fsSL --retry 3 -o "$tmp" \
+              "https://github.com/YouROK/TorrServer/releases/download/MatriX.153/$asset"
+            echo "$sha  $tmp" | sha256sum -c -
+            install -m 0755 "$tmp" "$OUT/$abi/libtorrserver.so"
+            rm -f "$tmp"
+          }
+          fetch_torrserver arm64-v8a TorrServer-android-arm64 bf16346dc735770e4c8e6e4c25b3e46732a20f203c186bd0a008f243ecde81b5
+          fetch_torrserver armeabi-v7a TorrServer-android-arm7 15f139fe95666f758db074c5672451028736192e9b69691ea0450164ac149c45
+          fetch_torrserver x86_64 TorrServer-android-amd64 01e29dc08a3737f93541a61a273f5495dcb24f35401ccbfe1a6af5e034f71fe5
+          ls -lh "$OUT"/*/libtorrserver.so
       - name: Build Android APKs
         working-directory: apps/client
         run: |
@@ -199,7 +223,13 @@ jobs:
           add_define OMNI_KP_API_KEY "${OMNI_KP_API_KEY:-}"
           add_define OMNI_TRAKT_CLIENT_ID "${OMNI_TRAKT_CLIENT_ID:-}"
           add_define OMNI_REZKA_COOKIE "${OMNI_REZKA_COOKIE:-}"
+          add_define OMNI_REZKA_LOGIN "${OMNI_REZKA_LOGIN:-}"
+          add_define OMNI_REZKA_PASSWORD "${OMNI_REZKA_PASSWORD:-}"
           add_define OMNI_HDVB_TOKEN "${OMNI_HDVB_TOKEN:-}"
+          add_define OMNI_OMDB_API_KEY "${OMNI_OMDB_API_KEY:-}"
+          add_define OMNI_OMDB_API_KEY_FALLBACKS "${OMNI_OMDB_API_KEY_FALLBACKS:-}"
+          add_define OMNI_POISKKINO_API_KEY "${OMNI_POISKKINO_API_KEY:-}"
+          add_define OMNI_POISKKINO_API_KEY_FALLBACKS "${OMNI_POISKKINO_API_KEY_FALLBACKS:-}"
           add_define OMNI_VAULT_TOKEN "${OMNI_VAULT_TOKEN:-}"
 
           # Mobile split APKs (TZ M6: armeabi-v7a + arm64-v8a)
@@ -247,7 +277,13 @@ jobs:
       OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
       OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
       OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
+      OMNI_REZKA_LOGIN: ${{ secrets.REZKA_LOGIN }}
+      OMNI_REZKA_PASSWORD: ${{ secrets.REZKA_PASSWORD }}
       OMNI_HDVB_TOKEN: ${{ secrets.HDVB_TOKEN }}
+      OMNI_OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+      OMNI_OMDB_API_KEY_FALLBACKS: ${{ secrets.OMDB_API_KEY_FALLBACKS }}
+      OMNI_POISKKINO_API_KEY: ${{ secrets.POISKKINO_API_KEY }}
+      OMNI_POISKKINO_API_KEY_FALLBACKS: ${{ secrets.POISKKINO_API_KEY_FALLBACKS }}
       OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -275,13 +311,52 @@ jobs:
           if ($env:OMNI_KP_API_KEY) { $defines += "--dart-define=OMNI_KP_API_KEY=$env:OMNI_KP_API_KEY" }
           if ($env:OMNI_TRAKT_CLIENT_ID) { $defines += "--dart-define=OMNI_TRAKT_CLIENT_ID=$env:OMNI_TRAKT_CLIENT_ID" }
           if ($env:OMNI_REZKA_COOKIE) { $defines += "--dart-define=OMNI_REZKA_COOKIE=$env:OMNI_REZKA_COOKIE" }
+          if ($env:OMNI_REZKA_LOGIN) { $defines += "--dart-define=OMNI_REZKA_LOGIN=$env:OMNI_REZKA_LOGIN" }
+          if ($env:OMNI_REZKA_PASSWORD) { $defines += "--dart-define=OMNI_REZKA_PASSWORD=$env:OMNI_REZKA_PASSWORD" }
           if ($env:OMNI_HDVB_TOKEN) { $defines += "--dart-define=OMNI_HDVB_TOKEN=$env:OMNI_HDVB_TOKEN" }
+          if ($env:OMNI_OMDB_API_KEY) { $defines += "--dart-define=OMNI_OMDB_API_KEY=$env:OMNI_OMDB_API_KEY" }
+          if ($env:OMNI_OMDB_API_KEY_FALLBACKS) { $defines += "--dart-define=OMNI_OMDB_API_KEY_FALLBACKS=$env:OMNI_OMDB_API_KEY_FALLBACKS" }
+          if ($env:OMNI_POISKKINO_API_KEY) { $defines += "--dart-define=OMNI_POISKKINO_API_KEY=$env:OMNI_POISKKINO_API_KEY" }
+          if ($env:OMNI_POISKKINO_API_KEY_FALLBACKS) { $defines += "--dart-define=OMNI_POISKKINO_API_KEY_FALLBACKS=$env:OMNI_POISKKINO_API_KEY_FALLBACKS" }
           if ($env:OMNI_VAULT_TOKEN) { $defines += "--dart-define=OMNI_VAULT_TOKEN=$env:OMNI_VAULT_TOKEN" }
           flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD" @defines
       - name: Build embedded Go Hub sidecar
         working-directory: backend
         run: |
           go build -trimpath -ldflags "-s -w" -o ../apps/client/build/windows/x64/runner/Release/omnicinema-hub.exe ./cmd/hub
+      - name: Download TorrServer and PocketBase sidecars
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $releaseDir = "apps\client\build\windows\x64\runner\Release"
+          if (-not (Test-Path $releaseDir)) { throw "Windows build output not found: $releaseDir" }
+          $toolsDir = Join-Path $env:RUNNER_TEMP "omnicinema-sidecars"
+          New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+          function Get-CheckedFile {
+            param([string]$Url, [string]$Dest, [string]$Sha256)
+            curl.exe -fsSL --retry 3 -o $Dest $Url
+            if ($LASTEXITCODE -ne 0) { throw ("Download failed: " + $Url) }
+            $actual = (Get-FileHash -Algorithm SHA256 -Path $Dest).Hash
+            if ($actual -ne $Sha256) {
+              throw ("SHA-256 mismatch for " + $Url + ": expected " + $Sha256 + ", got " + $actual)
+            }
+          }
+          $torrServer = Join-Path $releaseDir "TorrServer-windows-amd64.exe"
+          Get-CheckedFile -Url "https://github.com/YouROK/TorrServer/releases/download/MatriX.153/TorrServer-windows-amd64.exe" -Dest $torrServer -Sha256 "3A20750B92BA0018FA49FAC86A05E9DD06D15DD7DBE183C84664F919479ECA2F"
+          $pbZip = Join-Path $toolsDir "pocketbase_0.40.6_windows_amd64.zip"
+          Get-CheckedFile -Url "https://github.com/pocketbase/pocketbase/releases/download/v0.40.6/pocketbase_0.40.6_windows_amd64.zip" -Dest $pbZip -Sha256 "33A2A1D255CADDED77346FC7F5DE37DCA21BA4BAD0D9CAE0235A50B3B703D6D9"
+          $pbExtract = Join-Path $toolsDir "pocketbase"
+          Expand-Archive -Path $pbZip -DestinationPath $pbExtract -Force
+          Copy-Item -Path (Join-Path $pbExtract "pocketbase.exe") -Destination (Join-Path $releaseDir "pocketbase.exe") -Force
+          $pbMigrations = Join-Path $releaseDir "pb_migrations"
+          if (Test-Path $pbMigrations) { Remove-Item -Recurse -Force $pbMigrations }
+          Copy-Item -Path "deploy\pocketbase\pb_migrations" -Destination $pbMigrations -Recurse -Force
+          $licensesDir = Join-Path $releaseDir "licenses"
+          if (Test-Path $licensesDir) { Remove-Item -Recurse -Force $licensesDir }
+          Copy-Item -Path "licenses" -Destination $licensesDir -Recurse -Force
+          Get-ChildItem $releaseDir | Select-Object Name, Length
+          Get-ChildItem $pbMigrations | Select-Object Name
+          Get-ChildItem $licensesDir | Select-Object Name
       - name: Package Windows x64 zip
         shell: pwsh
         run: |

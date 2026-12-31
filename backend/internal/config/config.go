@@ -9,33 +9,39 @@ import (
 
 // Config holds all runtime settings of the OmniCinema Go Hub.
 type Config struct {
-	Port                 string
-	BindHost             string
-	HubAPIToken          string
-	TorrServerURL        string
-	ProwlarrURL          string
-	ProwlarrAPIKey       string
-	JacRedURL            string
-	PocketBaseURL        string
-	TMDBAPIKey           string
-	KPAPIKey             string
-	TraktClientID        string
-	ParserProxyURL       string
-	ManifestPath         string
-	ManifestRemoteURL    string
-	CacheDBPath          string
-	DisableSQLiteCache   bool
-	LocalizationDir      string
-	VaultToken           string
-	KodikToken           string
-	RezkaCookie          string
-	RezkaSNIFronting     string
-	CollapsToken         string
-	AllohaToken          string
-	AllohaTokenFallbacks []string
-	AllohaSecretToken    string
-	AllohaPublicIP       string
-	HDVBToken            string
+	Port                     string
+	BindHost                 string
+	HubAPIToken              string
+	TorrServerURL            string
+	ProwlarrURL              string
+	ProwlarrAPIKey           string
+	JacRedURL                string
+	PocketBaseURL            string
+	TMDBAPIKey               string
+	KPAPIKey                 string
+	TraktClientID            string
+	ParserProxyURL           string
+	ManifestPath             string
+	ManifestRemoteURL        string
+	CacheDBPath              string
+	DisableSQLiteCache       bool
+	LocalizationDir          string
+	VaultToken               string
+	KodikToken               string
+	RezkaCookie              string
+	RezkaLogin               string
+	RezkaPassword            string
+	RezkaSNIFronting         string
+	CollapsToken             string
+	AllohaToken              string
+	AllohaTokenFallbacks     []string
+	AllohaSecretToken        string
+	AllohaPublicIP           string
+	HDVBToken                string
+	OMDBAPIKey               string
+	OMDBAPIKeyFallbacks      []string
+	PoiskKinoAPIKey          string
+	PoiskKinoAPIKeyFallbacks []string
 }
 
 // Load reads configuration from the process environment and applies defaults
@@ -46,34 +52,41 @@ func Load() Config {
 
 // FromLookup builds Config using the provided lookup function (used in tests).
 func FromLookup(get func(string) string) Config {
+	embedded := boolEnv(get("OMNICINEMA_EMBEDDED"))
 	return Config{
-		Port:                 valueOr(get("HUB_PORT"), "8080"),
-		BindHost:             strings.TrimSpace(get("HUB_BIND_HOST")),
-		HubAPIToken:          strings.TrimSpace(get("HUB_API_TOKEN")),
-		TorrServerURL:        trimSlash(valueOr(get("TORRSERVER_URL"), "http://torrserver:8090")),
-		ProwlarrURL:          trimSlash(valueOr(get("PROWLARR_URL"), "http://prowlarr:9696")),
-		ProwlarrAPIKey:       strings.TrimSpace(get("PROWLARR_API_KEY")),
-		JacRedURL:            trimSlash(valueOr(get("JACRED_URL"), "http://jacred:9117")),
-		PocketBaseURL:        trimSlash(valueOr(get("POCKETBASE_URL"), "http://pocketbase:8090")),
-		TMDBAPIKey:           strings.TrimSpace(get("TMDB_API_KEY")),
-		KPAPIKey:             strings.TrimSpace(get("KP_API_KEY")),
-		TraktClientID:        strings.TrimSpace(get("TRAKT_CLIENT_ID")),
-		ParserProxyURL:       strings.TrimSpace(get("PARSER_PROXY_URL")),
-		ManifestPath:         valueOr(get("MANIFEST_PATH"), "backend/config/sources.manifest.json"),
-		ManifestRemoteURL:    strings.TrimSpace(get("MANIFEST_REMOTE_URL")),
-		CacheDBPath:          valueOr(get("CACHE_DB_PATH"), "data/cache.db"),
-		DisableSQLiteCache:   boolEnv(get("OMNICINEMA_DISABLE_SQLITE")),
-		LocalizationDir:      valueOr(get("LOCALIZATION_DIR"), "data/localization"),
-		VaultToken:           strings.TrimSpace(get("VAULT_TOKEN")),
-		KodikToken:           strings.TrimSpace(get("KODIK_TOKEN")),
-		RezkaCookie:          strings.TrimSpace(get("REZKA_COOKIE")),
-		RezkaSNIFronting:     strings.TrimSpace(get("REZKA_SNI_FRONTING")),
-		CollapsToken:         strings.TrimSpace(get("COLLAPS_TOKEN")),
-		AllohaToken:          strings.TrimSpace(get("ALLOHA_TOKEN")),
-		AllohaTokenFallbacks: splitList(get("ALLOHA_TOKEN_FALLBACKS")),
-		AllohaSecretToken:    strings.TrimSpace(get("ALLOHA_SECRET_TOKEN")),
-		AllohaPublicIP:       strings.TrimSpace(get("ALLOHA_PUBLIC_IP")),
-		HDVBToken:            strings.TrimSpace(get("HDVB_TOKEN")),
+		Port:                     valueOr(get("HUB_PORT"), "8080"),
+		BindHost:                 strings.TrimSpace(get("HUB_BIND_HOST")),
+		HubAPIToken:              strings.TrimSpace(get("HUB_API_TOKEN")),
+		TorrServerURL:            trimSlash(valueOr(get("TORRSERVER_URL"), "http://torrserver:8090")),
+		ProwlarrURL:              trimSlash(valueOr(get("PROWLARR_URL"), "http://prowlarr:9696")),
+		ProwlarrAPIKey:           strings.TrimSpace(get("PROWLARR_API_KEY")),
+		JacRedURL:                jacRedURL(get("JACRED_URL"), embedded),
+		PocketBaseURL:            trimSlash(valueOr(get("POCKETBASE_URL"), "http://pocketbase:8090")),
+		TMDBAPIKey:               strings.TrimSpace(get("TMDB_API_KEY")),
+		KPAPIKey:                 strings.TrimSpace(get("KP_API_KEY")),
+		TraktClientID:            strings.TrimSpace(get("TRAKT_CLIENT_ID")),
+		ParserProxyURL:           strings.TrimSpace(get("PARSER_PROXY_URL")),
+		ManifestPath:             valueOr(get("MANIFEST_PATH"), "backend/config/sources.manifest.json"),
+		ManifestRemoteURL:        strings.TrimSpace(get("MANIFEST_REMOTE_URL")),
+		CacheDBPath:              valueOr(get("CACHE_DB_PATH"), "data/cache.db"),
+		DisableSQLiteCache:       boolEnv(get("OMNICINEMA_DISABLE_SQLITE")),
+		LocalizationDir:          valueOr(get("LOCALIZATION_DIR"), "data/localization"),
+		VaultToken:               strings.TrimSpace(get("VAULT_TOKEN")),
+		KodikToken:               strings.TrimSpace(get("KODIK_TOKEN")),
+		RezkaCookie:              strings.TrimSpace(get("REZKA_COOKIE")),
+		RezkaLogin:               strings.TrimSpace(get("REZKA_LOGIN")),
+		RezkaPassword:            strings.TrimSpace(get("REZKA_PASSWORD")),
+		RezkaSNIFronting:         strings.TrimSpace(get("REZKA_SNI_FRONTING")),
+		CollapsToken:             strings.TrimSpace(get("COLLAPS_TOKEN")),
+		AllohaToken:              strings.TrimSpace(get("ALLOHA_TOKEN")),
+		AllohaTokenFallbacks:     splitList(get("ALLOHA_TOKEN_FALLBACKS")),
+		AllohaSecretToken:        strings.TrimSpace(get("ALLOHA_SECRET_TOKEN")),
+		AllohaPublicIP:           strings.TrimSpace(get("ALLOHA_PUBLIC_IP")),
+		HDVBToken:                strings.TrimSpace(get("HDVB_TOKEN")),
+		OMDBAPIKey:               strings.TrimSpace(get("OMDB_API_KEY")),
+		OMDBAPIKeyFallbacks:      splitList(get("OMDB_API_KEY_FALLBACKS")),
+		PoiskKinoAPIKey:          strings.TrimSpace(get("POISKKINO_API_KEY")),
+		PoiskKinoAPIKeyFallbacks: splitList(get("POISKKINO_API_KEY_FALLBACKS")),
 	}
 }
 
@@ -93,6 +106,21 @@ func valueOr(value, fallback string) string {
 		return fallback
 	}
 	return strings.TrimSpace(value)
+}
+
+// jacRedURL resolves JACRED_URL. An explicit non-empty env value always wins;
+// otherwise the Docker service default is used only outside the embedded
+// sidecar (Android/Windows clients run Hub standalone without a Docker
+// network, so a "jacred" hostname would never resolve there and must stay
+// unconfigured instead).
+func jacRedURL(value string, embedded bool) string {
+	if trimmed := trimSlash(value); trimmed != "" {
+		return trimmed
+	}
+	if embedded {
+		return ""
+	}
+	return "http://jacred:9117"
 }
 
 func trimSlash(value string) string {

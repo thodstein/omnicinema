@@ -372,7 +372,13 @@ func TestRutubeRejectsSSRFStreamURLs(t *testing.T) {
 
 func TestRutubeAppliesToAndCategories(t *testing.T) {
 	adapter := NewRutube("https://rutube.ru", "rutube_adapter", nil)
-	adapter.SetCategories([]string{"movies", "series"})
+	// Default categories include concerts/clips (matching the manifest).
+	for _, category := range []string{"movies", "series", "concerts", "clips"} {
+		if !adapter.AppliesTo(streams.ResolveRequest{Category: category, ProfileType: "standard"}) {
+			t.Errorf("default AppliesTo(%q) = false, want true", category)
+		}
+	}
+	adapter.SetCategories([]string{"movies", "series", "concerts", "clips"})
 	cases := []struct {
 		name string
 		req  streams.ResolveRequest
@@ -380,6 +386,8 @@ func TestRutubeAppliesToAndCategories(t *testing.T) {
 	}{
 		{"movies standard", streams.ResolveRequest{Category: "movies", ProfileType: "standard"}, true},
 		{"series standard", streams.ResolveRequest{Category: "series", ProfileType: "standard"}, true},
+		{"concerts standard", streams.ResolveRequest{Category: "concerts", ProfileType: "standard"}, true},
+		{"clips standard", streams.ResolveRequest{Category: "clips", ProfileType: "standard"}, true},
 		{"empty standard", streams.ResolveRequest{ProfileType: "standard"}, true},
 		{"kids profile", streams.ResolveRequest{Category: "movies", ProfileType: "kids"}, false},
 		{"kids category", streams.ResolveRequest{Category: "kids", ProfileType: "standard"}, false},
@@ -390,11 +398,89 @@ func TestRutubeAppliesToAndCategories(t *testing.T) {
 			t.Errorf("%s: AppliesTo = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+	adapter.SetCategories([]string{"movies", "series"})
+	if adapter.AppliesTo(streams.ResolveRequest{Category: "clips"}) {
+		t.Fatal("manifest categories must still restrict Rutube")
+	}
 	if adapter.ID() != "rutube_adapter" {
 		t.Fatalf("ID = %q", adapter.ID())
 	}
 	if _, err := NewRutube("", "rutube_adapter", nil).SearchRequest(context.Background(), streams.ResolveRequest{Title: "x"}); err == nil {
 		t.Fatal("expected base_url error")
+	}
+}
+
+func TestRutubeConcertAndClipCategoryResolve(t *testing.T) {
+	const (
+		clipID    = "e1000000000000000000000000000001"
+		concertID = "e2000000000000000000000000000002"
+		movieID   = "e3000000000000000000000000000003"
+	)
+	var mu sync.Mutex
+	var playRequests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/search/video/":
+			writeJSON(w, http.StatusOK, map[string]any{"results": []any{
+				rutubeTestResult(clipID, "Лето (2021)", 180, "Клипы", nil),
+				rutubeTestResult(concertID, "Концерт (2021)", 3600, "Концерты", nil),
+				rutubeTestResult(movieID, "Лето (2021)", 9000, "Фильмы", nil),
+			}})
+		case strings.HasPrefix(r.URL.Path, "/api/play/options/"):
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/play/options/"), "/")
+			mu.Lock()
+			playRequests = append(playRequests, id)
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id": id, "is_licensed": true, "is_adult": false,
+				"video_balancer": map[string]any{"default": "https://bl.rutube.example/route/" + id + ".m3u8"},
+			})
+		case strings.HasPrefix(r.URL.Path, "/route/"):
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n1080.m3u8\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, _ := newRewriteClient(t, server)
+	adapter := NewRutube(server.URL, "rutube_adapter", client)
+	adapter.SetCategories([]string{"movies", "series", "concerts", "clips"})
+
+	moment := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), playRequests...)
+	}
+	clips, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{
+		Title: "Лето", Year: 2021, Category: "clips",
+	})
+	if err != nil || len(clips) != 1 || !strings.Contains(clips[0].SourceID, clipID) || clips[0].Quality != "1080p" {
+		t.Fatalf("clip resolve = %+v, %v", clips, err)
+	}
+	if afterClipSearch := moment(); len(afterClipSearch) != 1 || afterClipSearch[0] != clipID {
+		t.Fatalf("clip search requested wrong play options: %v", afterClipSearch)
+	}
+	exactClip, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{
+		MediaID: "rutube:" + clipID, Category: "clips",
+	})
+	if err != nil || len(exactClip) != 1 || !strings.Contains(exactClip[0].SourceID, clipID) {
+		t.Fatalf("exact clip resolve = %+v, %v", exactClip, err)
+	}
+	concerts, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{
+		Title: "Концерт", Year: 2021, Category: "concerts",
+	})
+	if err != nil || len(concerts) != 1 || !strings.Contains(concerts[0].SourceID, concertID) || concerts[0].Quality != "1080p" {
+		t.Fatalf("concert resolve = %+v, %v", concerts, err)
+	}
+	movies, err := adapter.SearchRequest(context.Background(), streams.ResolveRequest{
+		Title: "Лето", Year: 2021, Category: "movies",
+	})
+	if err != nil || len(movies) != 1 || !strings.Contains(movies[0].SourceID, movieID) {
+		t.Fatalf("movie resolve = %+v, %v", movies, err)
+	}
+	requested := strings.Join(moment(), ",")
+	if strings.Count(requested, clipID) != 2 || strings.Count(requested, concertID) != 1 || strings.Count(requested, movieID) != 1 {
+		t.Fatalf("category filter leaked play options requests: %s", requested)
 	}
 }
 

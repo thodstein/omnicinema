@@ -53,6 +53,7 @@ MockClient _mockHub({
   List<String>? homeCategories,
   List<String>? searchQueries,
   Map<String, dynamic>? torrentResponse,
+  List<Map<String, dynamic>>? resolveRequests,
 }) {
   return MockClient((request) async {
     final path = request.url.path;
@@ -103,6 +104,7 @@ MockClient _mockHub({
     if (path == '/api/v1/streams/resolve') {
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       expect(body['title'], isNotNull);
+      resolveRequests?.add(body);
       final hasRu = (body['media_id'] ?? '') == 'yts:ru';
       return http.Response(
         jsonEncode([
@@ -244,6 +246,72 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('ResolveRequest serializes kp_id only when positive', () {
+    final withKp = const ResolveRequest(
+      mediaId: 'collaps:kp-301',
+      title: 'Фильм',
+      kpId: 301,
+    ).toJson();
+    expect(withKp['kp_id'], 301);
+    expect(withKp['media_id'], 'collaps:kp-301');
+
+    final defaults = const ResolveRequest(
+      mediaId: 'yts:1',
+      title: 'Фильм',
+    ).toJson();
+    expect(defaults.containsKey('kp_id'), isFalse);
+    expect(const ResolveRequest(mediaId: 'yts:1', title: 'Фильм').kpId, 0);
+
+    final zero = const ResolveRequest(
+      mediaId: 'yts:1',
+      title: 'Фильм',
+      kpId: 0,
+    ).toJson();
+    expect(zero.containsKey('kp_id'), isFalse);
+  });
+
+  testWidgets('CatalogController passes card kp_id to streams resolve', (
+    tester,
+  ) async {
+    final resolveRequests = <Map<String, dynamic>>[];
+    final mock = _mockHub(resolveRequests: resolveRequests);
+    final loc = LocalizationController(
+      api: LocalizationApi(client: mock),
+      store: _MemoryStore(_settings),
+    );
+    await loc.init();
+    final catalog = CatalogController(
+      api: OmniHubClient(client: mock),
+      hub: loc,
+    );
+    await catalog.init();
+
+    const withKp = MediaCard(
+      id: 'collaps:kp-301',
+      mediaType: 'movie',
+      category: 'movies',
+      title: 'Фильм с Кинопоиском',
+      kpId: 301,
+    );
+    await catalog.resolveCard(withKp);
+    expect(resolveRequests, hasLength(1));
+    expect(resolveRequests.single['media_id'], 'collaps:kp-301');
+    expect(resolveRequests.single['kp_id'], 301);
+
+    const withoutKp = MediaCard(
+      id: 'yts:1',
+      mediaType: 'movie',
+      category: 'movies',
+      title: 'Фильм без Кинопоиска',
+    );
+    await catalog.resolveCard(withoutKp);
+    expect(resolveRequests, hasLength(2));
+    expect(resolveRequests.last.containsKey('kp_id'), isFalse);
+
+    catalog.dispose();
+    loc.dispose();
   });
 
   testWidgets(

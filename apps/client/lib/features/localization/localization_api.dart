@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import 'localization_models.dart';
+import 'text_translation.dart';
 
 class LocalizationApiException implements Exception {
   LocalizationApiException(this.message, {this.statusCode = 0});
@@ -155,6 +156,55 @@ class LocalizationApi {
       'Не удалось запустить локализацию',
     );
     return LocalizationJob.fromJson(payload);
+  }
+
+  /// Translates plain text (card title/overview) via the Hub's built-in
+  /// translator (`POST /api/v1/subtitles/translate`, format `text`).
+  ///
+  /// Sends `source_language: en` for Latin-script text and lets the Hub
+  /// auto-detect the source for everything else. Throws
+  /// [LocalizationApiException] on empty input, Hub errors and timeouts.
+  Future<String> translateText(
+    HubSettings settings,
+    String text, {
+    String target = 'ru',
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      throw LocalizationApiException('Пустой текст для перевода');
+    }
+    final normalizedTarget = target.trim().isEmpty ? 'ru' : target.trim();
+    final payload = <String, dynamic>{
+      'format': 'text',
+      'content': trimmed,
+      'target_language': normalizedTarget,
+    };
+    if (needsRussianTranslation(trimmed)) {
+      payload['source_language'] = 'en';
+    }
+    try {
+      final response = await client
+          .post(
+            _uri(settings, '/api/v1/subtitles/translate'),
+            headers: _headers(settings, json: true),
+            body: jsonEncode(payload),
+          )
+          .timeout(_timeout);
+      final decoded = await _decodeJson(response, 'Не удалось перевести текст');
+      final content = decoded['content'];
+      if (content is! String || content.trim().isEmpty) {
+        throw LocalizationApiException('Переводчик вернул пустой текст');
+      }
+      return content.trim();
+    } on LocalizationApiException {
+      rethrow;
+    } on TimeoutException {
+      throw LocalizationApiException('Превышено время ожидания перевода');
+    } catch (_) {
+      throw LocalizationApiException(
+        'Не удалось перевести текст: нет связи с Hub',
+      );
+    }
   }
 
   Future<LocalizationJob> getJob(HubSettings settings, String id) async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -28,6 +30,23 @@ abstract class VpnPlatform {
   Future<bool> prepare();
   Future<void> connect(VpnConfig config);
   Future<void> disconnect();
+}
+
+/// Optional capability of a VPN platform that exposes a local HTTP proxy
+/// (desktop sing-box sidecar). Players and dart:io HTTP clients must route
+/// through [proxyUrl] while the VPN is connected. Android TUN does not need
+/// an explicit proxy and does not implement this interface.
+abstract class VpnProxyProvider {
+  /// Local proxy URL (`http://127.0.0.1:<port>`) when connected, else `null`.
+  String? get proxyUrl;
+}
+
+/// Optional capability of a VPN platform that reports asynchronous state
+/// changes not initiated by [VpnController] — e.g. a desktop sing-box sidecar
+/// crash (`_watchProcess`) or a recovery error.
+abstract class VpnStateSource {
+  /// Broadcast stream of platform-side state changes.
+  Stream<VpnState> get stateChanges;
 }
 
 /// MethodChannel-backed implementation used on all Flutter targets.

@@ -11,6 +11,7 @@ import 'package:omnicinema/core/app_version.dart';
 import 'package:omnicinema/features/account/account_controller.dart';
 import 'package:omnicinema/features/account/pocketbase_client.dart';
 import 'package:omnicinema/features/settings/settings_screen.dart';
+import 'package:omnicinema/features/settings/translation_preferences.dart';
 import 'package:omnicinema/features/updates/update_controller.dart';
 import 'package:omnicinema/features/updates/update_installer.dart';
 import 'package:omnicinema/features/updates/update_manifest.dart';
@@ -205,6 +206,7 @@ _pumpSettings(WidgetTester tester) async {
         updateController: controllers.updates,
         vpnController: controllers.vpn,
         accountController: controllers.account,
+        translationPreferencesStore: MemoryTranslationPreferencesStore(),
       ),
     ),
   );
@@ -373,6 +375,47 @@ void main() {
     await tester.tap(find.byKey(const Key('account-logout-button')));
     await tester.pumpAndSettle();
     expect(find.text('Вход не выполнен'), findsOneWidget);
+  });
+
+  testWidgets('about card lists bundled sidecars and their licenses', (
+    tester,
+  ) async {
+    await _pumpSettings(tester);
+    final notice = find.byKey(const ValueKey('about-third-party-sidecars'));
+    await tester.dragUntilVisible(
+      notice,
+      find.byType(ListView),
+      const Offset(0, -400),
+    );
+    await tester.pumpAndSettle();
+    expect(notice, findsOneWidget);
+    final text = tester.widget<SelectableText>(notice).data ?? '';
+    expect(text, contains('TorrServer MatriX.153 (GPL-3.0)'));
+    expect(text, contains('https://github.com/YouROK/TorrServer'));
+    expect(text, contains('PocketBase v0.40.6'));
+    expect(text, contains('https://github.com/pocketbase/pocketbase'));
+
+    final licensesButton = find.byKey(const ValueKey('about-licenses-button'));
+    await tester.dragUntilVisible(
+      licensesButton,
+      find.byType(ListView),
+      const Offset(0, -200),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(licensesButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Лицензии и сторонние компоненты'), findsOneWidget);
+    final scroll = find.byKey(const ValueKey('licenses-scroll'));
+    expect(scroll, findsOneWidget);
+    final body = tester
+        .widget<SelectableText>(
+          find.descendant(of: scroll, matching: find.byType(SelectableText)),
+        )
+        .data;
+    expect(body, contains('TorrServer'));
+    await tester.tap(find.byKey(const ValueKey('licenses-close-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Лицензии и сторонние компоненты'), findsNothing);
   });
 
   testWidgets('AppShell switches between mobile, desktop and TV layouts', (

@@ -10,6 +10,7 @@ import 'package:omnicinema/core/app_version.dart';
 import 'package:omnicinema/features/account/account_controller.dart';
 import 'package:omnicinema/features/account/pocketbase_client.dart';
 import 'package:omnicinema/features/settings/settings_screen.dart';
+import 'package:omnicinema/features/settings/translation_preferences.dart';
 import 'package:omnicinema/features/updates/update_controller.dart';
 import 'package:omnicinema/features/updates/update_installer.dart';
 import 'package:omnicinema/features/updates/update_manifest.dart';
@@ -215,6 +216,7 @@ void main() {
           updateController: updateController,
           vpnController: vpn,
           accountController: accountController,
+          translationPreferencesStore: MemoryTranslationPreferencesStore(),
           vpnGeneratorControllerFactory: () {
             factoryCalls++;
             return VpnGeneratorController(

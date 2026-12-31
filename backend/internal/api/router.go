@@ -41,6 +41,9 @@ type Deps struct {
 	Intro           *intro.Service
 	Logger          *zap.Logger
 	HealthProviders []string
+	// HealthProvidersFunc, when set, replaces HealthProviders on every call so
+	// manifest hot reloads (new balancers/searchers) show up immediately.
+	HealthProvidersFunc func() []string
 }
 
 type handlers struct {
@@ -54,7 +57,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	if deps.Logger == nil {
 		deps.Logger = zap.NewNop()
 	}
-	if len(deps.HealthProviders) == 0 {
+	if len(deps.HealthProviders) == 0 && deps.HealthProvidersFunc == nil {
 		deps.HealthProviders = []string{"torrserver", "prowlarr", "jacred", "pocketbase"}
 	}
 	router := gin.New()
@@ -473,6 +476,9 @@ func validateResolveRequest(req *streams.ResolveRequest) string {
 	if req.Year != 0 && (req.Year < 1800 || req.Year > 2200) {
 		return "некорректный год"
 	}
+	if req.KPID < 0 || req.KPID > 1_000_000_000 {
+		return "некорректный kp_id"
+	}
 	if req.Season < 0 || req.Season > 1000 || req.Episode < 0 || req.Episode > 10000 {
 		return "некорректный номер сезона или серии"
 	}
@@ -616,10 +622,14 @@ func requireBearer(token string) gin.HandlerFunc {
 // dynamically tracked name (catalog:*, balancer:*, searchers) without
 // duplicates.
 func (h *handlers) healthProviderNames() []string {
-	names := make([]string, 0, len(h.deps.HealthProviders))
-	seen := make(map[string]bool, len(h.deps.HealthProviders))
-	for _, name := range h.deps.HealthProviders {
-		if !seen[name] {
+	configured := h.deps.HealthProviders
+	if h.deps.HealthProvidersFunc != nil {
+		configured = h.deps.HealthProvidersFunc()
+	}
+	names := make([]string, 0, len(configured))
+	seen := make(map[string]bool, len(configured))
+	for _, name := range configured {
+		if name != "" && !seen[name] {
 			seen[name] = true
 			names = append(names, name)
 		}

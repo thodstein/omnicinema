@@ -1,5 +1,5 @@
 {
-  "manifest_version": "1.2.0",
+  "manifest_version": "1.3.0",
   "auto_update_interval_hours": 12,
   "failover_policy": {
     "healthcheck_interval_minutes": 15,
@@ -68,6 +68,85 @@
         "base_url": "https://ru.wikipedia.org",
         "wikidata_sparql_url": "https://query.wikidata.org/sparql",
         "language": "ru",
+        "enabled": true
+      },
+      {
+        "id": "ivi",
+        "type": "ivi",
+        "priority": 9,
+        "base_url": "https://api.ivi.ru",
+        "enabled": true
+      },
+      {
+        "id": "omdb",
+        "type": "omdb",
+        "priority": 10,
+        "base_url": "https://www.omdbapi.com",
+        "source_url_template": "https://www.imdb.com/title/{imdb_id}/",
+        "enabled": true
+      },
+      {
+        "id": "poiskkino",
+        "type": "poiskkino",
+        "priority": 11,
+        "base_url": "https://api.poiskkino.dev/v1.4",
+        "enabled": true
+      },
+      {
+        "id": "vkvideo",
+        "type": "vkvideo",
+        "priority": 12,
+        "base_url": "https://web.api.vk.ru",
+        "auth_url": "https://login.vk.ru/?act=get_anonym_token",
+        "client_id": "6287487",
+        "query": "фильм",
+        "shelf_title": "VK Видео",
+        "source_url_template": "https://vk.com/video{owner_id}_{video_id}",
+        "enabled": true
+      },
+      {
+        "id": "okru",
+        "type": "okru",
+        "priority": 13,
+        "base_url": "https://ok.ru",
+        "query": "фильм",
+        "shelf_title": "OK.ru",
+        "source_url_template": "https://ok.ru/video/{video_id}",
+        "enabled": true
+      },
+      {
+        "id": "peertube",
+        "type": "peertube",
+        "priority": 14,
+        "base_url": "https://sepiasearch.org",
+        "query": "documentary",
+        "shelf_title": "PeerTube",
+        "source_url_template": "https://{host}/w/{uuid}",
+        "enabled": true
+      },
+      {
+        "id": "rutube",
+        "type": "rutube",
+        "priority": 15,
+        "base_url": "https://rutube.ru",
+        "query": "фильм",
+        "shelf_title": "RuTube",
+        "source_url_template": "https://rutube.ru/video/{video_id}/",
+        "enabled": true
+      },
+      {
+        "id": "youtube",
+        "type": "youtube",
+        "priority": 16,
+        "base_url": "https://www.youtube.com",
+        "instances": [
+          "https://api.piped.private.coffee",
+          "https://pipedapi.ducks.party"
+        ],
+        "query": "документальный фильм",
+        "shelf_title": "YouTube",
+        "source_url_template": "https://www.youtube.com/watch?v={video_id}",
+        "thumbnail_url_template": "https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
         "enabled": true
       }
     ],
@@ -186,7 +265,7 @@
         "type": "dailymotion",
         "priority": 1,
         "base_url": "https://api.dailymotion.com",
-        "player_base_url": "https://www.dailymotion.com",
+        "player_base_url": "https://cdndirector.dailymotion.com",
         "query": "live concert",
         "enabled": true
       }
@@ -197,7 +276,7 @@
         "type": "dailymotion",
         "priority": 1,
         "base_url": "https://api.dailymotion.com",
-        "player_base_url": "https://www.dailymotion.com",
+        "player_base_url": "https://cdndirector.dailymotion.com",
         "query": "music video",
         "enabled": true
       }
@@ -218,6 +297,22 @@
         "priority": 2,
         "enabled": true,
         "categories": ["movies", "series", "doramas", "kids", "adult"]
+      },
+      {
+        "id": "knaben_public",
+        "type": "knaben",
+        "base_url": "https://api.knaben.org",
+        "priority": 3,
+        "enabled": true,
+        "categories": ["movies", "series", "doramas", "kids", "anime"]
+      },
+      {
+        "id": "apibay_public",
+        "type": "apibay",
+        "base_url": "https://apibay.org",
+        "priority": 4,
+        "enabled": true,
+        "categories": ["movies", "series", "kids"]
       }
     ],
     "preconfigured_indexers": [
@@ -332,8 +427,11 @@
       "supports_dub_selection": true,
       "mirror_auto_resolve": true,
       "base_url": "https://rezka.ag",
-      "mirrors": ["https://hdrezka.ag", "https://hdrezka-home.tv"],
+      "mirrors": ["https://hdrzk.org", "https://rezka-ua.tv"],
+      "app_headers_hosts": ["hdrzk.org"],
       "cookie_env": "REZKA_COOKIE",
+      "login_env": "REZKA_LOGIN",
+      "password_env": "REZKA_PASSWORD",
       "enabled": true
     },
     {
@@ -342,7 +440,16 @@
       "categories": ["movies", "series", "kids"],
       "supports_hls": true,
       "base_url": "https://api.bhcesh.me",
+      "mirrors": ["https://apicollaps.cc"],
       "embed_host": "https://api.luxembd.ws",
+      "embed_hosts": [
+        "https://api.datavex.ws",
+        "https://api.luxembd.ws",
+        "https://api.zenithjs.ws",
+        "https://api.tobaco.ws",
+        "https://api.atomics.ws",
+        "https://api.ortified.ws"
+      ],
       "origin": "https://kinokrad.my",
       "token_env": "COLLAPS_TOKEN",
       "enabled": true
@@ -373,7 +480,7 @@
     {
       "id": "rutube_adapter",
       "priority": 6,
-      "categories": ["movies", "series"],
+      "categories": ["movies", "series", "concerts", "clips"],
       "supports_hls": true,
       "base_url": "https://rutube.ru",
       "enabled": true
@@ -389,9 +496,41 @@
     {
       "id": "peertube_adapter",
       "priority": 8,
-      "categories": ["movies", "concerts", "clips"],
+      "categories": ["movies", "series", "concerts", "clips"],
       "supports_hls": true,
       "base_url": "https://sepiasearch.org",
+      "enabled": true
+    },
+    {
+      "id": "vkvideo_adapter",
+      "priority": 9,
+      "categories": ["movies", "series", "concerts", "clips"],
+      "supports_hls": true,
+      "base_url": "https://web.api.vk.ru",
+      "auth_url": "https://login.vk.ru/?act=get_anonym_token",
+      "client_id": "6287487",
+      "enabled": true
+    },
+    {
+      "id": "ivi_adapter",
+      "priority": 10,
+      "categories": ["movies", "series"],
+      "supports_hls": false,
+      "base_url": "https://api.ivi.ru",
+      "iframe_referer": "http://movie.opera.ivi.ru/",
+      "enabled": true
+    },
+    {
+      "id": "youtube_adapter",
+      "priority": 11,
+      "categories": ["movies", "series", "concerts", "clips"],
+      "supports_hls": true,
+      "base_url": "https://www.youtube.com",
+      "instances": [
+        "https://api.piped.private.coffee",
+        "https://pipedapi.ducks.party"
+      ],
+      "front_sni": "www.google.com",
       "enabled": true
     }
   ],

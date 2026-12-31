@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
+import '../features/catalog/card_source.dart';
 import 'design_tokens.dart';
 import 'theme.dart';
 
@@ -464,6 +465,7 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
     final height = widget.artworkHeight ?? widget.width * 1.45;
     final rank = widget.rank;
     final showRank = rank != null && rank >= 1 && rank <= 10;
+    final source = CardSource.forId(widget.card.id);
     final hoveredInteractive = _hovered && widget.onTap != null;
     final ringColor = _focused
         ? palette.focusRing
@@ -540,6 +542,17 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
                       child: _RankBadge(
                         key: ValueKey('media-card-rank-${widget.card.id}'),
                         rank: rank,
+                      ),
+                    ),
+                  if (source != null)
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: IgnorePointer(
+                        child: CardSourceBadge(
+                          key: ValueKey('media-card-source-${widget.card.id}'),
+                          source: source,
+                        ),
                       ),
                     ),
                 ],
@@ -868,6 +881,65 @@ class _OmniShimmerState extends State<OmniShimmer>
           child: child,
         );
       },
+    );
+  }
+}
+
+/// Compact translucent source badge drawn over card artwork (YouTube, VK
+/// Видео, RuTube, ...). Uses theme colors only; hidden for cards without a
+/// known source (`yts`, `tmdb`, ...). Never intercepts taps/focus.
+class CardSourceBadge extends StatelessWidget {
+  const CardSourceBadge({super.key, required this.source});
+
+  final CardSource source;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = source.color(context);
+    return Semantics(
+      label: 'Источник: ${source.label}',
+      container: true,
+      child: ExcludeSemantics(
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.3,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest.withValues(
+                alpha: 0.92,
+              ),
+              borderRadius: BorderRadius.circular(OmniRadii.badge),
+              border: Border.all(
+                color: accent.withValues(alpha: 0.6),
+                width: 0.8,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(source.icon, size: 12, color: accent),
+                const SizedBox(width: 3),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 96),
+                  child: Text(
+                    source.label,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurface,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      height: 1.0,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

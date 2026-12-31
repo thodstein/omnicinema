@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -36,16 +37,24 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/providers/dailymotion"
 	"github.com/thodstein/omnicinema/backend/internal/providers/internetarchive"
 	"github.com/thodstein/omnicinema/backend/internal/providers/itunes"
+	"github.com/thodstein/omnicinema/backend/internal/providers/ivi"
 	"github.com/thodstein/omnicinema/backend/internal/providers/jikan"
 	"github.com/thodstein/omnicinema/backend/internal/providers/kinopoisk"
 	"github.com/thodstein/omnicinema/backend/internal/providers/kitsu"
 	"github.com/thodstein/omnicinema/backend/internal/providers/mediafeeds"
 	"github.com/thodstein/omnicinema/backend/internal/providers/mydramalist"
+	"github.com/thodstein/omnicinema/backend/internal/providers/okru"
+	"github.com/thodstein/omnicinema/backend/internal/providers/omdb"
+	"github.com/thodstein/omnicinema/backend/internal/providers/peertube"
+	"github.com/thodstein/omnicinema/backend/internal/providers/poiskkino"
+	"github.com/thodstein/omnicinema/backend/internal/providers/rutube"
 	"github.com/thodstein/omnicinema/backend/internal/providers/shikimori"
 	"github.com/thodstein/omnicinema/backend/internal/providers/tmdb"
 	"github.com/thodstein/omnicinema/backend/internal/providers/trakt"
 	"github.com/thodstein/omnicinema/backend/internal/providers/tvmaze"
+	"github.com/thodstein/omnicinema/backend/internal/providers/vkvideo"
 	"github.com/thodstein/omnicinema/backend/internal/providers/wikipedia"
+	"github.com/thodstein/omnicinema/backend/internal/providers/youtube"
 	"github.com/thodstein/omnicinema/backend/internal/providers/yts"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles"
@@ -167,11 +176,13 @@ func run() error {
 	})
 	logger.Info("catalog providers registered", zap.Int("count", len(providers)))
 
-	// Torrent aggregators (local services => direct transport) + stream pipeline.
-	searchers := []torrents.Searcher{
-		torrents.NewProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey, split.Direct()),
-		torrents.NewJacRed(cfg.JacRedURL, split.Direct()),
-	}
+	// Torrent aggregators from the manifest: local services (Prowlarr/JacRed)
+	// use the direct transport and are skipped when unconfigured (standalone
+	// Hub without Docker); public key-free aggregators (Knaben/Apibay) use the
+	// proxied parser transport. The list is rebuilt on manifest hot reload.
+	searchers := buildSearchers(cfg, snap.Manifest, split, logger)
+	healthRegistry := &healthProviderRegistry{}
+	healthRegistry.setSearchers(searcherIDsOf(searchers))
 	resolver := streams.NewResolver(searchers, tracker, probeTimeout)
 	// Persistent SQLite cache (ModernC, no CGO): resolve results survive restarts.
 	// Embedded Android disables it explicitly: Android seccomp blocks legacy
@@ -205,119 +216,8 @@ func run() error {
 	}
 	// Key-free HTTP/MP4 fallback balancer + declarative HTTP/HLS balancers
 	// (Kodik, Rezka, Collaps, Alloha) from the manifest.
-	buildBalancers := func(m *manifest.Manifest) ([]streams.Balancer, []string) {
-		var list []streams.Balancer
-		var ids []string
-		if p, ok := m.MetadataProviderByID("itunes_fallback"); ok && p.Enabled {
-			list = append(list, balancers.NewITunesPreview(p.BaseURL, split.Proxied()))
-			ids = append(ids, "itunes_preview")
-		}
-		for _, b := range m.HTTPBalancers {
-			if !b.Enabled {
-				continue
-			}
-			var adapter streams.Balancer
-			switch b.ID {
-			case "kodik":
-				token := envValue(b.TokenEnv, cfg.KodikToken)
-				if token == "" {
-					logger.Warn("балансер kodik не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "KODIK_TOKEN")))
-					continue
-				}
-				adapter = balancers.NewKodik(b.BaseURL, b.PlayerHost, token, b.ID, split.Proxied())
-			case "rezka_adapter":
-				rezkaClient := split.Proxied()
-				if cfg.RezkaSNIFronting != "" {
-					fronted, frontErr := transport.NewSNIFrontedClient(cfg.RezkaSNIFronting, 30*time.Second)
-					if frontErr != nil {
-						logger.Warn("Rezka: SNI-фронтинг недоступен", zap.Error(frontErr))
-					} else {
-						rezkaClient = fronted
-						logger.Info("Rezka: включён SNI-фронтинг", zap.String("sni", cfg.RezkaSNIFronting))
-					}
-				}
-				adapter = balancers.NewRezka(b.BaseURL, b.Mirrors, envValue(b.CookieEnv, cfg.RezkaCookie), b.ID, rezkaClient)
-			case "collaps_adapter":
-				token := envValue(b.TokenEnv, cfg.CollapsToken)
-				if token == "" {
-					logger.Warn("балансер collaps_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "COLLAPS_TOKEN")))
-					continue
-				}
-				adapter = balancers.NewCollaps(b.BaseURL, b.EmbedHost, b.Origin, token, b.ID, split.Proxied())
-			case "alloha_adapter":
-				token := envValue(b.TokenEnv, cfg.AllohaToken)
-				tokens := mergeTokens(token, envList(b.TokenFallbacksEnv, cfg.AllohaTokenFallbacks))
-				if len(tokens) == 0 {
-					logger.Warn("балансер alloha_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "ALLOHA_TOKEN")))
-					continue
-				}
-				secret := envValue(b.SecretTokenEnv, cfg.AllohaSecretToken)
-				adapter = balancers.NewAllohaWithTokens(b.BaseURL, b.LinkHost, tokens, secret, cfg.AllohaPublicIP, b.ID, split.Proxied())
-			case "hdvb_adapter":
-				token := envValue(b.TokenEnv, cfg.HDVBToken)
-				if token == "" {
-					logger.Warn("балансер hdvb_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "HDVB_TOKEN")))
-					continue
-				}
-				adapter = balancers.NewHDVB(b.BaseURL, b.IframeReferer, b.PlaylistHostPrefix, token, b.ID, split.Proxied())
-			case "rutube_adapter":
-				adapter = balancers.NewRutube(b.BaseURL, b.ID, split.Proxied())
-			case "okru_adapter":
-				adapter = balancers.NewOKRu(b.BaseURL, b.ID, split.Proxied())
-			case "peertube_adapter":
-				adapter = balancers.NewPeerTube(b.BaseURL, b.ID, split.Proxied())
-			default:
-				logger.Warn("неизвестный балансер в манифесте", zap.String("id", b.ID))
-			}
-			if adapter == nil {
-				continue
-			}
-			if setter, ok := adapter.(interface{ SetCategories([]string) }); ok && len(b.Categories) > 0 {
-				setter.SetCategories(b.Categories)
-			}
-			list = append(list, adapter)
-			ids = append(ids, adapter.ID())
-			logger.Info("балансер зарегистрирован", zap.String("id", adapter.ID()))
-		}
-		dailymotionPlayerBase := ""
-		for _, provider := range append(append([]manifest.MetadataProvider{}, m.MetadataProviders.Concerts...), m.MetadataProviders.Clips...) {
-			if provider.Enabled && provider.Type == "dailymotion" && strings.TrimSpace(provider.PlayerBaseURL) != "" {
-				dailymotionPlayerBase = strings.TrimRight(strings.TrimSpace(provider.PlayerBaseURL), "/")
-				break
-			}
-		}
-		addedBalancers := map[string]bool{}
-		for _, entry := range m.MetadataProviders.All() {
-			p := entry.Provider
-			if !p.Enabled || strings.TrimSpace(p.BaseURL) == "" || addedBalancers[p.Type] {
-				continue
-			}
-			switch p.Type {
-			case "yts":
-				list = append(list, balancers.NewYTS(p.BaseURL, p.ID, split.Proxied()))
-				ids = append(ids, p.ID)
-				addedBalancers[p.Type] = true
-				logger.Info("торрент-балансер зарегистрирован", zap.String("id", p.ID))
-			case "anilibria":
-				list = append(list, balancers.NewAnilibria(p.BaseURL, p.ID, split.Proxied()))
-				ids = append(ids, p.ID)
-				addedBalancers[p.Type] = true
-				logger.Info("HLS-балансер зарегистрирован", zap.String("id", p.ID))
-			case "internetarchive":
-				list = append(list, balancers.NewInternetArchive(p.BaseURL, p.ID, p.Collections, split.Proxied()))
-				ids = append(ids, p.ID)
-				addedBalancers[p.Type] = true
-				logger.Info("балансер прямых MP4 зарегистрирован", zap.String("id", p.ID))
-			}
-		}
-		if dailymotionPlayerBase != "" {
-			list = append(list, balancers.NewDailymotion(dailymotionPlayerBase, "dailymotion", split.Proxied()))
-			ids = append(ids, "dailymotion")
-			logger.Info("балансер зарегистрирован", zap.String("id", "dailymotion"))
-		}
-		return list, ids
-	}
-	balancerList, balancerIDs := buildBalancers(snap.Manifest)
+	balancerList, balancerIDs := buildBalancers(cfg, snap.Manifest, split, probeTimeout, logger)
+	healthRegistry.setBalancers(balancerIDs)
 	resolver.WithBalancers(balancerList...)
 	streamer := streams.NewStreamer(streams.NewTorrServer(cfg.TorrServerURL, split.Direct()))
 	iptvService := iptv.NewService(
@@ -364,7 +264,7 @@ func run() error {
 			}
 			switch adapterCfg.Type {
 			case "eporner":
-				adapters = append(adapters, vault.NewEporner(adapterCfg.BaseURL, adapterCfg.ID, split.Proxied()))
+				adapters = append(adapters, vault.NewEporner(adapterCfg.BaseURL, adapterCfg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
 				logger.Info("Vault tube-адаптер зарегистрирован", zap.String("id", adapterCfg.ID))
 			default:
 				logger.Warn("неизвестный Vault tube-адаптер в манифесте", zap.String("id", adapterCfg.ID), zap.String("type", adapterCfg.Type))
@@ -412,6 +312,9 @@ func run() error {
 		catalogService.SetCacheNamespace(namespace)
 		resolver.SetExcludedTrackers(excluded...)
 		resolver.SetCacheNamespace(namespace)
+		newSearchers := buildSearchers(cfg, m, split, logger)
+		resolver.SetSearchers(newSearchers...)
+		healthRegistry.setSearchers(searcherIDsOf(newSearchers))
 		vaultService.SetIsolatedIndexers(m.AdultVaultSources.TorrentIndexers)
 		vaultService.SetAdapters(buildVaultAdapters(m)...)
 		iptvService.SetSources(
@@ -441,7 +344,8 @@ func run() error {
 		namespace := applyManifestRuntime(newSnap.Manifest, newSnap.Raw)
 		newProviders := buildProviders(cfg, newSnap.Manifest, split, logger)
 		catalogService.SetProviders(newProviders)
-		newBalancers, _ := buildBalancers(newSnap.Manifest)
+		newBalancers, newBalancerIDs := buildBalancers(cfg, newSnap.Manifest, split, probeTimeout, logger)
+		healthRegistry.setBalancers(newBalancerIDs)
 		resolver.SetBalancers(newBalancers...)
 		logger.Info("манифест перечитан: провайдеры и балансеры обновлены",
 			zap.String("version", newSnap.Manifest.ManifestVersion),
@@ -452,27 +356,20 @@ func run() error {
 	})
 	defer unsubscribe()
 
-	healthProviders := make([]string, 0, 6+len(balancerIDs))
-	healthProviders = append(healthProviders,
-		"torrserver", "prowlarr", "jacred", "pocketbase", "prowlarr_local", "jacred_local",
-	)
-	for _, id := range balancerIDs {
-		healthProviders = append(healthProviders, streams.BalancerHealthID(id))
-	}
 	router := api.NewRouter(api.Deps{
-		Token:           cfg.HubAPIToken,
-		Manifest:        loader,
-		Health:          tracker,
-		Catalog:         catalogService,
-		Resolver:        resolver,
-		Streamer:        streamer,
-		IPTV:            iptvService,
-		Vault:           vaultService,
-		VaultToken:      cfg.VaultToken,
-		Localization:    localizationService,
-		Intro:           introService,
-		Logger:          logger,
-		HealthProviders: healthProviders,
+		Token:               cfg.HubAPIToken,
+		Manifest:            loader,
+		Health:              tracker,
+		Catalog:             catalogService,
+		Resolver:            resolver,
+		Streamer:            streamer,
+		IPTV:                iptvService,
+		Vault:               vaultService,
+		VaultToken:          cfg.VaultToken,
+		Localization:        localizationService,
+		Intro:               introService,
+		Logger:              logger,
+		HealthProvidersFunc: healthRegistry.names,
 	})
 	if cfg.HubAPIToken == "" {
 		logger.Warn("HUB_API_TOKEN не задан — API будет отвечать 503 до настройки токена")
@@ -507,6 +404,257 @@ func run() error {
 	return server.Shutdown(shutdownCtx)
 }
 
+// healthProviderRegistry keeps the dynamic provider name list served by
+// /health and /sources/manifest in sync with manifest hot reload.
+type healthProviderRegistry struct {
+	mu        sync.RWMutex
+	searchers []string
+	balancers []string
+}
+
+func (r *healthProviderRegistry) setSearchers(ids []string) {
+	r.mu.Lock()
+	r.searchers = append([]string(nil), ids...)
+	r.mu.Unlock()
+}
+
+func (r *healthProviderRegistry) setBalancers(ids []string) {
+	r.mu.Lock()
+	r.balancers = append([]string(nil), ids...)
+	r.mu.Unlock()
+}
+
+func (r *healthProviderRegistry) names() []string {
+	r.mu.RLock()
+	searchers := append([]string(nil), r.searchers...)
+	balancers := append([]string(nil), r.balancers...)
+	r.mu.RUnlock()
+	out := make([]string, 0, 4+len(searchers)+len(balancers))
+	out = append(out, "torrserver", "prowlarr", "jacred", "pocketbase")
+	out = append(out, searchers...)
+	for _, id := range balancers {
+		out = append(out, streams.BalancerHealthID(id))
+	}
+	return out
+}
+
+func searcherIDsOf(searchers []torrents.Searcher) []string {
+	out := make([]string, 0, len(searchers))
+	for _, searcher := range searchers {
+		if searcher == nil {
+			continue
+		}
+		out = append(out, searcher.ID())
+	}
+	return out
+}
+
+// buildBalancers registers the declarative HTTP/HLS fallback balancers from
+// the manifest. External clients (including SNI-fronted ones) are wrapped with
+// the redirect guard so upstream redirects can never reach local/private
+// targets.
+func buildBalancers(cfg config.Config, m *manifest.Manifest, split *transport.SplitTunnel, probeTimeout time.Duration, logger *zap.Logger) ([]streams.Balancer, []string) {
+	var list []streams.Balancer
+	var ids []string
+	guardedProxied := func() *http.Client {
+		return transport.NewRedirectGuardedClient(split.Proxied())
+	}
+	if p, ok := m.MetadataProviderByID("itunes_fallback"); ok && p.Enabled {
+		list = append(list, balancers.NewITunesPreview(p.BaseURL, guardedProxied()))
+		ids = append(ids, "itunes_preview")
+	}
+	for _, b := range m.HTTPBalancers {
+		if !b.Enabled {
+			continue
+		}
+		var adapter streams.Balancer
+		switch b.ID {
+		case "kodik":
+			token := envValue(logger, b.TokenEnv, cfg.KodikToken)
+			if token == "" {
+				logger.Warn("балансер kodik не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "KODIK_TOKEN")))
+				continue
+			}
+			adapter = balancers.NewKodik(b.BaseURL, b.PlayerHost, token, b.ID, guardedProxied())
+		case "rezka_adapter":
+			rezkaClient := guardedProxied()
+			if cfg.RezkaSNIFronting != "" {
+				fronted, frontErr := transport.NewSNIFrontedClient(cfg.RezkaSNIFronting, 30*time.Second)
+				if frontErr != nil {
+					logger.Warn("Rezka: SNI-фронтинг недоступен", zap.Error(frontErr))
+				} else {
+					rezkaClient = transport.NewRedirectGuardedClient(fronted)
+					logger.Info("Rezka: включён SNI-фронтинг", zap.String("sni", cfg.RezkaSNIFronting))
+				}
+			}
+			adapter = balancers.NewRezkaWithOptions(balancers.RezkaOptions{
+				BaseURL:         b.BaseURL,
+				Mirrors:         b.Mirrors,
+				Cookie:          envValue(logger, b.CookieEnv, cfg.RezkaCookie),
+				Login:           envValue(logger, b.LoginEnv, cfg.RezkaLogin),
+				Password:        envValue(logger, b.PasswordEnv, cfg.RezkaPassword),
+				AppHeadersHosts: b.AppHeadersHosts,
+				ID:              b.ID,
+				HTTP:            rezkaClient,
+			})
+		case "collaps_adapter":
+			token := envValue(logger, b.TokenEnv, cfg.CollapsToken)
+			if token == "" {
+				logger.Warn("балансер collaps_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "COLLAPS_TOKEN")))
+				continue
+			}
+			adapter = balancers.NewCollapsWithOptions(balancers.CollapsOptions{
+				BaseURL:    b.BaseURL,
+				Mirrors:    b.Mirrors,
+				EmbedHost:  b.EmbedHost,
+				EmbedHosts: b.EmbedHosts,
+				Origin:     b.Origin,
+				Token:      token,
+				ID:         b.ID,
+				HTTP:       guardedProxied(),
+			})
+		case "alloha_adapter":
+			token := envValue(logger, b.TokenEnv, cfg.AllohaToken)
+			tokens := mergeTokens(token, envList(logger, b.TokenFallbacksEnv, cfg.AllohaTokenFallbacks))
+			if len(tokens) == 0 {
+				logger.Warn("балансер alloha_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "ALLOHA_TOKEN")))
+				continue
+			}
+			secret := envValue(logger, b.SecretTokenEnv, cfg.AllohaSecretToken)
+			adapter = balancers.NewAllohaWithTokens(b.BaseURL, b.LinkHost, tokens, secret, cfg.AllohaPublicIP, b.ID, guardedProxied())
+		case "hdvb_adapter":
+			token := envValue(logger, b.TokenEnv, cfg.HDVBToken)
+			if token == "" {
+				logger.Warn("балансер hdvb_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "HDVB_TOKEN")))
+				continue
+			}
+			adapter = balancers.NewHDVB(b.BaseURL, b.IframeReferer, b.PlaylistHostPrefix, token, b.ID, guardedProxied())
+		case "rutube_adapter":
+			adapter = balancers.NewRutube(b.BaseURL, b.ID, guardedProxied())
+		case "okru_adapter":
+			adapter = balancers.NewOKRu(b.BaseURL, b.ID, guardedProxied())
+		case "peertube_adapter":
+			adapter = balancers.NewPeerTube(b.BaseURL, b.ID, guardedProxied())
+		case "vkvideo_adapter":
+			if strings.TrimSpace(b.AuthURL) == "" || strings.TrimSpace(b.ClientID) == "" {
+				logger.Warn("балансер vkvideo_adapter не зарегистрирован: не заданы auth_url/client_id в манифесте", zap.String("id", b.ID))
+				continue
+			}
+			adapter = balancers.NewVKVideo(b.BaseURL, b.AuthURL, b.ClientID, b.ID, guardedProxied())
+		case "ivi_adapter":
+			adapter = balancers.NewIVI(b.BaseURL, b.IframeReferer, b.ID, guardedProxied())
+		case "youtube_adapter":
+			adapter = buildYouTubeBalancer(b, split, probeTimeout, logger)
+			if adapter == nil {
+				continue
+			}
+		default:
+			logger.Warn("неизвестный балансер в манифесте", zap.String("id", b.ID))
+		}
+		if adapter == nil {
+			continue
+		}
+		if setter, ok := adapter.(interface{ SetCategories([]string) }); ok && len(b.Categories) > 0 {
+			setter.SetCategories(b.Categories)
+		}
+		list = append(list, adapter)
+		ids = append(ids, adapter.ID())
+		logger.Info("балансер зарегистрирован", zap.String("id", adapter.ID()))
+	}
+	dailymotionPlayerBase := ""
+	for _, provider := range append(append([]manifest.MetadataProvider{}, m.MetadataProviders.Concerts...), m.MetadataProviders.Clips...) {
+		if provider.Enabled && provider.Type == "dailymotion" && strings.TrimSpace(provider.PlayerBaseURL) != "" {
+			dailymotionPlayerBase = strings.TrimRight(strings.TrimSpace(provider.PlayerBaseURL), "/")
+			break
+		}
+	}
+	addedBalancers := map[string]bool{}
+	for _, entry := range m.MetadataProviders.All() {
+		p := entry.Provider
+		if !p.Enabled || strings.TrimSpace(p.BaseURL) == "" || addedBalancers[p.Type] {
+			continue
+		}
+		switch p.Type {
+		case "yts":
+			list = append(list, balancers.NewYTS(p.BaseURL, p.ID, guardedProxied()))
+			ids = append(ids, p.ID)
+			addedBalancers[p.Type] = true
+			logger.Info("торрент-балансер зарегистрирован", zap.String("id", p.ID))
+		case "anilibria":
+			list = append(list, balancers.NewAnilibria(p.BaseURL, p.ID, guardedProxied()))
+			ids = append(ids, p.ID)
+			addedBalancers[p.Type] = true
+			logger.Info("HLS-балансер зарегистрирован", zap.String("id", p.ID))
+		case "internetarchive":
+			list = append(list, balancers.NewInternetArchive(p.BaseURL, p.ID, p.Collections, guardedProxied()))
+			ids = append(ids, p.ID)
+			addedBalancers[p.Type] = true
+			logger.Info("балансер прямых MP4 зарегистрирован", zap.String("id", p.ID))
+		}
+	}
+	if dailymotionPlayerBase != "" {
+		list = append(list, balancers.NewDailymotion(dailymotionPlayerBase, "dailymotion", guardedProxied()))
+		ids = append(ids, "dailymotion")
+		logger.Info("балансер зарегистрирован", zap.String("id", "dailymotion"))
+	}
+	return list, ids
+}
+
+// buildSearchers registers torrent aggregators enabled in the manifest.
+// Prowlarr and JacRed are local services: they use the direct transport and are
+// skipped unless configured, so standalone/embedded Hub builds (no Docker) keep
+// resolving through the public key-free aggregators (Knaben, Apibay). Public
+// aggregators go through the proxied parser transport (split-tunnel).
+func buildSearchers(cfg config.Config, m *manifest.Manifest, split *transport.SplitTunnel, logger *zap.Logger) []torrents.Searcher {
+	if m == nil {
+		return nil
+	}
+	var searchers []torrents.Searcher
+	for _, agg := range m.TorrentProviders.Aggregators {
+		if !agg.Enabled {
+			continue
+		}
+		switch agg.Type {
+		case "prowlarr":
+			if strings.TrimSpace(cfg.ProwlarrAPIKey) == "" {
+				logger.Info("агрегатор prowlarr_local не зарегистрирован: не задан PROWLARR_API_KEY")
+				continue
+			}
+			if strings.TrimSpace(cfg.ProwlarrURL) == "" {
+				logger.Warn("агрегатор prowlarr_local не зарегистрирован: не задан PROWLARR_URL")
+				continue
+			}
+			searchers = append(searchers, torrents.NewProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey, split.Direct()))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", "prowlarr_local"))
+		case "jacred":
+			if strings.TrimSpace(cfg.JacRedURL) == "" {
+				logger.Warn("агрегатор jacred_local не зарегистрирован: не задан JACRED_URL")
+				continue
+			}
+			searchers = append(searchers, torrents.NewJacRed(cfg.JacRedURL, split.Direct()))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", "jacred_local"))
+		case "knaben":
+			if strings.TrimSpace(agg.BaseURL) == "" || manifest.IsPlaceholder(agg.BaseURL) {
+				logger.Warn("агрегатор knaben не зарегистрирован: не задан base_url", zap.String("id", agg.ID))
+				continue
+			}
+			searchers = append(searchers, torrents.NewKnaben(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
+		case "apibay":
+			if strings.TrimSpace(agg.BaseURL) == "" || manifest.IsPlaceholder(agg.BaseURL) {
+				logger.Warn("агрегатор apibay не зарегистрирован: не задан base_url", zap.String("id", agg.ID))
+				continue
+			}
+			searchers = append(searchers, torrents.NewApibay(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
+		default:
+			logger.Warn("неизвестный торрент-агрегатор в манифесте",
+				zap.String("id", agg.ID), zap.String("type", agg.Type))
+		}
+	}
+	return searchers
+}
+
 // buildProviders registers metadata providers that are enabled in the manifest
 // and have the required credentials. External requests use the proxied client
 // (split-tunnel: metadata/parsing goes through PARSER_PROXY_URL when set).
@@ -524,14 +672,14 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 	}
 	if cfg.TMDBAPIKey != "" {
 		if enabled("tmdb") {
-			providers = append(providers, tmdb.New(tmdbBase, cfg.TMDBAPIKey, tmdbLanguage, split.Proxied()))
+			providers = append(providers, tmdb.New(tmdbBase, cfg.TMDBAPIKey, tmdbLanguage, transport.NewRedirectGuardedClient(split.Proxied())))
 		}
 		if asia, ok := m.MetadataProviderByID("tmdb_asia"); ok && asia.Enabled {
 			countries := asia.OriginCountries
 			if len(countries) == 0 {
 				countries = []string{"KR", "JP", "CN", "TW", "TH"}
 			}
-			providers = append(providers, tmdb.NewAsia(tmdbBase, cfg.TMDBAPIKey, tmdbLanguage, countries, split.Proxied()))
+			providers = append(providers, tmdb.NewAsia(tmdbBase, cfg.TMDBAPIKey, tmdbLanguage, countries, transport.NewRedirectGuardedClient(split.Proxied())))
 		}
 		if kids, ok := m.MetadataProviderByID("tmdb_kids"); ok && kids.Enabled {
 			kidsBase := kids.BaseURL
@@ -542,7 +690,7 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			if kidsLanguage == "" {
 				kidsLanguage = tmdbLanguage
 			}
-			providers = append(providers, tmdb.NewKids(kidsBase, cfg.TMDBAPIKey, kidsLanguage, kids.CertificationsAllow, kids.GenresInclude, split.Proxied()))
+			providers = append(providers, tmdb.NewKids(kidsBase, cfg.TMDBAPIKey, kidsLanguage, kids.CertificationsAllow, kids.GenresInclude, transport.NewRedirectGuardedClient(split.Proxied())))
 		}
 	} else {
 		logger.Warn("TMDB_API_KEY не задан — провайдеры tmdb, tmdb_asia и tmdb_kids отключены")
@@ -550,7 +698,7 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 
 	if cfg.KPAPIKey != "" {
 		if p, ok := m.MetadataProviderByID("kinopoisk_unofficial"); ok && p.Enabled {
-			providers = append(providers, kinopoisk.New(p.BaseURL, cfg.KPAPIKey, split.Proxied()))
+			providers = append(providers, kinopoisk.New(p.BaseURL, cfg.KPAPIKey, transport.NewRedirectGuardedClient(split.Proxied())))
 		}
 	} else {
 		logger.Warn("KP_API_KEY не задан — провайдер kinopoisk_unofficial отключён")
@@ -558,29 +706,29 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 
 	if cfg.TraktClientID != "" {
 		if p, ok := m.MetadataProviderByID("trakt"); ok && p.Enabled {
-			providers = append(providers, trakt.New(p.BaseURL, cfg.TraktClientID, split.Proxied()))
+			providers = append(providers, trakt.New(p.BaseURL, cfg.TraktClientID, transport.NewRedirectGuardedClient(split.Proxied())))
 		}
 	} else {
 		logger.Warn("TRAKT_CLIENT_ID не задан — провайдер trakt отключён")
 	}
 
 	if p, ok := m.MetadataProviderByID("shikimori"); ok && p.Enabled {
-		providers = append(providers, shikimori.New(p.BaseURL, "ru-RU", split.Proxied()))
+		providers = append(providers, shikimori.New(p.BaseURL, "ru-RU", transport.NewRedirectGuardedClient(split.Proxied())))
 	}
 	if p, ok := m.MetadataProviderByID("mydramalist_adapter"); ok && p.Enabled {
-		providers = append(providers, mydramalist.New(p.BaseURL, split.Proxied()))
+		providers = append(providers, mydramalist.New(p.BaseURL, transport.NewRedirectGuardedClient(split.Proxied())))
 	}
 
 	// Key-free fallback metadata (iTunes Search API): keeps search working without TMDB/KP/Trakt keys.
 	if p, ok := m.MetadataProviderByID("itunes_fallback"); ok && p.Enabled {
-		providers = append(providers, itunes.New(p.BaseURL, p.Language, p.ID, split.Proxied()))
+		providers = append(providers, itunes.New(p.BaseURL, p.Language, p.ID, transport.NewRedirectGuardedClient(split.Proxied())))
 	}
 	// Key-free TV series metadata (TVMaze) and anime/dorama metadata (Jikan).
 	if p, ok := m.MetadataProviderByID("tvmaze"); ok && p.Enabled {
-		providers = append(providers, tvmaze.New(p.BaseURL, split.Proxied()))
+		providers = append(providers, tvmaze.New(p.BaseURL, transport.NewRedirectGuardedClient(split.Proxied())))
 	}
 	if p, ok := m.MetadataProviderByID("jikan"); ok && p.Enabled {
-		providers = append(providers, jikan.New(p.BaseURL, split.Proxied()))
+		providers = append(providers, jikan.New(p.BaseURL, transport.NewRedirectGuardedClient(split.Proxied())))
 	}
 	// Key-free Wikipedia/Wikidata metadata (overview, genres, year, cross IDs).
 	if p, ok := m.MetadataProviderByID("wikipedia_wikidata"); ok && p.Enabled {
@@ -590,19 +738,66 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 				WikipediaBaseURL: p.BaseURL,
 				WikidataURL:      p.WikidataURL,
 				Language:         p.Language,
-				HTTPClient:       split.Proxied(),
+				HTTPClient:       transport.NewRedirectGuardedClient(split.Proxied()),
 			}))
 		} else {
 			logger.Warn("провайдер wikipedia_wikidata не зарегистрирован: не заданы base_url/wikidata_sparql_url")
+		}
+	}
+	// Key-free IVI metadata (RU catalog: films/series, ratings, age restrict).
+	if p, ok := m.MetadataProviderByID("ivi"); ok && p.Enabled {
+		if strings.TrimSpace(p.BaseURL) != "" {
+			providers = append(providers, ivi.New(ivi.Options{
+				ID:         p.ID,
+				BaseURL:    p.BaseURL,
+				HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		} else {
+			logger.Warn("провайдер ivi не зарегистрирован: не задан base_url")
+		}
+	}
+	// Keyed OMDb metadata (OMDB_API_KEY / OMDB_API_KEY_FALLBACKS).
+	if p, ok := m.MetadataProviderByID("omdb"); ok && p.Enabled {
+		keys := mergeTokens(cfg.OMDBAPIKey, cfg.OMDBAPIKeyFallbacks)
+		switch {
+		case len(keys) == 0:
+			logger.Warn("OMDB_API_KEY не задан — провайдер omdb отключён")
+		case strings.TrimSpace(p.BaseURL) == "":
+			logger.Warn("провайдер omdb не зарегистрирован: не задан base_url")
+		default:
+			providers = append(providers, omdb.New(omdb.Options{
+				ID:                p.ID,
+				BaseURL:           p.BaseURL,
+				Keys:              keys,
+				SourceURLTemplate: p.SourceURLTemplate,
+				HTTPClient:        transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		}
+	}
+	// Keyed PoiskKino metadata (POISKKINO_API_KEY / POISKKINO_API_KEY_FALLBACKS).
+	if p, ok := m.MetadataProviderByID("poiskkino"); ok && p.Enabled {
+		keys := mergeTokens(cfg.PoiskKinoAPIKey, cfg.PoiskKinoAPIKeyFallbacks)
+		switch {
+		case len(keys) == 0:
+			logger.Warn("POISKKINO_API_KEY не задан — провайдер poiskkino отключён")
+		case strings.TrimSpace(p.BaseURL) == "":
+			logger.Warn("провайдер poiskkino не зарегистрирован: не задан base_url")
+		default:
+			providers = append(providers, poiskkino.New(poiskkino.Options{
+				ID:         p.ID,
+				BaseURL:    p.BaseURL,
+				Keys:       keys,
+				HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
 		}
 	}
 
 	clientFor := func(rawURL string) *http.Client {
 		client, err := split.ClientForURL(rawURL)
 		if err != nil {
-			return split.Direct()
+			return transport.NewRedirectGuardedClient(split.Direct())
 		}
-		return client
+		return transport.NewRedirectGuardedClient(client)
 	}
 	aiProvider := ai.NewProvider(m.AISeriesSources.Feeds, clientFor, logger)
 	templates := make(map[string]string)
@@ -652,7 +847,7 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			if !p.Enabled || p.Type != "dailymotion" {
 				continue
 			}
-			if d := dailymotion.New(p.ID, p.BaseURL, p.PlayerBaseURL, section.category, section.mediaType, section.shelf, p.Query, split.Proxied()); d != nil {
+			if d := dailymotion.New(p.ID, p.BaseURL, p.PlayerBaseURL, section.category, section.mediaType, section.shelf, p.Query, transport.NewRedirectGuardedClient(split.Proxied())); d != nil {
 				providers = append(providers, d)
 			}
 		}
@@ -682,7 +877,7 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 				opts.Category = "movies"
 				opts.MediaType = "movie"
 			}
-			providers = append(providers, yts.New(p.BaseURL, opts, split.Proxied()))
+			providers = append(providers, yts.New(p.BaseURL, opts, transport.NewRedirectGuardedClient(split.Proxied())))
 		case "anilibria":
 			genre := strings.TrimSpace(p.Genre)
 			if genre == "" && len(p.GenresInclude) > 0 {
@@ -695,7 +890,7 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			if entry.Section == "kids" {
 				opts.Category = "kids"
 			}
-			providers = append(providers, anilibria.New(p.BaseURL, p.ID, opts, split.Proxied()))
+			providers = append(providers, anilibria.New(p.BaseURL, p.ID, opts, transport.NewRedirectGuardedClient(split.Proxied())))
 		case "kitsu":
 			opts := kitsu.Options{
 				ID: p.ID, Category: "doramas", MediaType: "dorama",
@@ -704,7 +899,7 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			if entry.Section == "kids" {
 				opts.Category = "kids"
 			}
-			providers = append(providers, kitsu.New(p.BaseURL, opts, split.Proxied()))
+			providers = append(providers, kitsu.New(p.BaseURL, opts, transport.NewRedirectGuardedClient(split.Proxied())))
 		case "anilist":
 			opts := anilist.Options{
 				ID: p.ID, Category: "doramas", MediaType: "dorama",
@@ -713,15 +908,84 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			if entry.Section == "kids" {
 				opts.Category = "kids"
 			}
-			providers = append(providers, anilist.New(p.BaseURL, opts, split.Proxied()))
+			providers = append(providers, anilist.New(p.BaseURL, opts, transport.NewRedirectGuardedClient(split.Proxied())))
 		case "internetarchive":
 			providers = append(providers, internetarchive.New(p.BaseURL, internetarchive.Options{
 				ID: p.ID, Category: "movies", MediaType: "movie",
 				ShelfTitle: p.ShelfTitle, Collections: p.Collections,
-			}, split.Proxied()))
+			}, transport.NewRedirectGuardedClient(split.Proxied())))
+		case "vkvideo":
+			if strings.TrimSpace(p.BaseURL) == "" || strings.TrimSpace(p.AuthURL) == "" {
+				logger.Warn("провайдер vkvideo не зарегистрирован: не заданы base_url/auth_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, vkvideo.New(vkvideo.Options{
+				ID: p.ID, BaseURL: p.BaseURL, AuthURL: p.AuthURL, ClientID: p.ClientID,
+				Query: p.Query, ShelfTitle: p.ShelfTitle, SourceURLTemplate: p.SourceURLTemplate,
+				HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		case "okru":
+			if strings.TrimSpace(p.BaseURL) == "" {
+				logger.Warn("провайдер okru не зарегистрирован: не задан base_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, okru.New(okru.Options{
+				ID: p.ID, BaseURL: p.BaseURL, Query: p.Query, ShelfTitle: p.ShelfTitle,
+				SourceURLTemplate: p.SourceURLTemplate, HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		case "peertube":
+			if strings.TrimSpace(p.BaseURL) == "" {
+				logger.Warn("провайдер peertube не зарегистрирован: не задан base_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, peertube.New(peertube.Options{
+				ID: p.ID, BaseURL: p.BaseURL, Query: p.Query, ShelfTitle: p.ShelfTitle,
+				SourceURLTemplate: p.SourceURLTemplate, HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		case "rutube":
+			if strings.TrimSpace(p.BaseURL) == "" {
+				logger.Warn("провайдер rutube не зарегистрирован: не задан base_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, rutube.New(rutube.Options{
+				ID: p.ID, BaseURL: p.BaseURL, Query: p.Query, ShelfTitle: p.ShelfTitle,
+				SourceURLTemplate: p.SourceURLTemplate, HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		case "youtube":
+			if strings.TrimSpace(p.BaseURL) == "" || len(p.Instances) == 0 {
+				logger.Warn("провайдер youtube не зарегистрирован: не заданы base_url/instances", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, youtube.New(youtube.Options{
+				ID: p.ID, BaseURL: p.BaseURL, Instances: p.Instances, Query: p.Query,
+				ShelfTitle: p.ShelfTitle, SourceURLTemplate: p.SourceURLTemplate,
+				ThumbnailURLTemplate: p.ThumbnailURLTemplate, HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
 		}
 	}
 	return providers
+}
+
+// buildYouTubeBalancer registers the YouTube InnerTube/Piped balancer adapter.
+// The player endpoint is called through the SNI-fronted chain-verified client
+// when the manifest declares front_sni; otherwise the split-tunnel client is
+// used. Piped search always goes through the parser proxy client.
+func buildYouTubeBalancer(b manifest.HTTPBalancer, split *transport.SplitTunnel, timeout time.Duration, logger *zap.Logger) streams.Balancer {
+	if strings.TrimSpace(b.BaseURL) == "" || len(b.Instances) == 0 {
+		logger.Warn("балансер youtube_adapter не зарегистрирован: не заданы base_url/instances", zap.String("id", b.ID))
+		return nil
+	}
+	playerClient := transport.NewRedirectGuardedClient(split.Proxied())
+	if sni := strings.TrimSpace(b.FrontSNI); sni != "" {
+		fronted, frontErr := transport.NewSNIFrontedChainClient(sni, timeout)
+		if frontErr != nil {
+			logger.Warn("YouTube: SNI-фронтинг недоступен", zap.Error(frontErr))
+		} else {
+			playerClient = transport.NewRedirectGuardedClient(fronted)
+			logger.Info("YouTube: включён SNI-фронтинг", zap.String("sni", sni))
+		}
+	}
+	return balancers.NewYouTube(b.BaseURL, b.Instances, b.ID, transport.NewRedirectGuardedClient(split.Proxied()), playerClient)
 }
 
 // buildLocalizationComponents derives subtitle providers, the embedded
@@ -1060,20 +1324,39 @@ func defaultString(value, fallback string) string {
 	return value
 }
 
-func envValue(envName, fallback string) string {
-	if name := strings.TrimSpace(envName); name != "" {
-		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
-			return value
+// envValue resolves an env variable name declared by the manifest. Names
+// outside the manifest allowlist (see manifest.IsAllowedManifestEnvName) are
+// rejected with a warning that never logs the value, returning an empty
+// string as defense in depth against manifest-driven secret exfiltration.
+func envValue(logger *zap.Logger, envName, fallback string) string {
+	name := strings.TrimSpace(envName)
+	if name == "" {
+		return strings.TrimSpace(fallback)
+	}
+	if !manifest.IsAllowedManifestEnvName(name) {
+		if logger != nil {
+			logger.Warn("env-переменная из манифеста отклонена allowlist", zap.String("env", name))
 		}
+		return ""
+	}
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
 	}
 	return strings.TrimSpace(fallback)
 }
 
 // envList parses a comma-separated environment variable named by the manifest
-// (token_fallbacks_env) and falls back to the configured list.
-func envList(envName string, fallback []string) []string {
+// (token_fallbacks_env) and falls back to the configured list. Disallowed env
+// names are rejected with a warning (no value logged) and yield nil.
+func envList(logger *zap.Logger, envName string, fallback []string) []string {
 	name := strings.TrimSpace(envName)
 	if name != "" {
+		if !manifest.IsAllowedManifestEnvName(name) {
+			if logger != nil {
+				logger.Warn("env-переменная из манифеста отклонена allowlist", zap.String("env", name))
+			}
+			return nil
+		}
 		if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
 			return splitEnvList(raw)
 		}

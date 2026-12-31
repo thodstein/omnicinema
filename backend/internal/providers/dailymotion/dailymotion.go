@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
+	"github.com/thodstein/omnicinema/backend/internal/transport"
 )
 
 // Client implements a Dailymotion catalog provider for one category.
@@ -110,7 +111,7 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]catalog
 	req.Header.Set("User-Agent", "OmniCinema-Hub/1.0")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Dailymotion: запрос: %w", err)
+		return nil, fmt.Errorf("Dailymotion: запрос: %w", transport.SafeNetworkError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

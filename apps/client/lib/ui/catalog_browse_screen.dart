@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
+import '../features/catalog/card_source.dart';
 import 'ambient_background.dart';
 import 'design_tokens.dart';
 import 'media_widgets.dart';
@@ -31,6 +32,7 @@ class CatalogBrowseScreen extends StatefulWidget {
 
 class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
   String _genre = '';
+  String _source = '';
   String _sort = 'rating';
   String _query = '';
   final _searchController = TextEditingController();
@@ -42,13 +44,35 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
     super.dispose();
   }
 
-  bool get _hasActiveFilters => _query.trim().isNotEmpty || _genre.isNotEmpty;
+  @override
+  void didUpdateWidget(covariant CatalogBrowseScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Category/shelf change resets the source filter.
+    if (oldWidget.title != widget.title) {
+      _source = '';
+    } else if (!identical(oldWidget.items, widget.items) &&
+        _source.isNotEmpty &&
+        !_sources.any((source) => source.id == _source)) {
+      _source = '';
+    }
+  }
+
+  bool get _hasActiveFilters =>
+      _query.trim().isNotEmpty || _genre.isNotEmpty || _source.isNotEmpty;
+
+  String get _sourceLabel {
+    for (final source in CardSource.all) {
+      if (source.id == _source) return source.label;
+    }
+    return _source;
+  }
 
   void _resetFilters() {
     _searchController.clear();
     setState(() {
       _query = '';
       _genre = '';
+      _source = '';
     });
   }
 
@@ -71,10 +95,26 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
     return list;
   }
 
+  /// Sources actually present in the current shelf/gallery.
+  List<CardSource> get _sources {
+    final present = <String>{};
+    for (final card in widget.items) {
+      final source = CardSource.forId(card.id);
+      if (source != null) present.add(source.id);
+    }
+    return CardSource.all
+        .where((source) => present.contains(source.id))
+        .toList(growable: false);
+  }
+
   List<MediaCard> get _filtered {
     final q = _query.trim().toLowerCase();
     final list = widget.items.where((card) {
       if (_genre.isNotEmpty && !card.genres.contains(_genre)) return false;
+      if (_source.isNotEmpty) {
+        final source = CardSource.forId(card.id);
+        if (source == null || source.id != _source) return false;
+      }
       if (q.isEmpty) return true;
       return card.title.toLowerCase().contains(q) ||
           card.originalTitle.toLowerCase().contains(q);
@@ -103,6 +143,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final genres = _genres;
+    final sources = _sources;
     final items = _filtered;
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -159,6 +200,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
                     _buildSearchField(context),
                     if (_hasActiveFilters) _buildActiveFilters(context),
                     if (genres.isNotEmpty) _buildGenreRail(context, genres),
+                    if (sources.isNotEmpty) _buildSourceRail(context, sources),
                     Expanded(
                       child: items.isEmpty
                           ? _buildEmpty(context)
@@ -309,6 +351,12 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
               label: Text('Жанр: $_genre'),
               onDeleted: () => setState(() => _genre = ''),
             ),
+          if (_source.isNotEmpty)
+            InputChip(
+              key: const ValueKey('catalog-active-source-chip'),
+              label: Text('Источник: $_sourceLabel'),
+              onDeleted: () => setState(() => _source = ''),
+            ),
           ActionChip(
             key: const ValueKey('catalog-active-filters-reset'),
             avatar: const Icon(Icons.restart_alt, size: 16),
@@ -343,6 +391,44 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
                 label: Text(genre),
                 selected: _genre == genre,
                 onSelected: (_) => setState(() => _genre = genre),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSourceRail(BuildContext context, List<CardSource> sources) {
+    final scale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
+    return SizedBox(
+      height: 52 * scale,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: OmniSpacing.md),
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              key: const ValueKey('browse-source-all'),
+              label: const Text('Все источники'),
+              selected: _source.isEmpty,
+              onSelected: (_) => setState(() => _source = ''),
+            ),
+          ),
+          for (final source in sources)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                key: ValueKey('browse-source-${source.id}'),
+                avatar: Icon(
+                  source.icon,
+                  size: 16,
+                  color: source.color(context),
+                ),
+                showCheckmark: false,
+                label: Text(source.label),
+                selected: _source == source.id,
+                onSelected: (_) => setState(() => _source = source.id),
               ),
             ),
         ],

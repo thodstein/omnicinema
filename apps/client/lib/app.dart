@@ -11,6 +11,7 @@ import 'features/downloads/download_manager.dart';
 import 'features/localization/localization_controller.dart';
 import 'features/profiles/profile_controller.dart';
 import 'features/settings/playback_preferences.dart';
+import 'features/settings/translation_preferences.dart';
 import 'features/updates/update_controller.dart';
 import 'features/vault/vault_controller.dart';
 import 'features/vpn/vpn_controller.dart';
@@ -33,6 +34,7 @@ class OmniCinemaApp extends StatefulWidget {
     this.isTvOverride,
     this.themeController,
     this.playbackPreferencesStore,
+    this.translationPreferencesStore,
     this.embeddedHub,
   });
 
@@ -48,6 +50,7 @@ class OmniCinemaApp extends StatefulWidget {
   final bool? isTvOverride;
   final ThemeController? themeController;
   final PlaybackPreferencesStore? playbackPreferencesStore;
+  final TranslationPreferencesStore? translationPreferencesStore;
   final EmbeddedHubLauncher? embeddedHub;
 
   @override
@@ -111,6 +114,7 @@ class _OmniCinemaAppState extends State<OmniCinemaApp> {
           isTvOverride: widget.isTvOverride,
           themeController: _theme,
           playbackPreferencesStore: widget.playbackPreferencesStore,
+          translationPreferencesStore: widget.translationPreferencesStore,
         ),
       ),
     );

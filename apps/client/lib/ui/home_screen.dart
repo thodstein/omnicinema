@@ -10,15 +10,18 @@ import '../core/app_config.dart';
 import '../data/app_database.dart'
     show Bookmark, DownloadTask, WatchProgressData;
 import '../data/library_repository.dart';
+import '../features/catalog/card_source.dart';
 import '../features/catalog/catalog_controller.dart';
 import '../features/downloads/download_manager.dart';
 import '../features/downloads/downloads_screen.dart';
 import '../features/iptv/iptv_api.dart';
 import '../features/iptv/iptv_controller.dart';
 import '../features/iptv/iptv_screen.dart';
+import '../features/localization/localization_api.dart';
 import '../features/localization/localization_clip_cache.dart';
 import '../features/localization/localization_controller.dart';
 import '../features/localization/localization_screen.dart';
+import '../features/localization/text_translation.dart';
 import '../features/player/media_kit_backend.dart';
 import '../features/player/playback_backend.dart';
 import '../features/player/player_controller.dart';
@@ -26,10 +29,12 @@ import '../features/player/player_screen.dart';
 import '../features/profiles/pin_dialogs.dart';
 import '../features/profiles/profile_controller.dart';
 import '../features/settings/playback_preferences.dart';
+import '../features/settings/translation_preferences.dart';
 import '../features/settings/tv_preferences.dart';
 import '../features/iptv/iptv_prefs_store.dart';
 import '../features/vault/vault_controller.dart';
 import '../features/vault/vault_screen.dart';
+import '../features/vpn/vpn_controller.dart';
 import 'catalog_browse_screen.dart';
 import 'library_screen.dart';
 import 'media_widgets.dart';
@@ -50,12 +55,19 @@ class HomeScreen extends StatefulWidget {
     this.clipCache,
     this.playerControllerBuilder,
     this.playbackPreferencesStore,
+    this.translationPreferencesStore,
+    this.vpnController,
     this.tvPreferences,
     this.clock,
   });
 
   final VoidCallback onOpenSettings;
   final PlaybackPreferencesStore? playbackPreferencesStore;
+  final TranslationPreferencesStore? translationPreferencesStore;
+
+  /// Built-in VPN controller: while connected on desktop its sidecar proxy is
+  /// propagated to active players and new playback sessions.
+  final VpnController? vpnController;
 
   /// Optional clock override used for the time-of-day greeting (tests/DI).
   final DateTime Function()? clock;
@@ -100,6 +112,12 @@ class _HomeScreenState extends State<HomeScreen> {
   String _becauseYouWatchedSeedTitle = '';
   int _similarLoadSeq = 0;
   bool _lastCatalogConnected = false;
+  final Set<PlayerController> _activePlayers = <PlayerController>{};
+  final TranslationPreferencesStore _fallbackTranslationPrefs =
+      MemoryTranslationPreferencesStore();
+
+  TranslationPreferencesStore get _translationPrefs =>
+      widget.translationPreferencesStore ?? _fallbackTranslationPrefs;
 
   TvPreferencesController get _tvPrefs =>
       widget.tvPreferences ?? _ownedTvPrefs!;
@@ -135,10 +153,20 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     widget.catalogController?.addListener(_onCatalogChanged);
+    widget.vpnController?.addListener(_onVpnChanged);
     _libraryProfile = widget.catalogController?.profileType ?? 'standard';
     _lastCatalogConnected = widget.catalogController?.connected ?? false;
     _bindTvPreferences();
     unawaited(_reloadLibrary());
+  }
+
+  /// Pushes the current VPN proxy URL to every live player controller when
+  /// the VPN connects/disconnects or changes state.
+  void _onVpnChanged() {
+    final proxy = widget.vpnController?.proxyUrl;
+    for (final player in List<PlayerController>.of(_activePlayers)) {
+      unawaited(player.setHttpProxy(proxy));
+    }
   }
 
   void _bindTvPreferences() {
@@ -180,12 +208,19 @@ class _HomeScreenState extends State<HomeScreen> {
       oldWidget.tvPreferences?.removeListener(_onTvPrefsChanged);
       _bindTvPreferences();
     }
+    if (oldWidget.vpnController != widget.vpnController) {
+      oldWidget.vpnController?.removeListener(_onVpnChanged);
+      widget.vpnController?.addListener(_onVpnChanged);
+      _onVpnChanged();
+    }
   }
 
   @override
   void dispose() {
     _similarLoadSeq++;
     widget.catalogController?.removeListener(_onCatalogChanged);
+    widget.vpnController?.removeListener(_onVpnChanged);
+    _activePlayers.clear();
     widget.tvPreferences?.removeListener(_onTvPrefsChanged);
     _ownedTvPrefs?.removeListener(_onTvPrefsChanged);
     _ownedTvPrefs?.dispose();
@@ -571,6 +606,8 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (sheetContext) => _CardSheet(
           controller: controller,
           localizationAvailable: widget.localizationController != null,
+          localizationController: widget.localizationController,
+          translationPreferencesStore: _translationPrefs,
           profileType: controller.profileType,
           library: widget.library,
           initialSeason: initialSeason,
@@ -742,11 +779,15 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PlayerScreen(controller: controller),
-      ),
-    );
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlayerScreen(controller: controller),
+        ),
+      );
+    } finally {
+      _activePlayers.remove(controller);
+    }
   }
 
   Future<PlayerController?> _newPlayerController() async {
@@ -761,7 +802,8 @@ class _HomeScreenState extends State<HomeScreen> {
         (_clipCache ??= createDefaultLocalizationClipCache(
           library: widget.library,
         ));
-    return widget.playerControllerBuilder?.call() ??
+    final controller =
+        widget.playerControllerBuilder?.call() ??
         PlayerController(
           api: catalog.api,
           localizationApi: loc.api,
@@ -774,17 +816,24 @@ class _HomeScreenState extends State<HomeScreen> {
           backendFactory: () => MediaKitBackend(video: true),
           voiceBackendFactory: () => MediaKitBackend(video: false),
         );
+    unawaited(controller.setHttpProxy(widget.vpnController?.proxyUrl));
+    _activePlayers.add(controller);
+    return controller;
   }
 
   Future<void> _openPlayer(PlaybackRequest request) async {
     final controller = await _newPlayerController();
     if (!mounted || controller == null) return;
     unawaited(controller.open(request));
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PlayerScreen(controller: controller),
-      ),
-    );
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlayerScreen(controller: controller),
+        ),
+      );
+    } finally {
+      _activePlayers.remove(controller);
+    }
     if (!mounted) return;
     await _reloadLibrary();
   }
@@ -2023,6 +2072,8 @@ class _CardSheet extends StatefulWidget {
   const _CardSheet({
     required this.controller,
     required this.localizationAvailable,
+    required this.localizationController,
+    required this.translationPreferencesStore,
     required this.profileType,
     required this.initialSeason,
     required this.initialEpisode,
@@ -2038,6 +2089,8 @@ class _CardSheet extends StatefulWidget {
 
   final CatalogController controller;
   final bool localizationAvailable;
+  final LocalizationController? localizationController;
+  final TranslationPreferencesStore translationPreferencesStore;
   final String profileType;
   final int initialSeason;
   final int initialEpisode;
@@ -2063,6 +2116,12 @@ class _CardSheetState extends State<_CardSheet> {
   int _progressPositionMs = 0;
   String _streamFilter = 'all';
   String _status = LibraryRepository.statusNone;
+  bool _translating = false;
+  String? _translationError;
+  String? _translatedTitle;
+  String? _translatedOverview;
+  bool _showTranslation = false;
+  bool _translationRequested = false;
 
   static const _seriesTypes = {'series', 'dorama', 'anime', 'ai_series'};
 
@@ -2076,6 +2135,7 @@ class _CardSheetState extends State<_CardSheet> {
       text: widget.initialEpisode > 0 ? '${widget.initialEpisode}' : '1',
     );
     unawaited(_loadLibraryState());
+    unawaited(_initTranslation());
   }
 
   @override
@@ -2083,6 +2143,98 @@ class _CardSheetState extends State<_CardSheet> {
     _seasonController.dispose();
     _episodeController.dispose();
     super.dispose();
+  }
+
+  /// Starts the opt-in automatic translation (settings → «Каталог и перевод»)
+  /// for foreign titles/overviews without blocking the sheet. Failures stay
+  /// silent and keep the original text.
+  Future<void> _initTranslation() async {
+    final card = widget.controller.selectedCard;
+    final loc = widget.localizationController;
+    if (card == null || loc == null) return;
+    if (!needsRussianTranslation(card.title) &&
+        !needsRussianTranslation(card.overview)) {
+      return;
+    }
+    TranslationPreferences prefs;
+    try {
+      prefs = await widget.translationPreferencesStore.load();
+    } catch (_) {
+      return;
+    }
+    if (!mounted || !prefs.autoTranslate) return;
+    if (!loc.settings.hasConnection) return;
+    unawaited(_translate(auto: true));
+  }
+
+  Future<void> _translate({required bool auto}) async {
+    if (_translating || _translationRequested) return;
+    final card = widget.controller.selectedCard;
+    final loc = widget.localizationController;
+    if (card == null || loc == null) return;
+    final title = card.title.trim();
+    final overview = card.overview.trim();
+    final needTitle = needsRussianTranslation(title);
+    final needOverview = needsRussianTranslation(overview);
+    if (!needTitle && !needOverview) return;
+    if (!loc.settings.hasConnection) {
+      if (auto) return;
+      setState(() {
+        _translationError =
+            'Не удалось перевести: не настроено подключение к Hub';
+      });
+      return;
+    }
+    _translationRequested = true;
+    setState(() {
+      _translating = true;
+      _translationError = null;
+    });
+    String? translatedTitle;
+    String? translatedOverview;
+    try {
+      final settings = loc.settings;
+      if (needTitle) {
+        translatedTitle = (await loc.api.translateText(settings, title)).trim();
+      }
+      if (needOverview) {
+        translatedOverview = (await loc.api.translateText(
+          settings,
+          overview,
+        )).trim();
+      }
+      if (!mounted) return;
+      setState(() {
+        _translating = false;
+        _translationError = null;
+        if (translatedTitle != null && translatedTitle.isNotEmpty) {
+          _translatedTitle = translatedTitle;
+        }
+        if (translatedOverview != null && translatedOverview.isNotEmpty) {
+          _translatedOverview = translatedOverview;
+        }
+        _showTranslation =
+            _translatedTitle != null || _translatedOverview != null;
+      });
+    } on LocalizationApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _translating = false;
+        _translationError = auto
+            ? null
+            : (error.message.trim().isEmpty
+                  ? 'Не удалось перевести текст'
+                  : error.message);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _translating = false;
+        _translationError = auto ? null : 'Не удалось перевести текст';
+      });
+    } finally {
+      _translationRequested = false;
+    }
   }
 
   Future<void> _loadLibraryState() async {
@@ -2266,6 +2418,20 @@ class _CardSheetState extends State<_CardSheet> {
         final sources = controller.streams
             .map(PlayableSource.fromStreamOption)
             .toList(growable: false);
+        final cardSource = CardSource.forId(card.id);
+        final canTranslate =
+            widget.localizationController != null &&
+            (needsRussianTranslation(card.title) ||
+                needsRussianTranslation(card.overview));
+        final hasTranslation =
+            _translatedTitle != null || _translatedOverview != null;
+        final shownTitle = _showTranslation && _translatedTitle != null
+            ? _translatedTitle!
+            : card.title;
+        final originalOverview = card.overview.trim();
+        final shownOverview = _showTranslation && _translatedOverview != null
+            ? _translatedOverview!
+            : originalOverview;
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(
@@ -2331,7 +2497,8 @@ class _CardSheetState extends State<_CardSheet> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            card.title,
+                            shownTitle,
+                            key: const ValueKey('card-title-text'),
                             style: theme.textTheme.titleLarge?.copyWith(
                               fontWeight: FontWeight.w800,
                             ),
@@ -2355,6 +2522,19 @@ class _CardSheetState extends State<_CardSheet> {
                             Text(
                               card.originalTitle,
                               style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                          if (hasTranslation) ...[
+                            const SizedBox(height: 4),
+                            TextButton.icon(
+                              key: const ValueKey('detail-translation-toggle'),
+                              onPressed: () => setState(
+                                () => _showTranslation = !_showTranslation,
+                              ),
+                              icon: const Icon(Icons.translate, size: 16),
+                              label: Text(
+                                _showTranslation ? 'Оригинал' : 'Перевод',
+                              ),
                             ),
                           ],
                         ],
@@ -2485,10 +2665,73 @@ class _CardSheetState extends State<_CardSheet> {
                     ],
                   ),
                 ],
-                if (card.overview.trim().isNotEmpty) ...[
+                if (cardSource != null) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Icon(
+                        cardSource.icon,
+                        size: 16,
+                        color: cardSource.color(context),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          'Источник: ${cardSource.label}',
+                          key: const ValueKey('card-source-label'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (canTranslate) ...[
+                  const SizedBox(height: 8),
+                  if (_translating) ...[
+                    const LinearProgressIndicator(
+                      key: ValueKey('detail-translate-progress'),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Перевод описания…',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ] else if (_translationError != null) ...[
+                    Text(
+                      _translationError!,
+                      key: const ValueKey('detail-translate-error'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    OutlinedButton.icon(
+                      key: const ValueKey('detail-translate-retry'),
+                      onPressed: () => unawaited(_translate(auto: false)),
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Повторить'),
+                    ),
+                  ] else if (!hasTranslation) ...[
+                    OutlinedButton.icon(
+                      key: const ValueKey('detail-translate-button'),
+                      onPressed: () => unawaited(_translate(auto: false)),
+                      icon: const Icon(Icons.translate, size: 18),
+                      label: const Text('Перевести на русский'),
+                    ),
+                  ],
+                ],
+                if (shownOverview.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   Text(
-                    card.overview.trim(),
+                    shownOverview,
+                    key: const ValueKey('card-overview-text'),
                     maxLines: 6,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyMedium?.copyWith(

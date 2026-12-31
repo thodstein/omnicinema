@@ -1,6 +1,7 @@
 package balancers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -523,4 +524,69 @@ func atoiSafe(raw string) int {
 		return -1
 	}
 	return value
+}
+
+type candidateResolveResult struct {
+	options []streams.StreamOption
+	err     error
+}
+
+// resolveCandidatesConcurrently resolves candidate items in parallel and
+// returns as soon as the first candidate yields a non-empty option list,
+// cancelling the remaining work (instead of waiting for every candidate until
+// the global resolve timeout). When no candidate yields options, all errors
+// are returned in candidate order.
+func resolveCandidatesConcurrently[T any](
+	ctx context.Context,
+	candidates []T,
+	resolve func(context.Context, T) ([]streams.StreamOption, error),
+) ([]streams.StreamOption, []error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	childCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make([]candidateResolveResult, len(candidates))
+	done := make(chan int, len(candidates))
+	for i := range candidates {
+		i := i
+		go func() {
+			options, err := resolve(childCtx, candidates[i])
+			results[i] = candidateResolveResult{options: options, err: err}
+			done <- i
+		}()
+	}
+	for finished := 0; finished < len(candidates); finished++ {
+		i := <-done
+		if len(results[i].options) > 0 {
+			cancel()
+			return results[i].options, nil
+		}
+	}
+	var errs []error
+	for i := range results {
+		if results[i].err != nil {
+			errs = append(errs, results[i].err)
+		}
+	}
+	return nil, errs
+}
+
+// dedupeCandidateOptions keeps the first option per PlayURL, up to limit
+// entries when limit > 0.
+func dedupeCandidateOptions(options []streams.StreamOption, limit int) []streams.StreamOption {
+	seen := make(map[string]bool, len(options))
+	out := make([]streams.StreamOption, 0, len(options))
+	for _, opt := range options {
+		key := strings.ToLower(strings.TrimSpace(opt.PlayURL))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, opt)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
 }

@@ -20,8 +20,77 @@ class _DohHttpOverrides extends HttpOverrides {
     final client = super.createHttpClient(context);
     client.connectionFactory = (uri, proxyHost, proxyPort) =>
         _dohConnectionFactory(uri, proxyHost, proxyPort, context: context);
+    client.findProxy = runtimeProxyDirective;
     return client;
   }
+}
+
+class _RuntimeProxyConfig {
+  const _RuntimeProxyConfig(this.host, this.port);
+
+  final String host;
+  final int port;
+}
+
+_RuntimeProxyConfig? _runtimeProxy;
+String? _runtimeProxyUrl;
+
+/// Sets the process-wide HTTP proxy for dart:io HTTP clients (desktop
+/// sing-box sidecar). Accepts `http://host:port`; empty or invalid input
+/// clears the proxy so traffic goes direct.
+///
+/// Loopback and LAN/local hosts always bypass the proxy (see
+/// [runtimeProxyDirective]) so the embedded Hub, TorrServer and local services
+/// stay reachable while the VPN is connected.
+void setRuntimeHttpProxy(String? proxyUrl) {
+  final raw = (proxyUrl ?? '').trim();
+  if (raw.isEmpty) {
+    _runtimeProxy = null;
+    _runtimeProxyUrl = null;
+    return;
+  }
+  final uri = Uri.tryParse(raw);
+  if (uri == null ||
+      uri.scheme.toLowerCase() != 'http' ||
+      uri.host.isEmpty ||
+      !uri.hasPort ||
+      uri.port <= 0 ||
+      uri.port > 65535 ||
+      uri.userInfo.isNotEmpty ||
+      (uri.path.isNotEmpty && uri.path != '/') ||
+      uri.hasQuery ||
+      uri.hasFragment) {
+    _runtimeProxy = null;
+    _runtimeProxyUrl = null;
+    return;
+  }
+  _runtimeProxy = _RuntimeProxyConfig(uri.host, uri.port);
+  _runtimeProxyUrl = 'http://${uri.host}:${uri.port}';
+}
+
+/// Normalized runtime proxy URL (`http://host:port`) or `null`.
+String? get runtimeHttpProxy => _runtimeProxyUrl;
+
+/// `findProxy` directive for [uri]: `DIRECT` for local/loopback targets or
+/// when no proxy is configured, otherwise `PROXY host:port`.
+String runtimeProxyDirective(Uri uri) {
+  final proxy = _runtimeProxy;
+  if (proxy == null) return 'DIRECT';
+  if (_bypassRuntimeProxy(uri.host)) return 'DIRECT';
+  return 'PROXY ${proxy.host}:${proxy.port}';
+}
+
+bool _bypassRuntimeProxy(String rawHost) {
+  if (rawHost.isEmpty) return true;
+  var host = rawHost.trim().toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.substring(1, host.length - 1);
+  }
+  if (host == 'localhost' || host == '::1' || host == '0.0.0.0') return true;
+  if (_isLocalName(host)) return true;
+  final literal = InternetAddress.tryParse(host);
+  if (literal != null && !_isPublicAddress(literal)) return true;
+  return false;
 }
 
 /// Creates a connection factory that resolves public hostnames through DoH
@@ -346,22 +415,14 @@ bool _isPublicAddress(InternetAddress address) {
   }
   final raw = address.rawAddress;
   if (address.type == InternetAddressType.IPv4) {
-    if (raw.length != 4) return false;
-    final a = raw[0];
-    final b = raw[1];
-    if (a == 0 || a == 10 || a == 127) return false;
-    if (a == 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64/10
-    if (a == 169 && b == 254) return false;
-    if (a == 172 && b >= 16 && b <= 31) return false;
-    if (a == 192 && b == 0) return false; // 192.0.0.0/24, 192.0.2.0/24
-    if (a == 192 && b == 168) return false;
-    if (a == 198 && (b == 18 || b == 19)) return false; // 198.18/15
-    if (a == 198 && b == 51) return false; // TEST-NET-2
-    if (a == 203 && b == 0) return false; // TEST-NET-3
-    if (a >= 224) return false;
-    return true;
+    return raw.length == 4 && _isPublicIpv4Bytes(raw);
   }
   if (raw.length == 16) {
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d) inherits the IPv4 rules so mapped
+    // loopback/private/link-local literals stay DIRECT/non-public.
+    if (_isIpv4MappedIpv6(raw)) {
+      return _isPublicIpv4Bytes(raw.sublist(12));
+    }
     final unspecified = raw.every((byte) => byte == 0);
     if (unspecified) return false;
     // fc00::/7 unique local addresses.
@@ -369,4 +430,29 @@ bool _isPublicAddress(InternetAddress address) {
     return true;
   }
   return false;
+}
+
+bool _isIpv4MappedIpv6(List<int> raw) {
+  if (raw.length != 16) return false;
+  for (var i = 0; i < 10; i++) {
+    if (raw[i] != 0) return false;
+  }
+  return raw[10] == 0xff && raw[11] == 0xff;
+}
+
+bool _isPublicIpv4Bytes(List<int> raw) {
+  if (raw.length != 4) return false;
+  final a = raw[0];
+  final b = raw[1];
+  if (a == 0 || a == 10 || a == 127) return false;
+  if (a == 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64/10
+  if (a == 169 && b == 254) return false;
+  if (a == 172 && b >= 16 && b <= 31) return false;
+  if (a == 192 && b == 0) return false; // 192.0.0.0/24, 192.0.2.0/24
+  if (a == 192 && b == 168) return false;
+  if (a == 198 && (b == 18 || b == 19)) return false; // 198.18/15
+  if (a == 198 && b == 51) return false; // TEST-NET-2
+  if (a == 203 && b == 0) return false; // TEST-NET-3
+  if (a >= 224) return false;
+  return true;
 }

@@ -261,3 +261,36 @@ emerald, crimson, ocean }` с русскими подписями, отдель�
   действия) при сохранении прежних ключей/тултипов.
 - **Каталог (`CatalogBrowseScreen`):** кнопка «Случайный тайтл» (`catalog-random-button`) из отфильтрованных,
   чипы активных фильтров/сброса (`catalog-active-*`), сохранены сортировка, адаптивная сетка и D-Pad.
+
+## 14. Третья волна 2026-12-31: единый каталог всех источников, перевод и VPN-прокси
+
+- **Единый поиск и галерея из всех источников:** в каталог добавлены metadata-провайдеры `vkvideo`, `okru`,
+  `peertube`, `rutube`, `youtube` — их карточки участвуют в общем поиске (`/catalog/search`) и полках главной;
+  каждый провайдер добавляет свою полку («VK Видео», «OK.ru», «PeerTube», «RuTube», «YouTube») и вклад в общую
+  полку `all_sources` «Все источники» (дедуп по названию/году/типу, Kids fail-closed по `age_rating`). Подписи и
+  заголовки полок — на русском.
+- **Источник на карточках и фильтр:** `CardSource` (`features/catalog/card_source.dart`) определяет источник по
+  префиксу `MediaCard.id` (`vkvideo`, `okru`, `peertube`, `rutube`, `youtube`, `ivi`, `omdb`, `poiskkino`,
+  `dailymotion`) с русской подписью, иконкой и цветом из `colorScheme`; `CardSourceBadge` рисуется на постере
+  (`media-card-source-<id>`, `IgnorePointer`, не ломает фокус/D-Pad), в шторке карточки — строка «Источник»
+  (`card-source-label`); в `CatalogBrowseScreen` — чипы-фильтр `browse-source-all` + только присутствующие источники
+  (`browse-source-<id>`), сброс при смене категории.
+- **RU-перевод описаний/названий — отдельно включаемый:** в шторке карточки кнопка `detail-translate-button`
+  «Перевести на русский» (переводит `overview` и латинский `title` через Hub `POST /api/v1/subtitles/translate`
+  `format=text`, офлайн Bergamot/LLM), переключатель `detail-translation-toggle` «Оригинал/Перевод», состояния
+  загрузки/ошибки с «Повторить»; в настройках — секция «Каталог и перевод» с переключателем
+  `settings-auto-translate-overview` «Автоматически переводить описания иностранных источников» (persist
+  `catalog.auto_translate`, по умолчанию выкл.; при включении перевод запускается при открытии карточки с
+  иностранным текстом, ошибки деградируют в оригинал). RU-локализация плеера (озвучка/субтитры) остаётся отдельной
+  секцией и отдельным действием. Тесты `translation_test.dart`, `card_source_test.dart`.
+- **VPN → плеер и HTTP на desktop:** `VpnProxyProvider.proxyUrl` (`http://127.0.0.1:<mixed-port>`) у
+  `DesktopSingBoxVpnPlatform`/`VpnController`; `PlaybackBackend.setHttpProxy`/`MediaKitBackend` применяют mpv
+  `http-proxy` только для внешних http(s)-URL (`effectiveMpvHttpProxy`/`MpvHttpProxyTracker`; локальные
+  TorrServer/Hub/LAN — всегда direct, смена порта VPN на локальном потоке не трогает mpv); Dart HTTP через
+  `installDohHttpOverrides` + `setRuntimeHttpProxy` (`findProxy`, loopback/LAN/private — `DIRECT`); `AppShell`/
+  `HomeScreen` прокидывают прокси в новые и активные `PlayerController` при connect/disconnect. Android использует
+  TUN (прокси не нужен), Web — stub. Тесты `vpn_proxy_test.dart`, `media_proxy_policy_test.dart`, `doh_http_test.dart`.
+- **Прочее:** `ResolveRequest.kp_id` (`hub_models.dart`/`catalog_controller.dart`/`player_controller.dart` и
+  `openapi.yaml`) для прямого пути Collaps `/embed/kp/{id}`; в «О приложении» — строка о встроенных компонентах
+  TorrServer (GPL-3.0) и PocketBase (MIT) со ссылками на исходники и кнопка «Лицензии» (`about-licenses-button`,
+  диалог с `assets/licenses/THIRD_PARTY_NOTICES.md`); ассеты `assets/licenses/*`.

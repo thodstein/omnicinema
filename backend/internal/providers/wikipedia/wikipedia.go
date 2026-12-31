@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
+	"github.com/thodstein/omnicinema/backend/internal/transport"
 )
 
 const (
@@ -245,7 +246,7 @@ func (c *Client) searchWikipediaOnce(ctx context.Context, query string, limit in
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, false, fmt.Errorf("wikipedia: запрос не выполнен: %w", err)
+		return nil, false, fmt.Errorf("wikipedia: запрос не выполнен: %w", transport.SafeNetworkError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -374,7 +375,7 @@ func (c *Client) fetchWikidataOnce(ctx context.Context, pages []wikiPage) (map[s
 	req.Header.Set("Accept", "application/sparql-results+json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("wikipedia: Wikidata недоступна: %w", err)
+		return nil, fmt.Errorf("wikipedia: Wikidata недоступна: %w", transport.SafeNetworkError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

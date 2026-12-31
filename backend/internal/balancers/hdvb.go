@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/thodstein/omnicinema/backend/internal/streams"
+	"github.com/thodstein/omnicinema/backend/internal/transport"
 )
 
 const (
@@ -1034,13 +1035,5 @@ func normalizeHDVDFile(raw string) string {
 }
 
 func safeNetworkError(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		redacted := urlErr.URL
-		if idx := strings.IndexByte(redacted, '?'); idx >= 0 {
-			redacted = redacted[:idx]
-		}
-		return fmt.Errorf("%s %s: %v", urlErr.Op, redacted, urlErr.Err)
-	}
-	return err
+	return transport.SafeNetworkError(err)
 }

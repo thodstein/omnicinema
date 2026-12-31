@@ -24,6 +24,7 @@ import 'features/localization/localization_api.dart';
 import 'features/localization/localization_controller.dart';
 import 'features/profiles/profile_controller.dart';
 import 'features/settings/playback_preferences.dart';
+import 'features/settings/translation_preferences.dart';
 import 'features/updates/update_controller.dart';
 import 'features/updates/update_service.dart';
 import 'features/vault/vault_api.dart';
@@ -102,6 +103,13 @@ Future<void> main() async {
     ),
   );
   await vpnController.init();
+  // Desktop sing-box runs as a local sidecar with a system proxy; dart:io
+  // HTTP clients (API, images, downloads) must use that proxy too. Android
+  // TUN and web return null (no-op).
+  setRuntimeHttpProxy(vpnController.proxyUrl);
+  vpnController.addListener(() {
+    setRuntimeHttpProxy(vpnController.proxyUrl);
+  });
   final secretStore = FlutterSecureSecretStore();
   final profileController = ProfileController(
     preferences: preferences,
@@ -110,6 +118,9 @@ Future<void> main() async {
   );
   await profileController.init();
   final playbackPreferencesStore = SharedPlaybackPreferencesStore(
+    preferences: preferences,
+  );
+  final translationPreferencesStore = SharedTranslationPreferencesStore(
     preferences: preferences,
   );
   final themeController = ThemeController(preferences: preferences);
@@ -141,6 +152,7 @@ Future<void> main() async {
       vaultController: vaultController,
       themeController: themeController,
       playbackPreferencesStore: playbackPreferencesStore,
+      translationPreferencesStore: translationPreferencesStore,
       embeddedHub: embeddedHub,
     ),
   );

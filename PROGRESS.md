@@ -1216,6 +1216,72 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
   base-path инстанса; Wikipedia: лимиты длины полей/Retry-After/PosterURL-валидация; UI-настройки субтитров/кадра
   применяются к плееру при следующем открытии (не горячо).
 
+### 2026-12-31 — восьмая волна: единый каталог источников, YouTube/VK/IVI, key-free торренты, TorrServer/PocketBase в поставке и перевод
+
+- **Единый поиск и галерея из всех источников:** metadata-провайдеры `vkvideo`/`okru`/`peertube`/`rutube`/`youtube`
+  (поиск + своя полка + вклад в общую полку `all_sources` «Все источники»), точный resolve по `media_id`/
+  `source_url` в адаптерах (VK `video.get`, OK.ru embed, PeerTube instance API, RuTube play options, IVI `light`);
+  клиент — бейджи источника на карточках (`CardSourceBadge`), фильтр источников в `CatalogBrowseScreen`, строка
+  «Источник» в шторке. Live: Search «матрица» — 66 карточек новых источников, Home — `all_sources` 81 карточка,
+  Kids — 0 карточек новых источников.
+- **Новые источники:** `vkvideo_adapter`+провайдер (анонимный токен `login.vk.ru/?act=get_anonym_token`,
+  `catalog.getVideoSearchWeb2`/`video.get`; live 4K/1080p MP4 206; ссылки IP-bound ~3 сут, без кэша потоков);
+  `ivi`+`ivi_adapter` (ТОЛЬКО AVOD: `drm_only=false` + `content_paid_types` содержит AVOD; `POST api.ivi.ru/light`;
+  4500/4506 → `ErrNoMatch`; live фильм и серия 720p MP4 206); `omdb` и `poiskkino` (публичные ключи OSS, ротация +
+  sticky + кэш 24 ч; OMDb HTTP/1.1-клон; live OMDb 4/4, PoiskKino «Матрица (1999)» kp=301/tmdb=603);
+  `youtube`+`youtube_adapter` (Piped search 2 инстанса + cooldown, InnerTube `player` через
+  `transport.NewSNIFrontedChainClient` `front_sni=www.google.com`, клиенты ANDROID_VR/ANDROID/IOS, muxed MP4 + HLS,
+  SABR/LOGIN_REQUIRED → `ErrNoMatch`; live Piped 20 id, `youtube:dQw4w9WgXcQ` → MP4-опция; воспроизведение с VPN:
+  Android TUN, desktop mpv `http-proxy`/Dart `findProxy` только для внешних URL).
+- **Key-free торренты:** `knaben_public` (`api.knaben.org/v2/search`, `s=20`, gzip, `{hits}`) и `apibay_public`
+  (`apibay.org/q.php?cat=200`, sentinel `id:0`, магнит из hash); `buildSearchers` из манифеста (Prowlarr без ключа
+  и JacRed без URL пропускаются), `Resolver.SetSearchers` (атомарно, hot reload); live Resolver без Prowlarr/JacRed —
+  60 опций за 1.75 с; E2E Hub `/health` — `knaben_public`/`apibay_public` ok. Ограничение: Knaben не индексирует
+  кириллицу.
+- **Collaps/Rezka/Dailymotion:** Collaps — пул list-доменов (`apicollaps.cc`) и 6 `embed_hosts`, прямые
+  `/embed/imdb|kp` (`kp_id` в `POST /streams/resolve` + openapi + клиент), ретраи 422/406/403/5xx как ошибка хоста,
+  единые UA/Origin/Referer embed↔поток, качество из HLS master; live из РФ без прокси PASS (1 опция HLS 200).
+  Rezka — зеркала `hdrzk.org`/`rezka-ua.tv`, APK-заголовки/куки для `app_headers_hosts`, логин
+  `REZKA_LOGIN`/`REZKA_PASSWORD` (`/ajax/login/`), random UUID `favs`, классификация login-портала/403-105/
+  session-expired/405; live поиск `hdrzk.org` PASS (5 элементов); потоки требуют аккаунт. Dailymotion
+  `player_base_url` → `cdndirector.dailymotion.com` (metadata 200 из РФ; playback 403 E005 без VPN).
+- **Автономная поставка:** Windows zip — `TorrServer-windows-amd64.exe` (MatriX.153, GPL-3.0) и `pocketbase.exe`
+  (v0.40.6, MIT) с pinned SHA-256, `pb_migrations` (`omnicinema_sync`, owner-only), `licenses/`; Android APK —
+  `libtorrserver.so` в `jniLibs` (3 ABI, pinned SHA-256, `keepDebugSymbols`). Desktop launcher: TorrServer на
+  loopback (RAM-настройки через `/settings` get→set→get, `/shutdown`), `TORRSERVER_URL` в Hub; PocketBase на
+  `127.0.0.1:8095` (свободен → запуск, здоровый → переиспользование, занят → пропуск); Android
+  `EmbeddedHubBridge` — запуск/остановка sidecar, port-файл, осиротевшие процессы. Live smoke: `/echo`,
+  `/settings` set→get, `/shutdown`, PocketBase health/signup/sync/изоляция PASS.
+- **Перевод:** кнопка `detail-translate-button`/переключатель `detail-translation-toggle` в шторке (через
+  `POST /api/v1/subtitles/translate` `format=text`), настройка `settings-auto-translate-overview` «Автоматически
+  переводить описания иностранных источников» (`catalog.auto_translate`, по умолчанию выкл.); RU-локализация плеера
+  остаётся отдельной.
+- **VPN→клиент:** `VpnProxyProvider.proxyUrl`, `MediaKitBackend` mpv `http-proxy` только для внешних URL
+  (`effectiveMpvHttpProxy`/`MpvHttpProxyTracker`, локальный TorrServer — direct), `setRuntimeHttpProxy` +
+  `findProxy` в DoH-HTTP-клиенте (loopback/LAN — DIRECT), проброс в активные `PlayerController` из `AppShell`.
+- **Проверки (локально):** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (47 пакетов);
+  live VK/IVI/YouTube/OK.ru/PeerTube/RuTube/Knaben/Apibay/Collaps/Rezka/Dailymotion — PASS; Flutter `dart format` 0,
+  `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **354/354 PASS**; `node scripts/oc-guard.mjs all` 7/7;
+  prettier/plugin-syntax PASS; SHA-256 манифестов совпадает; `node --check` миграции PocketBase OK.
+- **Hardening по независимому ревью и аудиту безопасности:**
+  - безопасность: `transport.SafeNetworkError` — OMDb-ключи и поисковые query больше не попадают в ошибки/логи/health
+    (OMDb/PoiskKino/все новые провайдеры); DoH-dialer больше не откатывается к сырому системному dial при
+    DNS-rebinding/сбое DoH (только публичные IP или ошибка); SNI-фронт YouTube в chain-режиме проверяет hostname
+    decoy-сертификата (`www.google.com`, live PASS); allowlist env-имён манифеста + проверка в `envValue`, guard
+    синхронизирован; `transport.NewRedirectGuardedClient` подключён ко всем внешним провайдерам, балансерам (включая
+    Rezka/Collaps/YouTube) и searcher'ам (Knaben/Apibay), плюс SSRF-валидация потоков Collaps и ссылок Rezka; Kids
+    больше не опрашивает не-kids/UGC-провайдеров (`providerFitsProfile`); лимит 16 КиБ для текстового перевода;
+    токен Collaps только доверенным embed-хостам; `updateRule` PocketBase фиксирует `user`; `docker-compose.yml`
+    публикует TorrServer/Prowlarr/JacRed/PocketBase только на loopback и требует `HUB_API_TOKEN`; Android-sidecar
+    применяет RAM-настройки TorrServer; клиентский DoH трактует IPv4-mapped IPv6 как локальные.
+  - корректность/производительность: `Home(category)` фильтрует items (провайдеры + `loadHome`); категории
+    RuTube/PeerTube в манифесте синхронизированы с адаптерами (`concerts/clips/series`); embedded Hub не регистрирует
+    JacRed на docker-имя; Anubis Rezka ограничен по difficulty и отменяется по ctx, regexp вынесены; ранний выход
+    `resolveCandidates` с отменой медленных кандидатов; `client_id` VK только из манифеста; hot reload обновляет
+    список health-провайдеров; VPN-краш sing-box синхронизирует `VpnController` (сброс прокси у HTTP/плееров);
+    Android-мост останавливает sidecar-ы в фоне (без блокировки main thread); desktop-сайдкары сохраняют/чистят
+    осиротевшие pid/port (`sidecars.json`); экран «Лицензии» в настройках.
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

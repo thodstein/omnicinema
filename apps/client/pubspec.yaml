@@ -79,6 +79,11 @@ flutter:
   assets:
     # Bundled manifest for the embedded full Go Hub (Android sidecar / desktop exe).
     - assets/hub/sources.manifest.json
+    # Third-party notices and license texts for the bundled sidecars
+    # (TorrServer MatriX.153 — GPL-3.0, PocketBase v0.40.6 — MIT).
+    - assets/licenses/THIRD_PARTY_NOTICES.md
+    - assets/licenses/TorrServer-GPL-3.0.txt
+    - assets/licenses/PocketBase-MIT.txt
 
   # To add assets to your application, add an assets section, like this:
   # assets:

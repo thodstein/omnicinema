@@ -65,7 +65,51 @@ class VpnController extends ChangeNotifier {
   bool? hubCheckOk;
   String? hubCheckMessage;
 
+  StreamSubscription<VpnState>? _platformStateSub;
+  bool _disposed = false;
+
   bool get canCheckHub => hubProbe != null;
+
+  void _ensurePlatformSubscription() {
+    if (_disposed || _platformStateSub != null) return;
+    final current = platform;
+    if (current is! VpnStateSource) return;
+    _platformStateSub = (current as VpnStateSource).stateChanges.listen(
+      _onPlatformStateChanged,
+    );
+  }
+
+  void _onPlatformStateChanged(VpnState event) {
+    if (_disposed) return;
+    unawaited(_applyPlatformStateEvent(event));
+  }
+
+  /// Handles asynchronous platform state changes (e.g. desktop sidecar crash):
+  /// re-syncs [state]/[message] from the platform and notifies listeners so
+  /// `main.dart` clears the runtime HTTP proxy and active players drop it.
+  Future<void> _applyPlatformStateEvent(VpnState event) async {
+    if (_disposed) return;
+    await _syncFromPlatform();
+    if (_disposed) return;
+    if (event == VpnState.error) {
+      final lastError = (await platform.lastError())?.trim() ?? '';
+      if (lastError.isNotEmpty) message = lastError;
+    } else if (event == VpnState.disconnected) {
+      message = 'VPN отключён.';
+    }
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  /// Local HTTP proxy URL when the connected platform exposes one (desktop
+  /// sing-box sidecar). Android TUN and disconnected states return `null`.
+  String? get proxyUrl {
+    if (state != VpnState.connected) return null;
+    final current = platform;
+    if (current is! VpnProxyProvider) return null;
+    final url = (current as VpnProxyProvider).proxyUrl?.trim() ?? '';
+    return url.isEmpty ? null : url;
+  }
 
   Future<void> init() async {
     capabilities = await platform.capabilities();
@@ -79,6 +123,7 @@ class VpnController extends ChangeNotifier {
       }
     }
     await _syncFromPlatform();
+    _ensurePlatformSubscription();
     _refreshWarnings();
     initialized = true;
     notifyListeners();
@@ -201,6 +246,7 @@ class VpnController extends ChangeNotifier {
 
   Future<void> connect() async {
     if (busy) return;
+    _ensurePlatformSubscription();
     final current = config;
     if (current == null) {
       state = VpnState.notConfigured;
@@ -291,6 +337,15 @@ class VpnController extends ChangeNotifier {
   void clearMessage() {
     message = null;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    final subscription = _platformStateSub;
+    _platformStateSub = null;
+    if (subscription != null) unawaited(subscription.cancel());
+    super.dispose();
   }
 }
 
