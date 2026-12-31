@@ -1205,6 +1205,11 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
   (38 пакетов); live `TestLiveOKRu`/`TestLivePeerTube`/`TestLiveWikipediaMetadata`/`TestLiveAlloha`/`TestLiveAllohaFallbackToken`
   — PASS. Flutter: `dart format` 0 изменений; `flutter analyze --no-pub` 0 issues; `flutter test --no-pub` **302/302
   PASS**. Root: `node scripts/oc-guard.mjs all` 7/7; prettier/plugin-syntax PASS; `cmp` манифеста OK.
+- **CI/релиз `f89e97d`:** run `52906346727` — все job'ы `success` (guards, client-test, Go Hub, Android APK
+  Mobile/TV, Windows x64, Web/PWA, Publish); опубликован **build-61** (Latest, `release_tag=build-61`),
+  `auto-latest` обновлён (8 ассетов: universal/arm64/armeabi-v7a/TV APK, Windows zip, Web/PWA zip,
+  `omnicinema_update.json`, `SHA256SUMS.txt`), подписанный манифест на ветке `updates` — `build: 61`,
+  `release_tag: build-61`.
 - **Остаточные риски ревью:** DNS-rebinding через публичные домены (валидация `validateEmbedURL` синтаксическая;
   нужен dial-guard на уровне транспорта — существующие адаптеры тоже затронуты); ошибка detail-страницы одного
   кандидата OK.ru/PeerTube может учитываться health-трекером как сбой балансера; лимит опций PeerTube HLS и
