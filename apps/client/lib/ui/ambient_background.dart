@@ -4,7 +4,9 @@ import 'design_tokens.dart';
 import 'theme.dart';
 
 /// Obsidian ambient backdrop of OmniCinema: a vertical deep-obsidian gradient
-/// with two quiet violet/indigo light pools (top-right and bottom-left).
+/// with three quiet accent light pools (primary top-right, secondary
+/// bottom-left, tertiary bottom-right), a diagonal accent wash and a soft
+/// vignette. Colors follow the active accent palette and theme brightness.
 ///
 /// Static by design: the backdrop never animates, so scrolling and video
 /// playback keep their frame budget on low-end TV boxes.
@@ -26,11 +28,27 @@ class OmniAmbientBackground extends StatelessWidget {
     final palette = OmniTheme.paletteOf(context);
     final primaryGlow = _tint(palette.ambientPrimaryGlow, glowStrength);
     final secondaryGlow = _tint(palette.ambientSecondaryGlow, glowStrength);
+    final tertiaryGlow = _tint(palette.ambientTertiaryGlow, glowStrength);
+    final wash = _tint(palette.surfaceTint, glowStrength);
+    final vignette = _tint(palette.panelShadow, glowStrength * 0.55);
     return DecoratedBox(
       decoration: BoxDecoration(gradient: OmniTheme.ambientGradient(palette)),
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
+          if (glowStrength > 0 && wash.a > 0)
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: <Color>[wash, wash.withValues(alpha: 0)],
+                    stops: const <double>[0.0, 0.9],
+                  ),
+                ),
+              ),
+            ),
           if (glowStrength > 0) ...<Widget>[
             IgnorePointer(
               child: DecoratedBox(
@@ -60,7 +78,35 @@ class OmniAmbientBackground extends StatelessWidget {
                 ),
               ),
             ),
+            if (tertiaryGlow.a > 0)
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: const Alignment(1.05, 0.95),
+                      radius: OmniSizes.ambientGlowRadius * 0.75,
+                      colors: <Color>[
+                        tertiaryGlow,
+                        tertiaryGlow.withValues(alpha: 0),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
           ],
+          if (glowStrength > 0 && vignette.a > 0)
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: <Color>[vignette.withValues(alpha: 0), vignette],
+                    stops: const <double>[0.55, 1.0],
+                  ),
+                ),
+              ),
+            ),
           child,
         ],
       ),

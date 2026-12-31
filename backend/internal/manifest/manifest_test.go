@@ -49,8 +49,8 @@ func TestParseRepositoryManifest(t *testing.T) {
 	if adapterWarnings != 0 {
 		t.Fatalf("tube adapter warnings = %d, want 0 (Q3 resolved by tube_adapters): %v", adapterWarnings, warnings)
 	}
-	if m.ManifestVersion != "1.1.0" {
-		t.Fatalf("manifest_version = %q, want 1.1.0", m.ManifestVersion)
+	if m.ManifestVersion != "1.2.0" {
+		t.Fatalf("manifest_version = %q, want 1.2.0", m.ManifestVersion)
 	}
 	if len(m.AISeriesSources.Feeds) != 3 {
 		t.Fatalf("ai feeds = %d, want 3", len(m.AISeriesSources.Feeds))
@@ -97,10 +97,12 @@ func TestParseRepositoryManifest(t *testing.T) {
 		balancersByID[b.ID] = b
 	}
 	for id, wantURL := range map[string]string{
-		"kodik":           "https://kodik-api.com",
-		"rezka_adapter":   "https://rezka.ag",
-		"collaps_adapter": "https://api.bhcesh.me",
-		"alloha_adapter":  "https://apbugall.org/v2",
+		"kodik":            "https://kodik-api.com",
+		"rezka_adapter":    "https://rezka.ag",
+		"collaps_adapter":  "https://api.bhcesh.me",
+		"alloha_adapter":   "https://apbugall.org/v2",
+		"okru_adapter":     "https://ok.ru",
+		"peertube_adapter": "https://sepiasearch.org",
 	} {
 		b, ok := balancersByID[id]
 		if !ok || b.BaseURL != wantURL || !b.Enabled {
@@ -109,6 +111,14 @@ func TestParseRepositoryManifest(t *testing.T) {
 	}
 	if len(balancersByID["rezka_adapter"].Mirrors) == 0 || balancersByID["collaps_adapter"].Origin == "" {
 		t.Fatal("mirrors/origin must be declarative in manifest")
+	}
+	if got := balancersByID["alloha_adapter"].TokenFallbacksEnv; got != "ALLOHA_TOKEN_FALLBACKS" {
+		t.Fatalf("alloha token_fallbacks_env = %q", got)
+	}
+	wiki, ok := m.MetadataProviderByID("wikipedia_wikidata")
+	if !ok || !wiki.Enabled || wiki.BaseURL != "https://ru.wikipedia.org" ||
+		wiki.WikidataURL != "https://query.wikidata.org/sparql" || wiki.Language != "ru" {
+		t.Fatalf("wikipedia_wikidata provider not configured: %+v", wiki)
 	}
 }
 
@@ -635,5 +645,47 @@ func TestLoaderMissingFile(t *testing.T) {
 	loader := NewLoader(filepath.Join(t.TempDir(), "missing.json"), "", nil, time.Hour)
 	if _, err := loader.Load(context.Background()); err == nil {
 		t.Fatal("expected error for missing manifest file")
+	}
+}
+
+func TestManifestWikipediaAndTokenFallbacksEnvValidation(t *testing.T) {
+	raw := syntheticManifest()
+	movieSection := raw["metadata_providers"].(map[string]any)["movies_and_series"].([]any)
+	wiki := map[string]any{
+		"id": "wikipedia_wikidata", "priority": 9, "enabled": true,
+		"base_url": "https://ru.wikipedia.org",
+	}
+	movieSection = append(movieSection, wiki)
+	raw["metadata_providers"].(map[string]any)["movies_and_series"] = movieSection
+
+	encoded, _ := json.Marshal(raw)
+	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "wikidata_sparql_url") {
+		t.Fatalf("wikipedia provider without wikidata_sparql_url must fail, got %v", err)
+	}
+
+	wiki["wikidata_sparql_url"] = "https://query.wikidata.org/sparql"
+	encoded, _ = json.Marshal(raw)
+	if _, _, err := Parse(encoded); err != nil {
+		t.Fatalf("valid wikipedia provider rejected: %v", err)
+	}
+
+	// Restore the baseline metadata section and check token_fallbacks_env.
+	raw["metadata_providers"].(map[string]any)["movies_and_series"] = movieSection[:len(movieSection)-1]
+	raw["http_balancers"] = []any{map[string]any{
+		"id": "alloha_adapter", "priority": 1, "categories": []string{"movies"},
+		"enabled": true, "token_fallbacks_env": "not an env",
+	}}
+	encoded, _ = json.Marshal(raw)
+	if _, _, err := Parse(encoded); err == nil || !strings.Contains(err.Error(), "token_fallbacks_env") {
+		t.Fatalf("invalid token_fallbacks_env must fail, got %v", err)
+	}
+
+	raw["http_balancers"] = []any{map[string]any{
+		"id": "alloha_adapter", "priority": 1, "categories": []string{"movies"},
+		"enabled": true, "token_fallbacks_env": "ALLOHA_TOKEN_FALLBACKS",
+	}}
+	encoded, _ = json.Marshal(raw)
+	if _, _, err := Parse(encoded); err != nil {
+		t.Fatalf("valid token_fallbacks_env rejected: %v", err)
 	}
 }

@@ -27,7 +27,9 @@ type Alloha struct {
 	id          string
 	baseURL     string
 	linkHost    string
-	token       string
+	tokens      []string
+	tokenMu     sync.Mutex
+	activeToken int
 	secretToken string
 	publicIP    string
 	http        *http.Client
@@ -36,6 +38,11 @@ type Alloha struct {
 
 	cacheMu sync.Mutex
 	cache   map[string]allohaCacheEntry
+}
+
+type allohaTokenAttempt struct {
+	index int
+	value string
 }
 
 const allohaMaxCacheEntries = 128
@@ -47,10 +54,16 @@ type allohaCacheEntry struct {
 	expires time.Time
 }
 
-// NewAlloha creates an Alloha balancer adapter. linkHost/secretToken/publicIP
-// are retained for configuration compatibility; current playback uses the
-// per-translation embed iframe.
+// NewAlloha creates an Alloha balancer adapter with a single API token.
 func NewAlloha(baseURL, linkHost, token, secretToken, publicIP, id string, httpClient *http.Client) *Alloha {
+	return NewAllohaWithTokens(baseURL, linkHost, []string{token}, secretToken, publicIP, id, httpClient)
+}
+
+// NewAllohaWithTokens creates an Alloha balancer adapter with an ordered pool
+// of API tokens (primary first, then ALLOHA_TOKEN_FALLBACKS). linkHost,
+// secretToken and publicIP are retained for configuration compatibility;
+// current playback uses the per-translation embed iframe.
+func NewAllohaWithTokens(baseURL, linkHost string, tokens []string, secretToken, publicIP, id string, httpClient *http.Client) *Alloha {
 	if strings.TrimSpace(id) == "" {
 		id = "alloha_adapter"
 	}
@@ -61,11 +74,53 @@ func NewAlloha(baseURL, linkHost, token, secretToken, publicIP, id string, httpC
 		id:          id,
 		baseURL:     strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		linkHost:    strings.TrimRight(strings.TrimSpace(linkHost), "/"),
-		token:       strings.TrimSpace(token),
+		tokens:      normalizeAllohaTokens(tokens),
 		secretToken: strings.TrimSpace(secretToken),
 		publicIP:    strings.TrimSpace(publicIP),
 		http:        httpClient,
 		now:         time.Now,
+	}
+}
+
+func normalizeAllohaTokens(tokens []string) []string {
+	seen := make(map[string]bool, len(tokens))
+	var out []string
+	for _, raw := range tokens {
+		token := strings.TrimSpace(raw)
+		if token == "" || seen[token] {
+			continue
+		}
+		seen[token] = true
+		out = append(out, token)
+	}
+	return out
+}
+
+// orderedTokens returns the token pool starting from the currently active
+// token so a successful fallback sticks for subsequent calls.
+func (a *Alloha) orderedTokens() []allohaTokenAttempt {
+	a.tokenMu.Lock()
+	defer a.tokenMu.Unlock()
+	if len(a.tokens) == 0 {
+		return nil
+	}
+	start := a.activeToken
+	if start < 0 || start >= len(a.tokens) {
+		start = 0
+	}
+	out := make([]allohaTokenAttempt, 0, len(a.tokens))
+	for i := 0; i < len(a.tokens); i++ {
+		idx := (start + i) % len(a.tokens)
+		out = append(out, allohaTokenAttempt{index: idx, value: a.tokens[idx]})
+	}
+	return out
+}
+
+func (a *Alloha) setActiveToken(index int) {
+	a.tokenMu.Lock()
+	defer a.tokenMu.Unlock()
+	if index >= 0 && index < len(a.tokens) {
+		a.activeToken = index
 	}
 }
 
@@ -152,7 +207,7 @@ var (
 
 // SearchRequest implements streams.RequestBalancer.
 func (a *Alloha) SearchRequest(ctx context.Context, req streams.ResolveRequest) ([]streams.StreamOption, error) {
-	if a.token == "" {
+	if len(a.tokens) == 0 {
 		return nil, fmt.Errorf("ALLOHA_TOKEN не задан")
 	}
 	if a.baseURL == "" {
@@ -845,26 +900,64 @@ func (a *Alloha) doEmbed(ctx context.Context, method, rawURL string, headers map
 }
 
 func (a *Alloha) apiGet(ctx context.Context, rawURL string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", err
+	attempts := a.orderedTokens()
+	if len(attempts) == 0 {
+		return "", fmt.Errorf("ALLOHA_TOKEN не задан")
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "OmniCinema-Hub/1.0")
-	resp, err := a.http.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("alloha: запрос %s: %w", rawURL, err)
+	var lastErr error
+	for _, attempt := range attempts {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+attempt.value)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "OmniCinema-Hub/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", ctxErr
+			}
+			lastErr = fmt.Errorf("alloha: запрос %s: %w", rawURL, err)
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 12<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			a.setActiveToken(attempt.index)
+			return string(body), nil
+		}
+		statusErr := fmt.Errorf("alloha: %s HTTP %d", rawURL, resp.StatusCode)
+		if allohaRetryableStatus(resp.StatusCode) {
+			lastErr = statusErr
+			continue
+		}
+		return "", statusErr
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 12<<20))
-	if err != nil {
-		return "", err
+	if lastErr != nil {
+		return "", lastErr
 	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("alloha: %s HTTP %d", rawURL, resp.StatusCode)
+	return "", fmt.Errorf("alloha: токены недоступны")
+}
+
+// allohaRetryableStatus reports whether an API status should trigger token
+// rotation (invalid/expired token, rate limit, upstream failure).
+func allohaRetryableStatus(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests,
+		http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return status >= 500
 	}
-	return string(body), nil
 }
 
 func allohaStreamHeaders(origin string) map[string]string {

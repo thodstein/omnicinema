@@ -233,3 +233,31 @@
   (hover-подъём, D-Pad focus-ring, семантика), `SectionHeader`, скелетоны, адаптивная `CatalogBrowseScreen`
   (hero-заголовок, счётчик, фильтры/сортировка/сброс, пустые состояния, клавиатура/D-Pad, без overflow на 320 px).
   Контраст основных пар проверен тестом (WCAG AA ≥ 4.5, focus-ring ≥ 3:1).
+
+## 13. Вторая волна 2026-12-31: палитры, субтитры/кадр, умные полки и библиотека
+
+- **Акцентные палитры (`ThemeController` + `OmniTheme.dark/light({accent})`):** `OmniAccentPalette { violet, amber,
+emerald, crimson, ocean }` с русскими подписями, отдельными primary/secondary/tertiary, ambient-градиентом и
+  persist `ui.accent_palette`; выбор в «Настройки → Оформление → Акцентная палитра» (`appearance-accent-<name>`).
+  Дефолтный violet сохраняет прежние цвета; контраст AA проверен для всех 5 палитр в dark/light (`theme_accent_test.dart`).
+  Обогащены компонентные темы (Card, FilledButton/OutlinedButton, Chip/ChoiceChip/FilterChip, InputDecoration,
+  SegmentedButton, Switch/Checkbox/Radio, Slider, ProgressIndicator, Tooltip, Scrollbar, PopupMenu, SnackBar,
+  Dialog, BottomSheet, NavigationBar/Rail, Divider/ListTile), добавлены `buttonGradient`, `surfaceTintGradient`,
+  третий glow и виньетка в `OmniAmbientBackground`, палитра в заставке TV.
+- **Плеер — субтитры и кадр:** `PlaybackPreferences` (`subtitleFontSize` 16–48, `subtitleBackgroundOpacity` 0–0.9,
+  `videoFit` = `VideoFitMode { contain, cover, fill }`), persist и клэмпы; `PlaybackBackend.setSubtitleStyle`/
+  `setVideoFit` (no-op по умолчанию), `MediaKitBackend` применяет `SubtitleViewConfiguration` (fontSize/background)
+  и `Video.fit`; `PlayerController.setSubtitleStyle`/`setVideoFit` применяют настройки при создании backend и
+  открытии потока/файла (публичные сеттеры доступны для рантайм-вызовов; изменения из UI вступают в силу при
+  следующем открытии плеера/потока). UI в «Воспроизведение и озвучка → Субтитры и кадр»: слайдеры размера/фона и
+  dropdown «Режим кадра» (`playback-subtitle-size-slider`, `playback-subtitle-bg-slider`, `playback-video-fit-dropdown`).
+- **Главная:** приветствие по времени суток (`home-greeting`), статистика каталога (`home-catalog-stats`), полка
+  «Потому что вы смотрели» на основе `/catalog/similar` для последнего просмотра (`CatalogController.similarFor`,
+  кэш/инвалидция при смене профиля, skeleton, скрытие при пустом/ошибке, Kids не показывает), Топ-10 с номерными
+  бейджами `MediaPosterCard.rank` (`Semantics: Место N`) для полки `trending`/первой полки.
+- **Библиотека:** поиск по названию (регистронезависимо, `ё→е`) на всех вкладках, сортировка «Сначала новые / По
+  названию» (`library-sort-menu`), сводка «В библиотеке: N тайтлов • M в процессе» (`library-summary`), пустое
+  состояние поиска с «Сбросить», обогащённые карточки (рамка/свечение постера, круглая кнопка Play, компактные
+  действия) при сохранении прежних ключей/тултипов.
+- **Каталог (`CatalogBrowseScreen`):** кнопка «Случайный тайтл» (`catalog-random-button`) из отфильтрованных,
+  чипы активных фильтров/сброса (`catalog-active-*`), сохранены сортировка, адаптивная сетка и D-Pad.

@@ -258,6 +258,34 @@ class _AppearanceCard extends StatelessWidget {
                 },
               ),
             ),
+            const SizedBox(height: 16),
+            Text(
+              'Акцентная палитра',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Цвет кнопок, фокуса и активных элементов интерфейса.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final palette in OmniAccentPalette.values)
+                  ChoiceChip(
+                    key: ValueKey('appearance-accent-${palette.name}'),
+                    label: Text(palette.label),
+                    selected: controller.accent == palette,
+                    onSelected: (_) => unawaited(controller.setAccent(palette)),
+                  ),
+              ],
+            ),
           ],
         ),
       ),
@@ -285,6 +313,10 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   int _stillWatchingEpisodes = 2;
   bool _afrEnabled = false;
   bool _audioPassthrough = false;
+  double _subtitleFontSize = PlaybackPreferences.defaultSubtitleFontSize;
+  double _subtitleBackgroundOpacity =
+      PlaybackPreferences.defaultSubtitleBackgroundOpacity;
+  VideoFitMode _videoFit = VideoFitMode.contain;
   bool _loading = true;
   bool _saving = false;
 
@@ -349,6 +381,14 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
             : 2;
         _afrEnabled = prefs.afrEnabled;
         _audioPassthrough = prefs.audioPassthrough;
+        _subtitleFontSize = PlaybackPreferences.clampSubtitleFontSize(
+          prefs.subtitleFontSize,
+        );
+        _subtitleBackgroundOpacity =
+            PlaybackPreferences.clampSubtitleBackgroundOpacity(
+              prefs.subtitleBackgroundOpacity,
+            );
+        _videoFit = prefs.videoFit;
         _loading = false;
       });
     } catch (_) {
@@ -371,6 +411,14 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
           stillWatchingEpisodes: _stillWatchingEpisodes,
           afrEnabled: _afrEnabled,
           audioPassthrough: _audioPassthrough,
+          subtitleFontSize: PlaybackPreferences.clampSubtitleFontSize(
+            _subtitleFontSize,
+          ),
+          subtitleBackgroundOpacity:
+              PlaybackPreferences.clampSubtitleBackgroundOpacity(
+                _subtitleBackgroundOpacity,
+              ),
+          videoFit: _videoFit,
         ),
       );
     } catch (_) {
@@ -547,6 +595,82 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
                   value: _audioPassthrough,
                   onChanged: (value) =>
                       setState(() => _audioPassthrough = value),
+                ),
+                const SizedBox(height: 8),
+                const Divider(),
+                const SizedBox(height: 8),
+                Text(
+                  'Субтитры и кадр',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Размер субтитров: ${_subtitleFontSize.round()}',
+                  style: theme.textTheme.bodyMedium,
+                ),
+                Slider(
+                  key: const ValueKey('playback-subtitle-size-slider'),
+                  min: PlaybackPreferences.minSubtitleFontSize,
+                  max: PlaybackPreferences.maxSubtitleFontSize,
+                  divisions: 32,
+                  value: _subtitleFontSize
+                      .clamp(
+                        PlaybackPreferences.minSubtitleFontSize,
+                        PlaybackPreferences.maxSubtitleFontSize,
+                      )
+                      .toDouble(),
+                  label: '${_subtitleFontSize.round()}',
+                  onChanged: (value) =>
+                      setState(() => _subtitleFontSize = value.roundToDouble()),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Фон субтитров: ${(_subtitleBackgroundOpacity * 100).round()}%',
+                  style: theme.textTheme.bodyMedium,
+                ),
+                Slider(
+                  key: const ValueKey('playback-subtitle-bg-slider'),
+                  min: PlaybackPreferences.minSubtitleBackgroundOpacity,
+                  max: PlaybackPreferences.maxSubtitleBackgroundOpacity,
+                  divisions: 9,
+                  value: _subtitleBackgroundOpacity
+                      .clamp(
+                        PlaybackPreferences.minSubtitleBackgroundOpacity,
+                        PlaybackPreferences.maxSubtitleBackgroundOpacity,
+                      )
+                      .toDouble(),
+                  label: '${(_subtitleBackgroundOpacity * 100).round()}%',
+                  onChanged: (value) => setState(
+                    () => _subtitleBackgroundOpacity =
+                        (value * 10).roundToDouble() / 10,
+                  ),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Режим кадра',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                    DropdownButton<VideoFitMode>(
+                      key: const ValueKey('playback-video-fit-dropdown'),
+                      value: _videoFit,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final mode in VideoFitMode.values)
+                          DropdownMenuItem(
+                            value: mode,
+                            child: Text(mode.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) setState(() => _videoFit = value);
+                      },
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 4),
                 Align(

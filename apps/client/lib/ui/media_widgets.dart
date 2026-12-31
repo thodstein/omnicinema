@@ -420,6 +420,9 @@ String _posterInitials(String title) {
 
 /// Vertical poster card with title, optional meta line, hover/focus
 /// animation and a visible D-Pad focus ring for TV/keyboard navigation.
+///
+/// When [rank] is set to 1..10, a prominent "Топ-10" number badge is drawn
+/// over the artwork (with semantics "Место N"); other values are ignored.
 class MediaPosterCard extends StatefulWidget {
   const MediaPosterCard({
     super.key,
@@ -431,6 +434,7 @@ class MediaPosterCard extends StatefulWidget {
     this.meta,
     this.titleMaxLines = 2,
     this.highlight = false,
+    this.rank,
   });
 
   final MediaCard card;
@@ -441,6 +445,9 @@ class MediaPosterCard extends StatefulWidget {
   final String? meta;
   final int titleMaxLines;
   final bool highlight;
+
+  /// Optional chart position (1..10) rendered as an expressive rank badge.
+  final int? rank;
 
   @override
   State<MediaPosterCard> createState() => _MediaPosterCardState();
@@ -455,6 +462,8 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
     final theme = Theme.of(context);
     final palette = OmniTheme.paletteOf(context);
     final height = widget.artworkHeight ?? widget.width * 1.45;
+    final rank = widget.rank;
+    final showRank = rank != null && rank >= 1 && rank <= 10;
     final hoveredInteractive = _hovered && widget.onTap != null;
     final ringColor = _focused
         ? palette.focusRing
@@ -524,6 +533,15 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
                       ),
                     ),
                   ),
+                  if (showRank)
+                    Positioned(
+                      left: 0,
+                      bottom: 0,
+                      child: _RankBadge(
+                        key: ValueKey('media-card-rank-${widget.card.id}'),
+                        rank: rank,
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -549,6 +567,68 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
                 ),
               ],
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Expressive chart-position badge ("1".."10") drawn over poster artwork.
+///
+/// Uses a high-contrast dark violet gradient with a warm amber numeral so it
+/// reads on both light and dark themes and over any poster art. The badge is
+/// positioned inside the artwork stack and does not change card geometry.
+class _RankBadge extends StatelessWidget {
+  const _RankBadge({super.key, required this.rank});
+
+  final int rank;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'Место $rank',
+      container: true,
+      child: ExcludeSemantics(
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.3,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[Color(0xFF3A2470), Color(0xFF121321)],
+              ),
+              borderRadius: BorderRadius.only(
+                topRight: Radius.circular(OmniRadii.badge),
+                bottomLeft: Radius.circular(OmniTheme.posterRadius),
+              ),
+              border: Border.fromBorderSide(
+                BorderSide(color: Color(0x99FFC17D), width: 1),
+              ),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: Color(0x99000000),
+                  blurRadius: 8,
+                  offset: Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Text(
+              '$rank',
+              style: const TextStyle(
+                color: Color(0xFFFFD08A),
+                fontSize: 22,
+                fontWeight: FontWeight.w900,
+                height: 1.0,
+                letterSpacing: -0.5,
+                fontFeatures: [FontFeature.tabularFigures()],
+                shadows: <Shadow>[
+                  Shadow(color: Color(0xCC000000), blurRadius: 4),
+                ],
+              ),
+            ),
           ),
         ),
       ),

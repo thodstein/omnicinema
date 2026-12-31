@@ -45,6 +45,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/providers/tmdb"
 	"github.com/thodstein/omnicinema/backend/internal/providers/trakt"
 	"github.com/thodstein/omnicinema/backend/internal/providers/tvmaze"
+	"github.com/thodstein/omnicinema/backend/internal/providers/wikipedia"
 	"github.com/thodstein/omnicinema/backend/internal/providers/yts"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles"
@@ -245,12 +246,13 @@ func run() error {
 				adapter = balancers.NewCollaps(b.BaseURL, b.EmbedHost, b.Origin, token, b.ID, split.Proxied())
 			case "alloha_adapter":
 				token := envValue(b.TokenEnv, cfg.AllohaToken)
-				if token == "" {
+				tokens := mergeTokens(token, envList(b.TokenFallbacksEnv, cfg.AllohaTokenFallbacks))
+				if len(tokens) == 0 {
 					logger.Warn("балансер alloha_adapter не зарегистрирован: не задан токен", zap.String("env", defaultString(b.TokenEnv, "ALLOHA_TOKEN")))
 					continue
 				}
 				secret := envValue(b.SecretTokenEnv, cfg.AllohaSecretToken)
-				adapter = balancers.NewAlloha(b.BaseURL, b.LinkHost, token, secret, cfg.AllohaPublicIP, b.ID, split.Proxied())
+				adapter = balancers.NewAllohaWithTokens(b.BaseURL, b.LinkHost, tokens, secret, cfg.AllohaPublicIP, b.ID, split.Proxied())
 			case "hdvb_adapter":
 				token := envValue(b.TokenEnv, cfg.HDVBToken)
 				if token == "" {
@@ -260,6 +262,10 @@ func run() error {
 				adapter = balancers.NewHDVB(b.BaseURL, b.IframeReferer, b.PlaylistHostPrefix, token, b.ID, split.Proxied())
 			case "rutube_adapter":
 				adapter = balancers.NewRutube(b.BaseURL, b.ID, split.Proxied())
+			case "okru_adapter":
+				adapter = balancers.NewOKRu(b.BaseURL, b.ID, split.Proxied())
+			case "peertube_adapter":
+				adapter = balancers.NewPeerTube(b.BaseURL, b.ID, split.Proxied())
 			default:
 				logger.Warn("неизвестный балансер в манифесте", zap.String("id", b.ID))
 			}
@@ -575,6 +581,20 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 	}
 	if p, ok := m.MetadataProviderByID("jikan"); ok && p.Enabled {
 		providers = append(providers, jikan.New(p.BaseURL, split.Proxied()))
+	}
+	// Key-free Wikipedia/Wikidata metadata (overview, genres, year, cross IDs).
+	if p, ok := m.MetadataProviderByID("wikipedia_wikidata"); ok && p.Enabled {
+		if strings.TrimSpace(p.BaseURL) != "" && strings.TrimSpace(p.WikidataURL) != "" {
+			providers = append(providers, wikipedia.New(wikipedia.Options{
+				ID:               p.ID,
+				WikipediaBaseURL: p.BaseURL,
+				WikidataURL:      p.WikidataURL,
+				Language:         p.Language,
+				HTTPClient:       split.Proxied(),
+			}))
+		} else {
+			logger.Warn("провайдер wikipedia_wikidata не зарегистрирован: не заданы base_url/wikidata_sparql_url")
+		}
 	}
 
 	clientFor := func(rawURL string) *http.Client {
@@ -1047,4 +1067,56 @@ func envValue(envName, fallback string) string {
 		}
 	}
 	return strings.TrimSpace(fallback)
+}
+
+// envList parses a comma-separated environment variable named by the manifest
+// (token_fallbacks_env) and falls back to the configured list.
+func envList(envName string, fallback []string) []string {
+	name := strings.TrimSpace(envName)
+	if name != "" {
+		if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+			return splitEnvList(raw)
+		}
+	}
+	out := make([]string, 0, len(fallback))
+	for _, item := range fallback {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func splitEnvList(raw string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(part)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+// mergeTokens builds the ordered Alloha token pool: primary first, then
+// fallbacks, without empty or duplicate entries.
+func mergeTokens(primary string, fallbacks []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(value string) {
+		token := strings.TrimSpace(value)
+		if token == "" || seen[token] {
+			return
+		}
+		seen[token] = true
+		out = append(out, token)
+	}
+	add(primary)
+	for _, fallback := range fallbacks {
+		add(fallback)
+	}
+	return out
 }

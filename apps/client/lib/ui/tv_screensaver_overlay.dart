@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'theme.dart';
+
 /// Full-screen TV screensaver overlay: gradient/backdrop background, logo,
 /// clock and a hint that any key/click resumes. Purely presentational; the
 /// idle timer and dismissal live in the shell.
@@ -56,6 +58,12 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final palette = OmniTheme.paletteOf(context);
+    final darkPalette = OmniTheme.paletteFor(
+      palette.accent,
+      brightness: Brightness.dark,
+    );
+    final accentColor = palette.accent.darkPrimary;
     final backdrop = widget.backdropUrl.trim();
     return Material(
       key: const ValueKey('tv-screensaver-overlay'),
@@ -74,15 +82,15 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                const DecoratedBox(
+                DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                       colors: [
-                        Color(0xFF0B0D16),
-                        Color(0xFF141033),
-                        Color(0xFF0A1218),
+                        darkPalette.ambientTop,
+                        darkPalette.heroGradientStart,
+                        darkPalette.ambientBottom,
                       ],
                     ),
                   ),
@@ -97,6 +105,20 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
                       errorBuilder: (_, _, _) => const SizedBox.shrink(),
                     ),
                   ),
+                IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: const Alignment(0, -0.15),
+                        radius: 0.95,
+                        colors: [
+                          darkPalette.ambientPrimaryGlow,
+                          darkPalette.ambientPrimaryGlow.withValues(alpha: 0),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
                 const DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: RadialGradient(
@@ -116,9 +138,7 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
                           Icon(
                             Icons.theaters,
                             size: 64,
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.9,
-                            ),
+                            color: accentColor.withValues(alpha: 0.9),
                           ),
                           const SizedBox(height: 14),
                           Text(

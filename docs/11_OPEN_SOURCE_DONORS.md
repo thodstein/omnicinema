@@ -149,3 +149,39 @@
 Рекомендуемый следующий шаг: сохранить текущую дизайн-систему (`OmniPalette`/`design_tokens`) и добавить
 пользовательские темы/акцентные палитры, экран «Плеер и субтитры» (стили субтитров, декодер, zoom), а также
 TV-режим с крупными фокус-целями и настраиваемыми рядами (уже есть) — без нарушения декларативности и изоляции.
+
+## 8. Волна 2026-12-31 (вторая): новые доноры, палитры, умные полки и источники
+
+Проверены через `gh api`/README новые open-source доноры: **Fladder** (2,8k, Dart, GPL-3.0), **plezy** (4,5k, Dart,
+GPL-3.0), **Moonfin** (1,5k, Dart, GPL-3.0), **OwnTV** (1,2k, Kotlin, GPL-3.0), **ynoTV** (0,5k, TS, AGPL-3.0),
+**mytv-android** (3,6k, AGPL-3.0), **HTV** (0,9k, Dart, Apache-2.0), **navigator** (0,3k, Kotlin, GPL-3.0),
+**jellyflix** (0,5k, Dart, GPL-3.0), а также Streamyfin (5,5k, TS, MPL-2.0) и обновлённые Stremio/Jellyfin/CloudStream/
+Kazumi/Lampa/LibreTV/Kodi/TVBox/Nova/Mihon.
+
+Реализовано в этой волне (идеи/паттерны, код на Go/Dart с нуля):
+
+- **Акцентные палитры** violet/amber/emerald/crimson/ocean + богаче компонентные темы, градиентные кнопки/чипы,
+  третий glow/виньетка, палитра в TV-заставке (Fladder «multiple color styles», Moonfin Theme Store, plezy).
+- **Стили субтитров и кадр:** размер/фон субтитров, `VideoFitMode` contain/cover/fill + настройки (Stremio/
+  navigator/plezy zoom).
+- **Умные полки/навигация:** «Потому что вы смотрели» (`/catalog/similar` для последнего просмотра), Топ-10 с
+  номерами, приветствие/статистика, поиск/сортировка/сводка в библиотеке, «Случайный тайтл» и активные фильтры
+  (Streamyfin/plezy/Fladder/Moonfin).
+- **Новые источники:** `okru_adapter` (OK.ru поиск→embed→HLS/MP4), `peertube_adapter` (SepiaSearch→instance API),
+  `wikipedia_wikidata` (описание/жанры/постеры/ID), ротация токенов Alloha (`ALLOHA_TOKEN_FALLBACKS`).
+- **Проверки:** Go 38/38 пакетов, Flutter 302 теста, live OK.ru/PeerTube/Wikipedia/Alloha PASS.
+
+Остаточный план (из анализа новых доноров — кандидаты следующей волны):
+
+1. **P1:** полноэкранная `MediaDetailScreen` (Sliver-параллакс backdrop, раскрываемый синопсис, D-Pad focus);
+   сезоны/эпизоды из метаданных (`GET /catalog/seasons`: TMDB `/tv/{id}/season/{n}`, TVMaze episodes, Next Up по
+   Drift-истории); первоклассные вкладки Mobile/TV (Главная/Поиск/Библиотека/IPTV/Настройки); ландшафтные 16:9
+   карточки «Продолжить просмотр» с прогресс-кольцом.
+2. **P2:** мини-плеер (Desktop/Mobile), экран «Расписание» (Kazumi timetable/TVMaze episodes), задержка субтитров/
+   аудио и обводка/позиция, трейлеры из TMDB `/videos`, коллекции/плейлисты (Drift v6), Smart downloads, единый экран
+   поиска с debounce и поиском по людям (TMDB `/search/person`).
+3. **P3:** IPTV Multiview 2×2, EPG-превью/«Go live», Android TV launcher channels/голосовой поиск, скробблинг
+   Trakt/Shikimori через Hub, DVR/SyncPlay.
+4. **Источники:** OK.ru/PeerTube уже добавлены; VK Video (нужен логин/токен), Piped/Invidious (нестабильные
+   инстансы/бот-защита), Vimeo (CAPTCHA/401), OMDb (нужен ключ) — честные внешние блокеры. IVI mobile API отдаёт
+   метаданные (потоки не подтверждены) — кандидат на metadata-провайдер после проверки ToS/потоков.

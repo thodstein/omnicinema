@@ -34,6 +34,7 @@ func TestFromLookupOverrides(t *testing.T) {
 		"KODIK_TOKEN":               " kodik-token ",
 		"COLLAPS_TOKEN":             "collaps-token",
 		"ALLOHA_TOKEN":              "alloha-token",
+		"ALLOHA_TOKEN_FALLBACKS":    " fallback-1, fallback-2 ,,fallback-1 ",
 		"HDVB_TOKEN":                " hdvb-token ",
 		"REZKA_COOKIE":              "dle_user_id=1",
 		"REZKA_SNI_FRONTING":        " example.com ",
@@ -47,6 +48,12 @@ func TestFromLookupOverrides(t *testing.T) {
 	}
 	if cfg.KodikToken != "kodik-token" || cfg.CollapsToken != "collaps-token" || cfg.AllohaToken != "alloha-token" || cfg.HDVBToken != "hdvb-token" || cfg.RezkaCookie != "dle_user_id=1" || cfg.RezkaSNIFronting != "example.com" {
 		t.Fatalf("unexpected balancer credentials config: %+v", cfg)
+	}
+	if len(cfg.AllohaTokenFallbacks) != 2 || cfg.AllohaTokenFallbacks[0] != "fallback-1" || cfg.AllohaTokenFallbacks[1] != "fallback-2" {
+		t.Fatalf("AllohaTokenFallbacks = %v, want [fallback-1 fallback-2]", cfg.AllohaTokenFallbacks)
+	}
+	if fallbacks := FromLookup(func(key string) string { return "" }).AllohaTokenFallbacks; len(fallbacks) != 0 {
+		t.Fatalf("default AllohaTokenFallbacks = %v, want empty", fallbacks)
 	}
 	if cfg.BindHost != "127.0.0.1" || cfg.Addr() != "127.0.0.1:9090" {
 		t.Fatalf("BindHost/Addr = %q/%q", cfg.BindHost, cfg.Addr())

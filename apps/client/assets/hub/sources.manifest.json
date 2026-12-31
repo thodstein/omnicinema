@@ -1,5 +1,5 @@
 {
-  "manifest_version": "1.1.0",
+  "manifest_version": "1.2.0",
   "auto_update_interval_hours": 12,
   "failover_policy": {
     "healthcheck_interval_minutes": 15,
@@ -60,6 +60,14 @@
           "moviesandfilms",
           "animationandcartoons"
         ],
+        "enabled": true
+      },
+      {
+        "id": "wikipedia_wikidata",
+        "priority": 8,
+        "base_url": "https://ru.wikipedia.org",
+        "wikidata_sparql_url": "https://query.wikidata.org/sparql",
+        "language": "ru",
         "enabled": true
       }
     ],
@@ -347,6 +355,7 @@
       "base_url": "https://apbugall.org/v2",
       "link_host": "https://torso-as.stloadi.live",
       "token_env": "ALLOHA_TOKEN",
+      "token_fallbacks_env": "ALLOHA_TOKEN_FALLBACKS",
       "secret_token_env": "ALLOHA_SECRET_TOKEN",
       "enabled": true
     },
@@ -367,6 +376,22 @@
       "categories": ["movies", "series"],
       "supports_hls": true,
       "base_url": "https://rutube.ru",
+      "enabled": true
+    },
+    {
+      "id": "okru_adapter",
+      "priority": 7,
+      "categories": ["movies", "series", "concerts", "clips"],
+      "supports_hls": true,
+      "base_url": "https://ok.ru",
+      "enabled": true
+    },
+    {
+      "id": "peertube_adapter",
+      "priority": 8,
+      "categories": ["movies", "concerts", "clips"],
+      "supports_hls": true,
+      "base_url": "https://sepiasearch.org",
       "enabled": true
     }
   ],

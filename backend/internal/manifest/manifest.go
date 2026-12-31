@@ -31,6 +31,7 @@ type MetadataProvider struct {
 	Priority            int      `json:"priority"`
 	BaseURL             string   `json:"base_url,omitempty"`
 	PlayerBaseURL       string   `json:"player_base_url,omitempty"`
+	WikidataURL         string   `json:"wikidata_sparql_url,omitempty"`
 	Query               string   `json:"query,omitempty"`
 	Language            string   `json:"language,omitempty"`
 	Enabled             bool     `json:"enabled"`
@@ -126,6 +127,7 @@ type HTTPBalancer struct {
 	EmbedHost            string   `json:"embed_host,omitempty"`
 	Origin               string   `json:"origin,omitempty"`
 	TokenEnv             string   `json:"token_env,omitempty"`
+	TokenFallbacksEnv    string   `json:"token_fallbacks_env,omitempty"`
 	SecretTokenEnv       string   `json:"secret_token_env,omitempty"`
 	CookieEnv            string   `json:"cookie_env,omitempty"`
 	IframeReferer        string   `json:"iframe_referer,omitempty"`
@@ -574,6 +576,7 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			}{
 				{"base_url", provider.BaseURL},
 				{"player_base_url", provider.PlayerBaseURL},
+				{"wikidata_sparql_url", provider.WikidataURL},
 			} {
 				rawURL := strings.TrimSpace(target.value)
 				if rawURL == "" {
@@ -585,6 +588,14 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				}
 				if provider.Enabled && !isHTTPURL(rawURL) {
 					addErr("metadata_providers.%s.%s: %s должен быть абсолютным http(s) URL", section.name, provider.ID, target.field)
+				}
+			}
+			if provider.Enabled && provider.ID == "wikipedia_wikidata" {
+				if strings.TrimSpace(provider.BaseURL) == "" || !isHTTPURL(provider.BaseURL) {
+					addErr("metadata_providers.%s.%s: base_url обязателен (Wikipedia API)", section.name, provider.ID)
+				}
+				if strings.TrimSpace(provider.WikidataURL) == "" || !isHTTPURL(provider.WikidataURL) {
+					addErr("metadata_providers.%s.%s: wikidata_sparql_url обязателен (Wikidata SPARQL)", section.name, provider.ID)
 				}
 			}
 			if provider.Type != "" {
@@ -694,6 +705,9 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		}
 		if prefix := strings.TrimSpace(bal.PlaylistHostPrefix); prefix != "" && !rePlaylistHostPrefix.MatchString(prefix) {
 			addErr("http_balancers.%s: playlist_host_prefix %q должен быть именем хоста без схемы и пути", bal.ID, prefix)
+		}
+		if envName := strings.TrimSpace(bal.TokenFallbacksEnv); envName != "" && !envNameRe.MatchString(envName) {
+			addErr("http_balancers.%s: token_fallbacks_env %q должен быть именем переменной окружения", bal.ID, bal.TokenFallbacksEnv)
 		}
 	}
 

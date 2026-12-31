@@ -34,6 +34,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
   String _sort = 'rating';
   String _query = '';
   final _searchController = TextEditingController();
+  final math.Random _random = math.Random();
 
   @override
   void dispose() {
@@ -49,6 +50,12 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
       _query = '';
       _genre = '';
     });
+  }
+
+  /// Opens a random title from the currently filtered list.
+  void _openRandom(List<MediaCard> items) {
+    if (items.isEmpty) return;
+    widget.onOpenCard(items[_random.nextInt(items.length)]);
   }
 
   List<String> get _genres {
@@ -106,6 +113,13 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
         elevation: 0,
         scrolledUnderElevation: 0,
         actions: [
+          if (items.isNotEmpty)
+            IconButton(
+              key: const ValueKey('catalog-random-button'),
+              tooltip: 'Случайный тайтл',
+              icon: const Icon(Icons.casino_outlined),
+              onPressed: () => _openRandom(items),
+            ),
           if (_hasActiveFilters)
             IconButton(
               key: const ValueKey('catalog-reset-filters'),
@@ -143,6 +157,7 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
                   children: [
                     _buildHero(context, items),
                     _buildSearchField(context),
+                    if (_hasActiveFilters) _buildActiveFilters(context),
                     if (genres.isNotEmpty) _buildGenreRail(context, genres),
                     Expanded(
                       child: items.isEmpty
@@ -259,6 +274,48 @@ class _CatalogBrowseScreenState extends State<CatalogBrowseScreen> {
                   },
                 ),
         ),
+      ),
+    );
+  }
+
+  /// Compact chips of active search/genre filters with quick removal.
+  Widget _buildActiveFilters(BuildContext context) {
+    final query = _query.trim();
+    final shownQuery = query.length > 24 ? '${query.substring(0, 24)}…' : query;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        OmniSpacing.md,
+        0,
+        OmniSpacing.md,
+        OmniSpacing.xs,
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (query.isNotEmpty)
+            InputChip(
+              key: const ValueKey('catalog-active-query-chip'),
+              label: Text('Запрос: «$shownQuery»'),
+              onDeleted: () {
+                _searchController.clear();
+                setState(() => _query = '');
+              },
+            ),
+          if (_genre.isNotEmpty)
+            InputChip(
+              key: const ValueKey('catalog-active-genre-chip'),
+              label: Text('Жанр: $_genre'),
+              onDeleted: () => setState(() => _genre = ''),
+            ),
+          ActionChip(
+            key: const ValueKey('catalog-active-filters-reset'),
+            avatar: const Icon(Icons.restart_alt, size: 16),
+            label: const Text('Сбросить'),
+            onPressed: _resetFilters,
+          ),
+        ],
       ),
     );
   }

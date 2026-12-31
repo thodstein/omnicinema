@@ -94,8 +94,8 @@ class _OmniCinemaAppState extends State<OmniCinemaApp> {
       builder: (context, _) => MaterialApp(
         title: 'OmniCinema',
         debugShowCheckedModeBanner: false,
-        theme: OmniTheme.light(),
-        darkTheme: OmniTheme.dark(),
+        theme: OmniTheme.light(accent: _theme.accent),
+        darkTheme: OmniTheme.dark(accent: _theme.accent),
         themeMode: _theme.themeMode,
         navigatorObservers: [omniRouteObserver],
         home: AppShell(

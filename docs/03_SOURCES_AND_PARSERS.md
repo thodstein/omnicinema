@@ -544,3 +544,36 @@ timeout_ms, cache_ttl_minutes}`. Hub проксирует `GET {base_url}/media?
   поиск «Матрица» — 28 результатов, первый `tmdb:603`; resolve «Матрица» — 44 опции (yts 3, alloha 34, rutube 3,
   internetarchive 2, hdvb 1, collaps 1), «Дюна» — 25; потоки: Alloha 206 `application/vnd.apple.mpegurl`,
   Rutube 200 HLS, HDVB валидный `#EXTM3U`, Kodik live 4 опции 200, Alloha live 14 опций 200.
+
+## 17. Новые источники: OK.ru, PeerTube, Wikipedia/Wikidata и ротация Alloha (2026-12-31)
+
+- **Манифест `1.2.0`:** новые поля `metadata_providers.*.wikidata_sparql_url`, `http_balancers.*.token_fallbacks_env`;
+  валидация в `manifest.go` (URL/имя env, обязательные Wikipedia/Wikidata URL), ассет клиента синхронизирован
+  (`SHA-256` совпадает).
+- **OK.ru (`okru_adapter`, priority 7, `https://ok.ru`, категории `movies/series/concerts/clips`, без ключа):**
+  поиск `GET /video/search?st.v.sq=` (hydrated HTML `video-card` или JSON `<video-search-result data-props>`);
+  анонимная VK ID-заглушка обрабатывается cookie jar + POST `/dk?st.cmd=anonymVKIDAutologin...` + до 3 повторов;
+  `GET /video/<id>` → `data-options` → `flashvars.metadata` → `hlsManifestUrl` и MP4 `videos[].url`; отбрасываются
+  трейлеры/аудиокниги/внешние провайдеры, проверяются длительность (полный фильм vs клип), год ±1, сезон/серия;
+  `ErrNoMatch`, kids fail-closed, SSRF/redirect-валидация, лимит 8 МБ; заголовки `Referer`/`User-Agent`/`Accept`
+  отдаются клиенту. Подписанные CDN-ссылки содержат `srcIp` и живут ~24 ч — резолвить непосредственно перед
+  воспроизведением (кэш адаптера короткий). Тесты `okru_test.go`, live `TestLiveOKRu` (20 опций, HLS 200).
+- **PeerTube (`peertube_adapter`, priority 8, SepiaSearch `https://sepiasearch.org`, без ключа):** поиск
+  `GET /api/v1/search/videos?search=&nsfw=false` → `GET <origin>/api/v1/videos/<uuid>` → HLS
+  (`streamingPlaylists[].playlistUrl`) и MP4 (`files[].fileUrl`) с выбором качества; NSFW/live отсекаются,
+  проверяются название/год/длительность, SSRF на origin и редиректы, kids fail-closed, `ErrNoMatch`. Teсты
+  `peertube_test.go`, live `TestLivePeerTube` (HLS 200).
+- **Wikipedia/Wikidata (`wikipedia_wikidata`, priority 8, `https://ru.wikipedia.org` + SPARQL
+  `https://query.wikidata.org/sparql`, язык ru, только `movies/series`, в kids не отдаётся):** поиск/извлечения
+  Wikipedia + `pageimages`, Wikidata SPARQL (P31/P345/P4947/P4983/P2603/P577/P136) → `Title/OriginalTitle/Year/
+Overview/Genres/IMDb/TMDB/KP/PosterURL/SourceURL`, классификация film/series, отсечение не-фильмов; retry с
+  backoff на `cirrussearch-too-busy-error`; декларативный User-Agent. Тесты `wikipedia_test.go`, live
+  `TestLiveWikipediaMetadata` («Матрица (1999)»: tmdb=603, kp=301, постер, описание).
+- **Alloha — ротация токенов:** env `ALLOHA_TOKEN_FALLBACKS` (список через запятую, также
+  `http_balancers.alloha_adapter.token_fallbacks_env`), `NewAllohaWithTokens`, перебор при 401/403/429/5xx/сетевой
+  ошибке, успешный токен становится активным. Проброшено в `.env`, GitHub Secrets, `.github/workflows/build.yml`
+  (`--dart-define=OMNI_ALLOHA_TOKEN_FALLBACKS`), embedded Hub (`embedded_hub.dart`) и `docker-compose.yml`.
+  Live `TestLiveAllohaSearch`/`TestLiveAlloha`/`TestLiveAllohaFallbackToken` — PASS.
+- **Проверено живьём (2026-12-31, direct из РФ):** OK.ru 20 options / HLS `vd374.okcdn.ru` 200; PeerTube 1 option /
+  HLS `peertube.dngr.us` 200; Wikipedia/Wikidata PASS; Alloha 14 options / fallback PASS. Внешние блокеры: VK Video
+  (login required), Piped/Invidious (бот-защита/нестабильные инстансы), Vimeo (CAPTCHA/401), OMDb (нужен ключ).

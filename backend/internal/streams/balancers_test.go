@@ -34,6 +34,35 @@ func (f *fakeApplicableBalancer) AppliesTo(req ResolveRequest) bool {
 	return f.applies == nil || f.applies(req)
 }
 
+func TestResolverCacheKeySeparatesKidsProfile(t *testing.T) {
+	balancer := &fakeApplicableBalancer{
+		fakeBalancer: fakeBalancer{
+			id: "okru_adapter",
+			options: []StreamOption{{
+				Title: "Фильм", Quality: "SD", PlayURL: "https://cdn.example/film.m3u8",
+			}},
+		},
+		applies: func(req ResolveRequest) bool {
+			return req.ProfileType != "kids"
+		},
+	}
+	resolver := NewResolver(nil, nil, time.Second).WithBalancers(balancer)
+	req := ResolveRequest{Title: "Фильм", Category: "movies", ProfileType: "standard"}
+	standard, err := resolver.Resolve(context.Background(), req)
+	if err != nil || len(standard) != 1 {
+		t.Fatalf("standard resolve = %d options, err=%v", len(standard), err)
+	}
+	kidsReq := req
+	kidsReq.ProfileType = "kids"
+	kids, err := resolver.Resolve(context.Background(), kidsReq)
+	if err == nil && len(kids) > 0 {
+		t.Fatalf("kids resolve returned cached standard-only options: %+v", kids)
+	}
+	if balancer.calls != 1 {
+		t.Fatalf("kids request must not call the balancer again, calls=%d", balancer.calls)
+	}
+}
+
 func TestResolverSkipsInapplicableBalancersWithoutHealthFailures(t *testing.T) {
 	applicable := &fakeApplicableBalancer{
 		fakeBalancer: fakeBalancer{id: "yts", err: errors.New("upstream down")},

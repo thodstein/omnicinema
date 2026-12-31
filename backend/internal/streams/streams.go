@@ -235,6 +235,10 @@ func (r *Resolver) cacheKey(req ResolveRequest, preferred string) string {
 		strings.ToLower(strings.TrimSpace(req.IMDBID)),
 		fmt.Sprintf("%d|%d|%d", req.Year, req.Season, req.Episode),
 		strings.ToLower(strings.TrimSpace(req.Category)),
+		// The same title may resolve differently for standard and kids profiles:
+		// balancers such as OK.ru/PeerTube/Rutube reject kids via AppliesTo, so a
+		// shared cache entry would leak standard-only options into the kids UI.
+		strings.ToLower(strings.TrimSpace(req.ProfileType)),
 	}, "|")
 }
 

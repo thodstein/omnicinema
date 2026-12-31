@@ -3,6 +3,7 @@ package balancers
 import (
 	"errors"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"net/url"
@@ -365,4 +366,161 @@ func decodeVariants(raw string) []string {
 		out = append(out, decoded)
 	}
 	return out
+}
+
+// qualityRank orders the quality enum from best to worst for stream sorting.
+func qualityRank(quality string) int {
+	switch quality {
+	case "4K":
+		return 4
+	case "1080p":
+		return 3
+	case "720p":
+		return 2
+	case "SD":
+		return 1
+	default:
+		return 0
+	}
+}
+
+var (
+	reTitleBrackets = regexp.MustCompile(`\([^()]*\)|\[[^\[\]]*\]`)
+	reTitleExt      = regexp.MustCompile(`(?i)\.(?:mp4|mkv|webm|avi|mov|m4v)\s*$`)
+	reTitleYear     = regexp.MustCompile(`(?:19|20)\d{2}`)
+)
+
+// stripTitleDecorations removes parenthetical/bracketed year, quality and
+// edition markers plus trailing video extensions, collapsing whitespace.
+func stripTitleDecorations(raw string) string {
+	clean := html.UnescapeString(strings.TrimSpace(raw))
+	clean = reTitleBrackets.ReplaceAllString(clean, " ")
+	clean = reTitleExt.ReplaceAllString(clean, " ")
+	return strings.Join(strings.Fields(clean), " ")
+}
+
+// extractTitleYears collects plausible four-digit years from a title,
+// ignoring digits embedded in longer numbers.
+func extractTitleYears(raw string) []int {
+	locs := reTitleYear.FindAllStringIndex(raw, -1)
+	var years []int
+	seen := map[int]bool{}
+	for _, loc := range locs {
+		if loc[0] > 0 && raw[loc[0]-1] >= '0' && raw[loc[0]-1] <= '9' {
+			continue
+		}
+		if loc[1] < len(raw) && raw[loc[1]] >= '0' && raw[loc[1]] <= '9' {
+			continue
+		}
+		year, err := strconv.Atoi(raw[loc[0]:loc[1]])
+		if err != nil || year < 1900 || year > 2100 || seen[year] {
+			continue
+		}
+		seen[year] = true
+		years = append(years, year)
+	}
+	return years
+}
+
+// titleMatchesRequest accepts exact normalized title matches (including
+// "Title | Original" / "Title / Original" variants). A prefix match such as
+// "Дюна 1984 фантастика" is accepted only when the request carries a matching
+// year, so unrelated bands/albums with the same short name never match.
+func titleMatchesRequest(rawTitle string, req streams.ResolveRequest) bool {
+	wanted := uniqueNonEmpty(req.Title, req.OriginalTitle)
+	if len(wanted) == 0 {
+		return false
+	}
+	cleaned := stripTitleDecorations(rawTitle)
+	parts := strings.FieldsFunc(cleaned, func(r rune) bool { return r == '|' || r == '/' })
+	years := extractTitleYears(rawTitle)
+	for _, part := range parts {
+		norm := normalizeTitle(part)
+		if norm == "" {
+			continue
+		}
+		for _, want := range wanted {
+			normalizedWant := normalizeTitle(want)
+			if normalizedWant == "" {
+				continue
+			}
+			if norm == normalizedWant {
+				return true
+			}
+			if strings.HasPrefix(norm, normalizedWant+" ") && req.Year > 0 && len(years) > 0 {
+				for _, year := range years {
+					if absInt(year-req.Year) <= 1 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// seriesTitleMatches requires the requested title prefix plus explicit season
+// and episode markers (e.g. "1 сезон 1 серия", "сезон 1", "s01e01").
+func seriesTitleMatches(rawTitle string, req streams.ResolveRequest, season, episode int) bool {
+	wanted := uniqueNonEmpty(req.Title, req.OriginalTitle)
+	if len(wanted) == 0 || season <= 0 || episode <= 0 {
+		return false
+	}
+	normalized := normalizeTitle(rawTitle)
+	if normalized == "" {
+		return false
+	}
+	prefix := false
+	for _, want := range wanted {
+		normalizedWant := normalizeTitle(want)
+		if normalizedWant != "" && (normalized == normalizedWant || strings.HasPrefix(normalized, normalizedWant+" ")) {
+			prefix = true
+			break
+		}
+	}
+	if !prefix {
+		return false
+	}
+	// Compact SxxExx / NxN markers: "s01e01", "s1e1", "1x01" (leading zeros allowed).
+	if match := reSeriesSExE.FindStringSubmatch(normalized); len(match) == 3 {
+		if atoiSafe(match[1]) == season && atoiSafe(match[2]) == episode {
+			return true
+		}
+	}
+	if match := reSeriesNxN.FindStringSubmatch(normalized); len(match) == 3 {
+		if atoiSafe(match[1]) == season && atoiSafe(match[2]) == episode {
+			return true
+		}
+	}
+	return matchSeriesWord(reSeriesSeasonWord, normalized, season) &&
+		matchSeriesWord(reSeriesEpisodeWord, normalized, episode)
+}
+
+var (
+	// normalizeTitle turns punctuation into spaces, so S01E01 stays "s01e01"
+	// while "Show - S01E02" becomes "show s01e02".
+	reSeriesSExE        = regexp.MustCompile(`(?:^|\s)s0*(\d+)\s*e0*(\d+)(?:\s|$)`)
+	reSeriesNxN         = regexp.MustCompile(`(?:^|\s)0*(\d+)\s*x\s*0*(\d+)(?:\s|$)`)
+	reSeriesSeasonWord  = regexp.MustCompile(`(?:^|\s)(?:сезон\s*0*(\d+)|0*(\d+)\s*й?\s*сезон)(?:\s|$)`)
+	reSeriesEpisodeWord = regexp.MustCompile(`(?:^|\s)(?:серия\s*0*(\d+)|0*(\d+)\s*я?\s*серия)(?:\s|$)`)
+)
+
+func matchSeriesWord(re *regexp.Regexp, normalized string, want int) bool {
+	match := re.FindStringSubmatch(normalized)
+	if len(match) != 3 {
+		return false
+	}
+	value := match[1]
+	if value == "" {
+		value = match[2]
+	}
+	return atoiSafe(value) == want
+}
+
+func atoiSafe(raw string) int {
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return -1
+	}
+	return value
 }

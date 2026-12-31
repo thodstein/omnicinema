@@ -1,6 +1,30 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// How the video frame is fitted into the player surface.
+enum VideoFitMode {
+  contain('contain', 'Вписать'),
+  cover('cover', 'Заполнить'),
+  fill('fill', 'Растянуть');
+
+  const VideoFitMode(this.value, this.label);
+
+  /// Persisted value.
+  final String value;
+
+  /// Russian UI label.
+  final String label;
+
+  /// Parses a persisted value; unknown/empty values fall back to [contain].
+  static VideoFitMode parse(String? raw) {
+    final normalized = (raw ?? '').trim().toLowerCase();
+    for (final mode in VideoFitMode.values) {
+      if (mode.value == normalized || mode.name == normalized) return mode;
+    }
+    return VideoFitMode.contain;
+  }
+}
+
 /// User playback preferences shared by catalog resolution, settings and the
 /// player. Stored in SharedPreferences with safe fallbacks for tests/web.
 @immutable
@@ -14,7 +38,33 @@ class PlaybackPreferences {
     this.stillWatchingEpisodes = 2,
     this.afrEnabled = false,
     this.audioPassthrough = false,
+    this.subtitleFontSize = defaultSubtitleFontSize,
+    this.subtitleBackgroundOpacity = defaultSubtitleBackgroundOpacity,
+    this.videoFit = VideoFitMode.contain,
   });
+
+  static const double defaultSubtitleFontSize = 30;
+  static const double minSubtitleFontSize = 16;
+  static const double maxSubtitleFontSize = 48;
+  static const double defaultSubtitleBackgroundOpacity = 0.6;
+  static const double minSubtitleBackgroundOpacity = 0;
+  static const double maxSubtitleBackgroundOpacity = 0.9;
+
+  /// Clamps subtitle font size into the supported 16..48 range; non-finite
+  /// input falls back to the default.
+  static double clampSubtitleFontSize(double value) {
+    if (!value.isFinite) return defaultSubtitleFontSize;
+    return value.clamp(minSubtitleFontSize, maxSubtitleFontSize).toDouble();
+  }
+
+  /// Clamps subtitle background opacity into the supported 0..0.9 range;
+  /// non-finite input falls back to the default.
+  static double clampSubtitleBackgroundOpacity(double value) {
+    if (!value.isFinite) return defaultSubtitleBackgroundOpacity;
+    return value
+        .clamp(minSubtitleBackgroundOpacity, maxSubtitleBackgroundOpacity)
+        .toDouble();
+  }
 
   /// Preferred dubbing/fandub studio; sent to Hub as `preferred_studio`
   /// (adds Dub_Match +50 to the stream score).
@@ -44,6 +94,15 @@ class PlaybackPreferences {
   /// Bitstream Dolby/DTS audio (AC3/E-AC3/DTS/TrueHD) to an HDMI receiver.
   final bool audioPassthrough;
 
+  /// Subtitle font size in logical pixels (16..48, default 30).
+  final double subtitleFontSize;
+
+  /// Subtitle background opacity (0..0.9, default 0.6 = 0x99000000).
+  final double subtitleBackgroundOpacity;
+
+  /// Video frame fitting mode inside the player surface.
+  final VideoFitMode videoFit;
+
   PlaybackPreferences copyWith({
     String? preferredStudio,
     String? preferredQuality,
@@ -53,6 +112,9 @@ class PlaybackPreferences {
     int? stillWatchingEpisodes,
     bool? afrEnabled,
     bool? audioPassthrough,
+    double? subtitleFontSize,
+    double? subtitleBackgroundOpacity,
+    VideoFitMode? videoFit,
   }) {
     return PlaybackPreferences(
       preferredStudio: preferredStudio ?? this.preferredStudio,
@@ -64,6 +126,10 @@ class PlaybackPreferences {
           stillWatchingEpisodes ?? this.stillWatchingEpisodes,
       afrEnabled: afrEnabled ?? this.afrEnabled,
       audioPassthrough: audioPassthrough ?? this.audioPassthrough,
+      subtitleFontSize: subtitleFontSize ?? this.subtitleFontSize,
+      subtitleBackgroundOpacity:
+          subtitleBackgroundOpacity ?? this.subtitleBackgroundOpacity,
+      videoFit: videoFit ?? this.videoFit,
     );
   }
 
@@ -77,7 +143,10 @@ class PlaybackPreferences {
       other.stillWatchingMinutes == stillWatchingMinutes &&
       other.stillWatchingEpisodes == stillWatchingEpisodes &&
       other.afrEnabled == afrEnabled &&
-      other.audioPassthrough == audioPassthrough;
+      other.audioPassthrough == audioPassthrough &&
+      other.subtitleFontSize == subtitleFontSize &&
+      other.subtitleBackgroundOpacity == subtitleBackgroundOpacity &&
+      other.videoFit == videoFit;
 
   @override
   int get hashCode => Object.hash(
@@ -89,6 +158,9 @@ class PlaybackPreferences {
     stillWatchingEpisodes,
     afrEnabled,
     audioPassthrough,
+    subtitleFontSize,
+    subtitleBackgroundOpacity,
+    videoFit,
   );
 }
 
@@ -114,6 +186,10 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       'playback.still_watching_episodes';
   static const String afrEnabledKey = 'playback.afr_enabled';
   static const String audioPassthroughKey = 'playback.audio_passthrough';
+  static const String subtitleFontSizeKey = 'playback.subtitle_font_size';
+  static const String subtitleBackgroundOpacityKey =
+      'playback.subtitle_background_opacity';
+  static const String videoFitKey = 'playback.video_fit';
 
   static const int defaultStillWatchingMinutes = 120;
   static const int defaultStillWatchingEpisodes = 2;
@@ -128,6 +204,17 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
     }
   }
 
+  static double? _readDouble(SharedPreferences prefs, String key) {
+    try {
+      final value = prefs.get(key);
+      if (value is num) return value.toDouble();
+      if (value is String) return double.tryParse(value.trim());
+    } catch (_) {
+      // Corrupt value -> fall back to the default.
+    }
+    return null;
+  }
+
   @override
   Future<PlaybackPreferences> load() async {
     final prefs = await _prefs();
@@ -136,6 +223,8 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
         prefs.getInt(stillWatchingMinutesKey) ?? defaultStillWatchingMinutes;
     final episodes =
         prefs.getInt(stillWatchingEpisodesKey) ?? defaultStillWatchingEpisodes;
+    final rawFontSize = _readDouble(prefs, subtitleFontSizeKey);
+    final rawOpacity = _readDouble(prefs, subtitleBackgroundOpacityKey);
     return PlaybackPreferences(
       preferredStudio: (prefs.getString(studioKey) ?? '').trim(),
       preferredQuality: (prefs.getString(qualityKey) ?? '').trim(),
@@ -147,6 +236,13 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
           : defaultStillWatchingEpisodes,
       afrEnabled: prefs.getBool(afrEnabledKey) ?? false,
       audioPassthrough: prefs.getBool(audioPassthroughKey) ?? false,
+      subtitleFontSize: rawFontSize == null
+          ? PlaybackPreferences.defaultSubtitleFontSize
+          : PlaybackPreferences.clampSubtitleFontSize(rawFontSize),
+      subtitleBackgroundOpacity: rawOpacity == null
+          ? PlaybackPreferences.defaultSubtitleBackgroundOpacity
+          : PlaybackPreferences.clampSubtitleBackgroundOpacity(rawOpacity),
+      videoFit: VideoFitMode.parse(prefs.getString(videoFitKey)),
     );
   }
 
@@ -175,6 +271,17 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
     );
     await prefs.setBool(afrEnabledKey, preferences.afrEnabled);
     await prefs.setBool(audioPassthroughKey, preferences.audioPassthrough);
+    await prefs.setDouble(
+      subtitleFontSizeKey,
+      PlaybackPreferences.clampSubtitleFontSize(preferences.subtitleFontSize),
+    );
+    await prefs.setDouble(
+      subtitleBackgroundOpacityKey,
+      PlaybackPreferences.clampSubtitleBackgroundOpacity(
+        preferences.subtitleBackgroundOpacity,
+      ),
+    );
+    await prefs.setString(videoFitKey, preferences.videoFit.value);
   }
 }
 

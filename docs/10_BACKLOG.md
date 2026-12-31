@@ -5,6 +5,37 @@
 > AFR/passthrough) реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения
 > (BLOCKED), не зависящие от кода. Журнал проверок — в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
 
+## Закрыто (2026-12-31, вторая волна)
+
+### Богаче оформление, новые донорские фичи и источники
+
+- [x] **Акцентные палитры и темы:** `OmniAccentPalette { violet, amber, emerald, crimson, ocean }` в
+      `ThemeController` (`ui.accent_palette`, persist/fallback), `OmniTheme.dark/light({accent})`; обогащены
+      компонентные темы (Card/Button/Chip/Input/SegmentedButton/Switch/Checkbox/Radio/Slider/Progress/Tooltip/
+      Scrollbar/PopupMenu/SnackBar/Dialog/BottomSheet/NavigationBar/Rail/Divider/ListTile), градиентные кнопки/чипы,
+      третий glow/виньетка в `OmniAmbientBackground`, палитра в TV-заставке; выбор в «Оформление → Акцентная палитра».
+      Тесты `theme_accent_test.dart` (контраст AA всех 5 палитр dark/light, persist, интеграция `OmniCinemaApp`).
+- [x] **Плеер:** стили субтитров (`subtitleFontSize` 16–48, `subtitleBackgroundOpacity` 0–0.9) и режим кадра
+      `VideoFitMode { contain, cover, fill }` в `PlaybackPreferences`, `PlaybackBackend.setSubtitleStyle`/`setVideoFit`,
+      `MediaKitBackend` (`SubtitleViewConfiguration`/`Video.fit`), `PlayerController.setSubtitleStyle`/`setVideoFit`
+      (при создании backend и открытии потока/файла; публичные сеттеры — для рантайм-вызовов, настройки из UI
+      применяются при следующем открытии плеера/потока), UI «Субтитры и кадр» в настройках. Тесты
+      `player_settings_rich_test.dart`.
+- [x] **Главная/каталог/библиотека:** `CatalogController.similarFor` + полка «Потому что вы смотрели» для последнего
+      просмотра (skeleton, кэш/инвалидция, Kids не показывает, скрытие при пустом/ошибке); `MediaPosterCard.rank` и
+      Топ-10 на полке `trending`; приветствие по времени суток и статистика каталога; поиск по названию, сортировка
+      «Сначала новые/По названию», сводка и обогащённые карточки в `LibraryScreen`; «Случайный тайтл» и активные
+      фильтры в `CatalogBrowseScreen`; исправлен 1px overflow рейла «Похожее». Тесты `home_rich_test.dart` (16).
+- [x] **Новые источники:** `okru_adapter` (OK.ru поиск с cookie-jar/VK ID stub → embed `data-options` → HLS/MP4,
+      SSRF/redirect-валидация, ErrNoMatch, kids fail-closed), `peertube_adapter` (SepiaSearch → instance API → HLS/MP4),
+      `wikipedia_wikidata` (Wikipedia API + Wikidata SPARQL → описание/жанры/постеры/ID, retry на busy-error, только
+      movies/series), ротация токенов Alloha (`ALLOHA_TOKEN_FALLBACKS`, `NewAllohaWithTokens`, проброс в .env/Secrets/
+      workflow/embedded Hub/docker-compose); манифест `1.2.0` и синхронизация ассета. Live: OK.ru 20 опций HLS 200,
+      PeerTube HLS 200, Wikipedia/Wikidata PASS, Alloha + fallback PASS.
+- [x] **Проверки:** Go `gofmt`/`go vet`/`go test` — PASS (38 пакетов); Flutter `dart format` 0, `flutter analyze`
+      0 issues, `flutter test` **302/302 PASS**; `oc-guard all` 7/7; prettier/plugin-syntax PASS; манифест-ассет
+      синхронен.
+
 ## Закрыто (2026-12-31)
 
 ### Волна «полное закрытие остатков»: плеер, библиотека, TV, IPTV, ключи и новые источники

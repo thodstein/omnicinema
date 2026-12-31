@@ -49,6 +49,9 @@ const String _embeddedCollapsToken = String.fromEnvironment(
   'OMNI_COLLAPS_TOKEN',
 );
 const String _embeddedAllohaToken = String.fromEnvironment('OMNI_ALLOHA_TOKEN');
+const String _embeddedAllohaTokenFallbacks = String.fromEnvironment(
+  'OMNI_ALLOHA_TOKEN_FALLBACKS',
+);
 const String _embeddedAllohaPublicIp = String.fromEnvironment(
   'OMNI_ALLOHA_PUBLIC_IP',
 );
@@ -80,6 +83,7 @@ Map<String, String> embeddedProviderEnvironment() {
   add('KODIK_TOKEN', _embeddedKodikToken);
   add('COLLAPS_TOKEN', _embeddedCollapsToken);
   add('ALLOHA_TOKEN', _embeddedAllohaToken);
+  add('ALLOHA_TOKEN_FALLBACKS', _embeddedAllohaTokenFallbacks);
   add('ALLOHA_SECRET_TOKEN', _embeddedAllohaSecretToken);
   add('ALLOHA_PUBLIC_IP', _embeddedAllohaPublicIp);
   add('KP_API_KEY', _embeddedKpApiKey);

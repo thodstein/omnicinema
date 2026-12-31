@@ -120,6 +120,7 @@ jobs:
       OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
       OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
       OMNI_ALLOHA_TOKEN: ${{ secrets.ALLOHA_TOKEN }}
+      OMNI_ALLOHA_TOKEN_FALLBACKS: ${{ secrets.ALLOHA_TOKEN_FALLBACKS }}
       OMNI_ALLOHA_SECRET_TOKEN: ${{ secrets.ALLOHA_SECRET_TOKEN }}
       OMNI_ALLOHA_PUBLIC_IP: ${{ secrets.ALLOHA_PUBLIC_IP }}
       OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
@@ -192,6 +193,7 @@ jobs:
           add_define OMNI_KODIK_TOKEN "${OMNI_KODIK_TOKEN:-}"
           add_define OMNI_COLLAPS_TOKEN "${OMNI_COLLAPS_TOKEN:-}"
           add_define OMNI_ALLOHA_TOKEN "${OMNI_ALLOHA_TOKEN:-}"
+          add_define OMNI_ALLOHA_TOKEN_FALLBACKS "${OMNI_ALLOHA_TOKEN_FALLBACKS:-}"
           add_define OMNI_ALLOHA_SECRET_TOKEN "${OMNI_ALLOHA_SECRET_TOKEN:-}"
           add_define OMNI_ALLOHA_PUBLIC_IP "${OMNI_ALLOHA_PUBLIC_IP:-}"
           add_define OMNI_KP_API_KEY "${OMNI_KP_API_KEY:-}"
@@ -239,6 +241,7 @@ jobs:
       OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
       OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
       OMNI_ALLOHA_TOKEN: ${{ secrets.ALLOHA_TOKEN }}
+      OMNI_ALLOHA_TOKEN_FALLBACKS: ${{ secrets.ALLOHA_TOKEN_FALLBACKS }}
       OMNI_ALLOHA_SECRET_TOKEN: ${{ secrets.ALLOHA_SECRET_TOKEN }}
       OMNI_ALLOHA_PUBLIC_IP: ${{ secrets.ALLOHA_PUBLIC_IP }}
       OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
@@ -266,6 +269,7 @@ jobs:
           if ($env:OMNI_KODIK_TOKEN) { $defines += "--dart-define=OMNI_KODIK_TOKEN=$env:OMNI_KODIK_TOKEN" }
           if ($env:OMNI_COLLAPS_TOKEN) { $defines += "--dart-define=OMNI_COLLAPS_TOKEN=$env:OMNI_COLLAPS_TOKEN" }
           if ($env:OMNI_ALLOHA_TOKEN) { $defines += "--dart-define=OMNI_ALLOHA_TOKEN=$env:OMNI_ALLOHA_TOKEN" }
+          if ($env:OMNI_ALLOHA_TOKEN_FALLBACKS) { $defines += "--dart-define=OMNI_ALLOHA_TOKEN_FALLBACKS=$env:OMNI_ALLOHA_TOKEN_FALLBACKS" }
           if ($env:OMNI_ALLOHA_SECRET_TOKEN) { $defines += "--dart-define=OMNI_ALLOHA_SECRET_TOKEN=$env:OMNI_ALLOHA_SECRET_TOKEN" }
           if ($env:OMNI_ALLOHA_PUBLIC_IP) { $defines += "--dart-define=OMNI_ALLOHA_PUBLIC_IP=$env:OMNI_ALLOHA_PUBLIC_IP" }
           if ($env:OMNI_KP_API_KEY) { $defines += "--dart-define=OMNI_KP_API_KEY=$env:OMNI_KP_API_KEY" }

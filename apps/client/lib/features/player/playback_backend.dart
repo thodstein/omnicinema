@@ -1,5 +1,7 @@
 import 'package:flutter/widgets.dart';
 
+import '../settings/playback_preferences.dart';
+
 /// A selectable audio or subtitle track exposed by a playback backend.
 class MediaTrackInfo {
   const MediaTrackInfo({
@@ -190,6 +192,18 @@ abstract class PlaybackBackend extends ChangeNotifier {
   /// Enables/disables compressed audio passthrough (Dolby/DTS bitstream).
   /// Backends without support keep the default no-op behavior.
   Future<void> setAudioPassthrough(bool enabled) async {}
+
+  /// Updates subtitle rendering style: font size in logical pixels (16..48)
+  /// and background opacity (0..0.9). Backends without support keep the
+  /// default no-op behavior.
+  Future<void> setSubtitleStyle({
+    required double fontSize,
+    required double backgroundOpacity,
+  }) async {}
+
+  /// Changes how video frames are fitted into the surface. Backends without
+  /// support keep the default no-op behavior.
+  Future<void> setVideoFit(VideoFitMode fit) async {}
 
   Future<void> close();
 }

@@ -1172,6 +1172,45 @@ viewporti/Borth (gE/gg/gz) → POST /bnsi/movies/{id}` с браузерными
 - **Остаточные внешние ограничения:** Rezka (`REZKA_COOKIE`/CIS-выход), Collaps/Dailymotion/YouTube без VPN/прокси,
   локальный Docker/arm64-устройство/ATL Windows — без изменений (см. `docs/10_BACKLOG.md`).
 
+### 2026-12-31 — седьмая волна: акцентные палитры, субтитры/кадр, умные полки и новые источники
+
+- **Темы/дизайн:** 5 акцентных палитр (`violet/amber/emerald/crimson/ocean`) с русскими подписями в
+  `ThemeController` + persist `ui.accent_palette`, `OmniTheme.dark/light({accent})`; обогащены компонентные темы
+  (Card/Button/Chip/Input/SegmentedButton/Switch/Slider/Progress/Tooltip/Scrollbar/PopupMenu/SnackBar/Dialog/
+  BottomSheet/Navigation/Divider/ListTile), градиентные кнопки, `buttonGradient`/`surfaceTintGradient`, третий glow
+  и виньетка в `OmniAmbientBackground`, палитра в TV-заставке; выбор в «Оформление → Акцентная палитра»
+  (`appearance-accent-<name>`). Тесты `theme_accent_test.dart` (WCAG AA всех 5 палитр dark/light).
+- **Плеер:** `PlaybackPreferences` (`subtitleFontSize` 16–48, `subtitleBackgroundOpacity` 0–0.9, `VideoFitMode`
+  contain/cover/fill), `PlaybackBackend.setSubtitleStyle`/`setVideoFit`, `MediaKitBackend` (SubtitleViewConfiguration/
+  Video.fit), `PlayerController` применяет при создании backend и открытии потока/файла (плюс публичные сеттеры
+  `setSubtitleStyle`/`setVideoFit` для рантайм-вызовов; настройки из UI вступают в силу при следующем открытии
+  плеера/потока); UI «Субтитры и кадр» в настройках. Тесты `player_settings_rich_test.dart` (7).
+- **Главная/каталог/библиотека:** `CatalogController.similarFor` + полка «Потому что вы смотрели» (skeleton,
+  кэш/инвалидция, Kids не показывает), `MediaPosterCard.rank`/Топ-10, приветствие по времени суток/статистика,
+  поиск/сортировка/сводка/обогащённые карточки в библиотеке, «Случайный тайтл» и чипы активных фильтров в каталоге;
+  исправлен 1px overflow рейла «Похожее». Тесты `home_rich_test.dart` (16).
+- **Источники (Go):** `okru_adapter` (cookie-jar + VK ID autologin stub → `data-options` → HLS/MP4, 20 опций live,
+  HLS 200), `peertube_adapter` (SepiaSearch → instance API → HLS/MP4, live HLS 200), `wikipedia_wikidata`
+  (Wikipedia API + Wikidata SPARQL → описание/жанры/постеры/ID, retry на busy, live PASS), ротация токенов Alloha
+  (`ALLOHA_TOKEN_FALLBACKS`, проброс в .env/GitHub Secrets/workflow/embedded Hub/docker-compose, live fallback PASS);
+  манифест `1.2.0`, asset синхронен. Внешние блокеры: VK Video (логин), Piped/Invidious (бот-защита/нестабильны),
+  Vimeo (CAPTCHA), OMDb (ключ).
+- **Ревью-фиксы (в этой же волне):** `Resolver.cacheKey` включает `profile_type` — standard-кэш больше не отдаёт
+  Kids-выдачу OK.ru/PeerTube/Rutube/HDVB (тест `TestResolverCacheKeySeparatesKidsProfile`); `seriesTitleMatches`
+  понимает `S01E01`/`S1E1`/`1x01` и ведущие нули в русских шаблонах (тест
+  `TestSeriesTitleMatchesCompactSeasonEpisodeFormats`); `okruFlexInt` принимает дробные числа (`1080.0`); исправлены
+  формулировки в доках про применение настроек субтитров/кадра (вступают в силу при следующем открытии плеера/потока,
+  публичные сеттеры — для рантайм-вызовов).
+- **Проверки (локально):** `cd backend; gofmt -l .` пусто; `go vet ./...` PASS; `go test ./... -count=1` PASS
+  (38 пакетов); live `TestLiveOKRu`/`TestLivePeerTube`/`TestLiveWikipediaMetadata`/`TestLiveAlloha`/`TestLiveAllohaFallbackToken`
+  — PASS. Flutter: `dart format` 0 изменений; `flutter analyze --no-pub` 0 issues; `flutter test --no-pub` **302/302
+  PASS**. Root: `node scripts/oc-guard.mjs all` 7/7; prettier/plugin-syntax PASS; `cmp` манифеста OK.
+- **Остаточные риски ревью:** DNS-rebinding через публичные домены (валидация `validateEmbedURL` синтаксическая;
+  нужен dial-guard на уровне транспорта — существующие адаптеры тоже затронуты); ошибка detail-страницы одного
+  кандидата OK.ru/PeerTube может учитываться health-трекером как сбой балансера; лимит опций PeerTube HLS и
+  base-path инстанса; Wikipedia: лимиты длины полей/Retry-After/PosterURL-валидация; UI-настройки субтитров/кадра
+  применяются к плееру при следующем открытии (не горячо).
+
 ## Шаблон записи о закрытии этапа
 
 **Run 18** (`7e0e0d8`, персистентный SQLite-кэш `Resolver`): все job'ы `success`, `auto-latest` и ветка `updates` — build 18.

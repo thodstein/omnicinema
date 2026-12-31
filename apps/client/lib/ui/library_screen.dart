@@ -11,6 +11,8 @@ import 'media_widgets.dart';
 
 enum _LibraryMode { continueWatching, history, favorites, watchLater, statuses }
 
+enum _LibrarySort { newest, title }
+
 /// Full personal library: continue watching, watch history, favorites,
 /// "watch later" and viewing statuses — profile-scoped, offline-first (Drift),
 /// with JSON export/import.
@@ -39,6 +41,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   List<Bookmark> _watchlist = const [];
   List<Bookmark> _statusEntries = const [];
   String _statusFilter = LibraryRepository.statusNone;
+  _LibrarySort _sort = _LibrarySort.newest;
+  String _query = '';
+  final _searchController = TextEditingController();
   bool _loading = true;
   bool _transferBusy = false;
   String? _error;
@@ -47,6 +52,108 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void initState() {
     super.initState();
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  /// Case-insensitive title normalization for search/sort (ё → е).
+  static String _normalizeTitle(String value) =>
+      value.trim().toLowerCase().replaceAll('ё', 'е');
+
+  bool _matchesSearch(String title) {
+    final query = _normalizeTitle(_query);
+    if (query.isEmpty) return true;
+    return _normalizeTitle(title).contains(query);
+  }
+
+  void _resetSearch() {
+    _searchController.clear();
+    if (_query.isEmpty) return;
+    setState(() => _query = '');
+  }
+
+  List<WatchProgressData> _visibleProgress(List<WatchProgressData> entries) {
+    final list = entries
+        .where((entry) => _matchesSearch(entry.title))
+        .toList(growable: false);
+    final sorted = List<WatchProgressData>.of(list);
+    sorted.sort((a, b) {
+      switch (_sort) {
+        case _LibrarySort.title:
+          final byTitle = _normalizeTitle(a.title)
+              .compareTo(_normalizeTitle(b.title));
+          return byTitle != 0 ? byTitle : b.updatedAt.compareTo(a.updatedAt);
+        case _LibrarySort.newest:
+          final byUpdated = b.updatedAt.compareTo(a.updatedAt);
+          return byUpdated != 0
+              ? byUpdated
+              : _normalizeTitle(a.title).compareTo(_normalizeTitle(b.title));
+      }
+    });
+    return sorted;
+  }
+
+  List<Bookmark> _visibleBookmarks(List<Bookmark> entries) {
+    final sorted = entries
+        .where((entry) => _matchesSearch(entry.title))
+        .toList();
+    sorted.sort((a, b) {
+      switch (_sort) {
+        case _LibrarySort.title:
+          final byTitle = _normalizeTitle(a.title)
+              .compareTo(_normalizeTitle(b.title));
+          return byTitle != 0 ? byTitle : b.createdAt.compareTo(a.createdAt);
+        case _LibrarySort.newest:
+          final byCreated = b.createdAt.compareTo(a.createdAt);
+          return byCreated != 0
+              ? byCreated
+              : _normalizeTitle(a.title).compareTo(_normalizeTitle(b.title));
+      }
+    });
+    return sorted;
+  }
+
+  /// Number of distinct titles present anywhere in the library.
+  int get _libraryTitleCount {
+    final ids = <String>{};
+    void collectProgress(List<WatchProgressData> entries) {
+      for (final entry in entries) {
+        if (entry.mediaId.isNotEmpty) ids.add(entry.mediaId);
+      }
+    }
+
+    void collectBookmarks(List<Bookmark> entries) {
+      for (final entry in entries) {
+        if (entry.mediaId.isNotEmpty) ids.add(entry.mediaId);
+      }
+    }
+
+    collectProgress(_continue);
+    collectProgress(_history);
+    collectBookmarks(_favorites);
+    collectBookmarks(_watchlist);
+    collectBookmarks(_statusEntries);
+    return ids.length;
+  }
+
+  static String _titlesWord(int count) {
+    final mod10 = count % 10;
+    final mod100 = count % 100;
+    if (mod10 == 1 && mod100 != 11) return 'тайтл';
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+      return 'тайтла';
+    }
+    return 'тайтлов';
+  }
+
+  String get _summaryText {
+    final total = _libraryTitleCount;
+    return 'В библиотеке: $total ${_titlesWord(total)} • '
+        '${_continue.length} в процессе';
   }
 
   Future<void> _load() async {
@@ -327,6 +434,70 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
             ),
           ),
+          if (!_loading && _libraryTitleCount > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
+              child: Text(
+                _summaryText,
+                key: const ValueKey('library-summary'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('library-search-field'),
+                    controller: _searchController,
+                    onChanged: (value) {
+                      if (value != _query) setState(() => _query = value);
+                    },
+                    textInputAction: TextInputAction.search,
+                    style: theme.textTheme.bodyMedium,
+                    decoration: InputDecoration(
+                      hintText: 'Поиск по названию…',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              key: const ValueKey('library-search-clear'),
+                              tooltip: 'Очистить поиск',
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: _resetSearch,
+                            ),
+                    ),
+                  ),
+                ),
+                PopupMenuButton<_LibrarySort>(
+                  key: const ValueKey('library-sort-menu'),
+                  tooltip: 'Сортировка',
+                  initialValue: _sort,
+                  icon: const Icon(Icons.sort),
+                  onSelected: (value) {
+                    if (value != _sort) setState(() => _sort = value);
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: _LibrarySort.newest,
+                      child: Text('Сначала новые'),
+                    ),
+                    PopupMenuItem(
+                      value: _LibrarySort.title,
+                      child: Text('По названию'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
           if (_loading) const LinearProgressIndicator(minHeight: 2),
           if (_error != null)
             Padding(
@@ -442,6 +613,71 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  /// Empty state shown when the search query filters out every entry of the
+  /// current tab.
+  Widget _searchEmpty(BuildContext context) {
+    final theme = Theme.of(context);
+    final query = _query.trim();
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: theme.colorScheme.surfaceContainerHigh.withValues(
+                    alpha: 0.85,
+                  ),
+                  border: Border.all(
+                    color: theme.colorScheme.outlineVariant.withValues(
+                      alpha: 0.8,
+                    ),
+                  ),
+                ),
+                child: Icon(
+                  Icons.search_off,
+                  size: 30,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Ничего не найдено по запросу',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'По запросу «$query» в этом разделе ничего нет. '
+                'Измените запрос или сбросьте поиск.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                key: const ValueKey('library-search-reset-empty'),
+                onPressed: _resetSearch,
+                icon: const Icon(Icons.restart_alt),
+                label: const Text('Сбросить'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildProgressList(
     BuildContext context, {
     required List<WatchProgressData> entries,
@@ -461,12 +697,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
         subtitle: emptySubtitle,
       );
     }
+    final visible = _visibleProgress(entries);
+    if (visible.isEmpty) return _searchEmpty(context);
+    final theme = Theme.of(context);
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-      itemCount: entries.length,
+      itemCount: visible.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
-        final entry = entries[index];
+        final entry = visible[index];
         final card = _cardFromProgress(entry);
         final progress = entry.durationMs > 0
             ? (entry.positionMs / entry.durationMs).clamp(0.0, 1.0)
@@ -486,20 +725,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ];
         return Card(
           key: ValueKey('library-progress-${entry.key}'),
+          clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: () => unawaited(_openProgress(entry)),
             child: Padding(
               padding: const EdgeInsets.all(10),
               child: Row(
                 children: [
-                  PosterArtwork(
-                    card: card,
-                    width: 56,
-                    height: 84,
-                    radius: 10,
-                    showRating: false,
-                    showAgeBadge: false,
-                  ),
+                  _libraryPoster(context, card),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -509,19 +742,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           entry.title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleSmall,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           parts.join(' • '),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                              ),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
                         if (progress > 0) ...[
                           const SizedBox(height: 8),
@@ -529,21 +761,53 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             borderRadius: BorderRadius.circular(4),
                             child: LinearProgressIndicator(
                               value: progress,
-                              minHeight: 4,
+                              minHeight: 5,
+                              backgroundColor:
+                                  theme.colorScheme.surfaceContainerHighest,
                             ),
                           ),
                         ],
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Удалить из истории',
-                    onPressed: () => unawaited(_removeProgress(entry)),
-                    icon: const Icon(Icons.close),
-                  ),
-                  Icon(
-                    Icons.play_circle_fill,
-                    color: Theme.of(context).colorScheme.primary,
+                  const SizedBox(width: 4),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: theme.colorScheme.primary,
+                          boxShadow: [
+                            BoxShadow(
+                              color: theme.colorScheme.primary.withValues(
+                                alpha: 0.35,
+                              ),
+                              blurRadius: 10,
+                              offset: const Offset(0, 3),
+                            ),
+                          ],
+                        ),
+                        child: Icon(
+                          Icons.play_arrow_rounded,
+                          size: 22,
+                          color: theme.colorScheme.onPrimary,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Удалить из истории',
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 40,
+                          minHeight: 40,
+                        ),
+                        onPressed: () => unawaited(_removeProgress(entry)),
+                        icon: const Icon(Icons.close, size: 20),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -551,6 +815,35 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
         );
       },
+    );
+  }
+
+  /// Poster with a subtle themed frame/glow shared by library cards.
+  Widget _libraryPoster(BuildContext context, MediaCard card) {
+    final theme = Theme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: theme.colorScheme.primary.withValues(alpha: 0.35),
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: theme.colorScheme.primary.withValues(alpha: 0.22),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: PosterArtwork(
+        card: card,
+        width: 56,
+        height: 84,
+        radius: 10,
+        showRating: false,
+        showAgeBadge: false,
+      ),
     );
   }
 
@@ -569,14 +862,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
             '«Просмотрено» или «Брошено» — они появятся здесь.',
       );
     }
+    final searched = _visibleBookmarks(_statusEntries);
+    if (searched.isEmpty) return _searchEmpty(context);
     final filtered = _statusFilter.isEmpty
-        ? _statusEntries
-        : _statusEntries
+        ? searched
+        : searched
               .where((entry) => entry.status == _statusFilter)
               .toList(growable: false);
     final counts = <String, int>{
       for (final status in LibraryRepository.statusValues)
-        status: _statusEntries.where((e) => e.status == status).length,
+        status: searched.where((e) => e.status == status).length,
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -589,7 +884,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             children: [
               ChoiceChip(
                 key: const ValueKey('library-status-filter-all'),
-                label: Text('Все (${_statusEntries.length})'),
+                label: Text('Все (${searched.length})'),
                 selected: _statusFilter.isEmpty,
                 onSelected: (_) => setState(
                   () => _statusFilter = LibraryRepository.statusNone,
@@ -650,13 +945,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
         subtitle: emptySubtitle,
       );
     }
+    final visible = _visibleBookmarks(entries);
+    if (visible.isEmpty) return _searchEmpty(context);
     final theme = Theme.of(context);
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-      itemCount: entries.length,
+      itemCount: visible.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, index) =>
-          _bookmarkCard(context, entries[index], theme: theme, emptyHint: true),
+          _bookmarkCard(context, visible[index], theme: theme, emptyHint: true),
     );
   }
 
@@ -670,20 +967,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final statusLabel = LibraryRepository.statusLabel(entry.status);
     return Card(
       key: ValueKey('library-bookmark-${entry.key}'),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => unawaited(_openBookmark(entry)),
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Row(
             children: [
-              PosterArtwork(
-                card: card,
-                width: 56,
-                height: 84,
-                radius: 10,
-                showRating: false,
-                showAgeBadge: false,
-              ),
+              _libraryPoster(context, card),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

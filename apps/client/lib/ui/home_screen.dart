@@ -51,10 +51,14 @@ class HomeScreen extends StatefulWidget {
     this.playerControllerBuilder,
     this.playbackPreferencesStore,
     this.tvPreferences,
+    this.clock,
   });
 
   final VoidCallback onOpenSettings;
   final PlaybackPreferencesStore? playbackPreferencesStore;
+
+  /// Optional clock override used for the time-of-day greeting (tests/DI).
+  final DateTime Function()? clock;
 
   /// Shared TV/10-foot preferences (home row order/visibility); when omitted
   /// the screen uses an in-memory default controller.
@@ -91,6 +95,11 @@ class _HomeScreenState extends State<HomeScreen> {
   int _hiddenVaultTaps = 0;
   Timer? _hiddenVaultTimer;
   TvPreferencesController? _ownedTvPrefs;
+  List<MediaCard> _becauseYouWatched = const [];
+  bool _becauseYouWatchedLoading = false;
+  String _becauseYouWatchedSeedTitle = '';
+  int _similarLoadSeq = 0;
+  bool _lastCatalogConnected = false;
 
   TvPreferencesController get _tvPrefs =>
       widget.tvPreferences ?? _ownedTvPrefs!;
@@ -127,6 +136,7 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     widget.catalogController?.addListener(_onCatalogChanged);
     _libraryProfile = widget.catalogController?.profileType ?? 'standard';
+    _lastCatalogConnected = widget.catalogController?.connected ?? false;
     _bindTvPreferences();
     unawaited(_reloadLibrary());
   }
@@ -158,6 +168,8 @@ class _HomeScreenState extends State<HomeScreen> {
       oldWidget.catalogController?.removeListener(_onCatalogChanged);
       widget.catalogController?.addListener(_onCatalogChanged);
       _libraryProfile = widget.catalogController?.profileType ?? 'standard';
+      _lastCatalogConnected = widget.catalogController?.connected ?? false;
+      _resetBecauseYouWatched();
       unawaited(_reloadLibrary());
     }
     if (oldWidget.library != widget.library) {
@@ -172,6 +184,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _similarLoadSeq++;
     widget.catalogController?.removeListener(_onCatalogChanged);
     widget.tvPreferences?.removeListener(_onTvPrefsChanged);
     _ownedTvPrefs?.removeListener(_onTvPrefsChanged);
@@ -248,22 +261,59 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onCatalogChanged() {
-    final profile = widget.catalogController?.profileType ?? 'standard';
+    final catalog = widget.catalogController;
+    final profile = catalog?.profileType ?? 'standard';
+    final connected = catalog?.connected ?? false;
+    final connectionChanged = _lastCatalogConnected != connected;
+    _lastCatalogConnected = connected;
     if (profile != _libraryProfile) {
       _libraryProfile = profile;
       unawaited(_reloadLibrary());
       unawaited(widget.downloads?.setProfile(profile) ?? Future<void>.value());
+    } else if (connectionChanged) {
+      if (connected) {
+        unawaited(_reloadLibrary());
+      } else {
+        _resetBecauseYouWatched();
+      }
     }
   }
 
   int _libraryLoadSeq = 0;
 
+  /// Drops the "Потому что вы смотрели" shelf and invalidates in-flight loads.
+  void _resetBecauseYouWatched() {
+    _similarLoadSeq++;
+    if (_becauseYouWatched.isEmpty &&
+        !_becauseYouWatchedLoading &&
+        _becauseYouWatchedSeedTitle.isEmpty) {
+      return;
+    }
+    if (!mounted) {
+      _becauseYouWatched = const [];
+      _becauseYouWatchedLoading = false;
+      _becauseYouWatchedSeedTitle = '';
+      return;
+    }
+    setState(() {
+      _becauseYouWatched = const [];
+      _becauseYouWatchedLoading = false;
+      _becauseYouWatchedSeedTitle = '';
+    });
+  }
+
   Future<void> _reloadLibrary() async {
     final library = widget.library;
-    final profile = widget.catalogController?.profileType ?? _libraryProfile;
+    final catalog = widget.catalogController;
+    final profile = catalog?.profileType ?? _libraryProfile;
     _libraryProfile = profile;
+    _lastCatalogConnected = catalog?.connected ?? _lastCatalogConnected;
     final seq = ++_libraryLoadSeq;
-    if (library == null) return;
+    if (library == null) {
+      _resetBecauseYouWatched();
+      return;
+    }
+    _similarLoadSeq++;
     if (mounted) {
       setState(() {
         _libraryLoading = true;
@@ -273,6 +323,9 @@ class _HomeScreenState extends State<HomeScreen> {
         _bookmarks = const [];
         _watchlist = const [];
         _searchHistory = const [];
+        _becauseYouWatched = const [];
+        _becauseYouWatchedLoading = false;
+        _becauseYouWatchedSeedTitle = '';
       });
     }
     try {
@@ -301,11 +354,76 @@ class _HomeScreenState extends State<HomeScreen> {
         _searchHistory = searches;
         _libraryLoading = false;
       });
+      if (progress.isNotEmpty) {
+        await _loadBecauseYouWatched(progress.first, profile);
+      }
     } catch (_) {
       if (mounted && seq == _libraryLoadSeq) {
         setState(() => _libraryLoading = false);
       }
     }
+  }
+
+  /// Loads "Потому что вы смотрели" for the most recently watched title.
+  ///
+  /// Runs only in the standard profile with an active Hub connection; stale
+  /// responses are dropped via [_similarLoadSeq] and profile checks.
+  Future<void> _loadBecauseYouWatched(
+    WatchProgressData seed,
+    String profile,
+  ) async {
+    final catalog = widget.catalogController;
+    final seq = ++_similarLoadSeq;
+    if (catalog == null ||
+        !catalog.connected ||
+        profile != 'standard' ||
+        catalog.profileType != 'standard' ||
+        _kidsMode) {
+      if (!mounted) return;
+      setState(() {
+        _becauseYouWatched = const [];
+        _becauseYouWatchedLoading = false;
+        _becauseYouWatchedSeedTitle = '';
+      });
+      return;
+    }
+    final seedCard = _cardFromProgress(seed);
+    if (!mounted) return;
+    setState(() {
+      _becauseYouWatched = const [];
+      _becauseYouWatchedLoading = true;
+      _becauseYouWatchedSeedTitle = seed.title;
+    });
+    final items = await catalog.similarFor(seedCard, limit: 12);
+    if (!mounted || seq != _similarLoadSeq) return;
+    if (!catalog.connected || catalog.profileType != 'standard' || _kidsMode) {
+      setState(() {
+        _becauseYouWatched = const [];
+        _becauseYouWatchedLoading = false;
+        _becauseYouWatchedSeedTitle = '';
+      });
+      return;
+    }
+    // Never duplicate titles already shown in "Продолжить просмотр" or the
+    // seed card itself.
+    final seen = <String>{seedCard.id};
+    for (final entry in _continueWatching) {
+      if (entry.mediaId.isNotEmpty) seen.add(entry.mediaId);
+    }
+    final filtered = items
+        .where((card) => card.id.isNotEmpty && seen.add(card.id))
+        .toList(growable: false);
+    setState(() {
+      if (filtered.isEmpty) {
+        _becauseYouWatched = const [];
+        _becauseYouWatchedLoading = false;
+        _becauseYouWatchedSeedTitle = '';
+      } else {
+        _becauseYouWatched = filtered;
+        _becauseYouWatchedLoading = false;
+        _becauseYouWatchedSeedTitle = seed.title;
+      }
+    });
   }
 
   Future<void> _submitSearch(String raw, CatalogController c) async {
@@ -755,11 +873,24 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           const SizedBox(height: 6),
                           Text(
+                            _homeGreeting(),
+                            key: const ValueKey('home-greeting'),
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
                             _kidsMode ? 'Только безопасный контент для детей.' : 'Каталог, поиск, источники и плеер — всё в одном приложении.',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
                           ),
+                          if (c.connected) ...[
+                            const SizedBox(height: 6),
+                            _buildCatalogStats(context, c),
+                          ],
                         ],
                       ),
                     ),
@@ -852,6 +983,60 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
         ],
       ),
+    );
+  }
+
+  /// Time-of-day greeting (Russian) shown in the home header.
+  String _homeGreeting() {
+    final now = (widget.clock ?? DateTime.now)();
+    final hour = now.hour;
+    if (hour >= 5 && hour < 12) return 'Доброе утро!';
+    if (hour >= 12 && hour < 18) return 'Добрый день!';
+    if (hour >= 18 && hour < 23) return 'Добрый вечер!';
+    return 'Доброй ночи!';
+  }
+
+  /// Compact catalog statistics line under the header ("В каталоге: N …").
+  Widget _buildCatalogStats(BuildContext context, CatalogController c) {
+    final theme = Theme.of(context);
+    final ids = <String>{};
+    for (final shelf in c.shelves) {
+      for (final card in shelf.items) {
+        if (card.id.isNotEmpty) ids.add(card.id);
+      }
+    }
+    final String text;
+    if (c.loading && c.shelves.isEmpty) {
+      text = 'Загружаем каталог…';
+    } else if (ids.isEmpty) {
+      text = 'В каталоге пока нет тайтлов';
+    } else {
+      final titles = ids.length;
+      final shelves = c.shelves.length;
+      text =
+          'В каталоге: $titles ${_pluralRu(titles, 'тайтл', 'тайтла', 'тайтлов')}'
+          '${shelves > 1 ? ' • $shelves ${_pluralRu(shelves, 'витрина', 'витрины', 'витрин')}' : ''}';
+    }
+    return Row(
+      key: const ValueKey('home-catalog-stats'),
+      children: [
+        Icon(
+          Icons.auto_awesome_outlined,
+          size: 14,
+          color: theme.colorScheme.secondary,
+        ),
+        const SizedBox(width: 5),
+        Expanded(
+          child: Text(
+            text,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1416,6 +1601,9 @@ class _HomeScreenState extends State<HomeScreen> {
         case TvHomeRow.continueWatching:
           if (library != null && _continueWatching.isNotEmpty) {
             out.add(_buildContinueSection(context));
+            if (_becauseYouWatchedLoading || _becauseYouWatched.isNotEmpty) {
+              out.add(_buildBecauseYouWatchedSection(context));
+            }
           }
         case TvHomeRow.favorites:
           if (library != null && _bookmarks.isNotEmpty) {
@@ -1482,6 +1670,65 @@ class _HomeScreenState extends State<HomeScreen> {
               },
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  /// "Потому что вы смотрели" rail based on the last continued title.
+  ///
+  /// Hidden entirely when the Hub returns nothing or fails; while loading a
+  /// poster skeleton keeps the layout stable.
+  Widget _buildBecauseYouWatchedSection(BuildContext context) {
+    const cardWidth = 138.0;
+    const artworkHeight = 200.0;
+    const railHeight = artworkHeight + 82;
+    final loading = _becauseYouWatchedLoading;
+    final hasItems = !loading && _becauseYouWatched.isNotEmpty;
+    return Padding(
+      key: const ValueKey('because-you-watched-section'),
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeader(
+            key: const ValueKey('because-you-watched-header'),
+            title: 'Потому что вы смотрели',
+            subtitle: _becauseYouWatchedSeedTitle,
+            actionLabel: hasItems ? 'Все' : null,
+            onAction: hasItems
+                ? () =>
+                      _openBrowse('Потому что вы смотрели', _becauseYouWatched)
+                : null,
+          ),
+          const SizedBox(height: 10),
+          if (loading)
+            const ShelfSkeleton(
+              count: 4,
+              cardWidth: cardWidth,
+              artworkHeight: artworkHeight,
+            )
+          else
+            SizedBox(
+              height: railHeight,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _becauseYouWatched.length,
+                separatorBuilder: (_, _) =>
+                    const SizedBox(width: OmniTheme.shelfGap),
+                itemBuilder: (context, index) {
+                  final card = _becauseYouWatched[index];
+                  return MediaPosterCard(
+                    key: ValueKey('because-${card.id}'),
+                    card: card,
+                    width: cardWidth,
+                    artworkHeight: artworkHeight,
+                    meta: _cardMeta(card),
+                    onTap: () => unawaited(_openCard(card)),
+                  );
+                },
+              ),
+            ),
         ],
       ),
     );
@@ -1564,6 +1811,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final cardWidth = _kidsMode ? 176.0 : 142.0;
     final artworkHeight = cardWidth * 1.45;
     final railHeight = artworkHeight + 82;
+    // "Топ-10" numbers go to the `trending` shelf, or to the first shelf when
+    // the Hub has no trending shelf.
+    final rankedShelfId = c.shelves.any((shelf) => shelf.id == 'trending')
+        ? 'trending'
+        : c.shelves.first.id;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1574,8 +1826,11 @@ class _HomeScreenState extends State<HomeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SectionHeader(
+                  key: ValueKey('home-shelf-${shelf.id}'),
                   title: shelf.title,
-                  subtitle: '${shelf.items.length} тайтлов',
+                  subtitle: shelf.id == rankedShelfId && shelf.items.length > 10
+                      ? 'Топ-10 • ${shelf.items.length} тайтлов'
+                      : '${shelf.items.length} тайтлов',
                   actionLabel: shelf.items.length > 4 ? 'Все' : null,
                   onAction: shelf.items.length > 4
                       ? () => _openBrowse(shelf.title, shelf.items)
@@ -1591,12 +1846,17 @@ class _HomeScreenState extends State<HomeScreen> {
                         const SizedBox(width: OmniTheme.shelfGap),
                     itemBuilder: (context, index) {
                       final card = shelf.items[index];
+                      final rank = shelf.id == rankedShelfId && index < 10
+                          ? index + 1
+                          : null;
                       return MediaPosterCard(
+                        key: ValueKey('shelf-${shelf.id}-$index-${card.id}'),
                         card: card,
                         width: cardWidth,
                         artworkHeight: artworkHeight,
                         meta: _cardMeta(card),
                         titleMaxLines: 2,
+                        rank: rank,
                         onTap: () => unawaited(_openCard(card)),
                       );
                     },
@@ -1747,6 +2007,16 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
   }
+}
+
+/// Russian plural form picker: 1 тайтл, 2 тайтла, 5 тайтлов.
+String _pluralRu(int count, String one, String few, String many) {
+  final abs = count.abs();
+  final mod10 = abs % 10;
+  final mod100 = abs % 100;
+  if (mod10 == 1 && mod100 != 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
 }
 
 class _CardSheet extends StatefulWidget {
@@ -2388,7 +2658,7 @@ class _CardSheetState extends State<_CardSheet> {
                   SectionHeader(title: 'Похожее'),
                   const SizedBox(height: 10),
                   SizedBox(
-                    height: 226,
+                    height: 232,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: controller.related.length,

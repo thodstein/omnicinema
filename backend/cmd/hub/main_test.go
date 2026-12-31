@@ -274,3 +274,68 @@ func TestIsolatedTrackerNamesAndManifestNamespace(t *testing.T) {
 		t.Fatalf("namespace must change with manifest content: %q vs %q", nsA, nsB)
 	}
 }
+
+func TestBuildProvidersRegistersWikipedia(t *testing.T) {
+	split, err := transport.New("", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer split.CloseIdleConnections()
+	m := &manifest.Manifest{
+		MetadataProviders: manifest.MetadataProviders{
+			MoviesAndSeries: []manifest.MetadataProvider{
+				{
+					ID: "wikipedia_wikidata", Priority: 8, Enabled: true,
+					BaseURL:     "https://ru.wikipedia.org",
+					WikidataURL: "https://query.wikidata.org/sparql",
+					Language:    "ru",
+				},
+			},
+		},
+	}
+	ids := func(providers []catalog.Provider) map[string]bool {
+		out := map[string]bool{}
+		for _, p := range providers {
+			out[p.ID()] = true
+		}
+		return out
+	}
+	got := ids(buildProviders(config.Config{}, m, split, zap.NewNop()))
+	if !got["wikipedia_wikidata"] {
+		t.Fatalf("wikipedia_wikidata provider must be registered: %v", got)
+	}
+	// Missing Wikidata SPARQL endpoint must skip the provider instead of
+	// registering a broken client.
+	m.MetadataProviders.MoviesAndSeries[0].WikidataURL = ""
+	got = ids(buildProviders(config.Config{}, m, split, zap.NewNop()))
+	if got["wikipedia_wikidata"] {
+		t.Fatalf("wikipedia_wikidata without wikidata_sparql_url must be skipped: %v", got)
+	}
+}
+
+func TestAllohaTokenEnvHelpers(t *testing.T) {
+	t.Setenv("CUSTOM_ALLOHA_FALLBACKS", " fallback-b, fallback-a ,,fallback-b ")
+	got := envList("CUSTOM_ALLOHA_FALLBACKS", []string{"ignored"})
+	if len(got) != 2 || got[0] != "fallback-b" || got[1] != "fallback-a" {
+		t.Fatalf("envList = %v", got)
+	}
+	if got := envList("UNSET_ALLOHA_FALLBACKS", []string{"x", " y "}); len(got) != 2 || got[0] != "x" || got[1] != "y" {
+		t.Fatalf("envList fallback = %v", got)
+	}
+	tokens := mergeTokens("primary", []string{"primary", " second ", "", "second"})
+	if len(tokens) != 2 || tokens[0] != "primary" || tokens[1] != "second" {
+		t.Fatalf("mergeTokens = %v", tokens)
+	}
+	if tokens := mergeTokens("", nil); len(tokens) != 0 {
+		t.Fatalf("mergeTokens empty = %v", tokens)
+	}
+	cfg := config.FromLookup(func(key string) string {
+		if key == "ALLOHA_TOKEN_FALLBACKS" {
+			return "one, two"
+		}
+		return ""
+	})
+	if len(cfg.AllohaTokenFallbacks) != 2 || cfg.AllohaTokenFallbacks[1] != "two" {
+		t.Fatalf("config fallbacks = %v", cfg.AllohaTokenFallbacks)
+	}
+}

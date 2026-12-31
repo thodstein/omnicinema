@@ -278,6 +278,86 @@ func TestLiveRutube(t *testing.T) {
 	probeLiveStream(seriesCtx, t, seriesOptions[0])
 }
 
+func TestLiveOKRu(t *testing.T) {
+	baseURL := os.Getenv("OMNICINEMA_LIVE_OKRU_BASE")
+	if baseURL == "" {
+		t.Skip("OMNICINEMA_LIVE_OKRU_BASE не задан")
+	}
+	title := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_OKRU_TITLE"))
+	if title == "" {
+		title = "Дюна"
+	}
+	year, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_OKRU_YEAR")))
+	if year == 0 && title == "Дюна" {
+		year = 1984
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	adapter := NewOKRu(baseURL, "okru_adapter", liveClient(20*time.Second))
+	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{
+		Title: title, Year: year, Category: "movies",
+	})
+	if err != nil {
+		t.Fatalf("OK.ru live: %v", err)
+	}
+	if len(options) == 0 {
+		t.Fatal("OK.ru live: no options")
+	}
+	t.Logf("OK.ru live OK: %d options, first=%s %s", len(options), options[0].Quality, options[0].SourceType)
+	probeLiveStream(ctx, t, options[0])
+}
+
+func TestLivePeerTube(t *testing.T) {
+	baseURL := os.Getenv("OMNICINEMA_LIVE_PEERTUBE_BASE")
+	if baseURL == "" {
+		t.Skip("OMNICINEMA_LIVE_PEERTUBE_BASE не задан")
+	}
+	title := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_PEERTUBE_TITLE"))
+	if title == "" {
+		title = "Tagged - Canadian Documentary"
+	}
+	year, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_PEERTUBE_YEAR")))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	adapter := NewPeerTube(baseURL, "peertube_adapter", liveClient(25*time.Second))
+	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{
+		Title: title, Year: year, Category: "movies",
+	})
+	if err != nil {
+		t.Fatalf("PeerTube live: %v", err)
+	}
+	if len(options) == 0 {
+		t.Fatal("PeerTube live: no options")
+	}
+	t.Logf("PeerTube live OK: %d options, first=%s %s", len(options), options[0].Quality, options[0].SourceType)
+	probeLiveStream(ctx, t, options[0])
+}
+
+func TestLiveAllohaFallbackToken(t *testing.T) {
+	baseURL := os.Getenv("OMNICINEMA_LIVE_ALLOHA_BASE")
+	fallbacks := strings.TrimSpace(os.Getenv("ALLOHA_TOKEN_FALLBACKS"))
+	if baseURL == "" || fallbacks == "" {
+		t.Skip("OMNICINEMA_LIVE_ALLOHA_BASE/ALLOHA_TOKEN_FALLBACKS не заданы")
+	}
+	tokens := []string{"invalid-token-for-rotation"}
+	for _, part := range strings.Split(fallbacks, ",") {
+		if token := strings.TrimSpace(part); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	adapter := NewAllohaWithTokens(baseURL, "", tokens, "", "", "alloha_adapter", liveClient(15*time.Second))
+	item, err := adapter.findItem(ctx, streams.ResolveRequest{Title: "Дюна", Year: 2021})
+	if err != nil {
+		t.Fatalf("Alloha live fallback rotation: %v", err)
+	}
+	if item == nil || item.Token == "" || item.Name == "" {
+		t.Fatalf("Alloha live fallback rotation empty item: %+v", item)
+	}
+	t.Logf("Alloha live fallback rotation OK: %s (%d), translations=%d", item.Name, item.Year, len(item.Translations))
+}
+
 // probeLiveStream verifies that a resolved stream URL is actually playable by
 // the client: a short ranged GET with the returned playback headers must
 // answer 200/206 (HLS manifests and direct MP4 segments alike).

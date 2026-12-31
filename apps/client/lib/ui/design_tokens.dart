@@ -33,6 +33,30 @@ class OmniRadii {
   static const double pill = 999;
 }
 
+/// Seed colors of the accent palettes (`OmniAccentPalette`).
+///
+/// Each seed feeds [ColorScheme.fromSeed] and identifies the palette in the
+/// settings swatches. Keep in sync with the concrete dark/light schemes in
+/// `theme.dart`.
+class OmniAccentSeeds {
+  OmniAccentSeeds._();
+
+  /// Default violet brand seed ("домашний кинотеатр").
+  static const Color violet = Color(0xFF7C5CFF);
+
+  /// Warm gold/amber seed.
+  static const Color amber = Color(0xFFFFC857);
+
+  /// Mint/emerald seed.
+  static const Color emerald = Color(0xFF3DDC97);
+
+  /// Ruby/rose seed.
+  static const Color crimson = Color(0xFFFF5C7A);
+
+  /// Sky blue/ocean seed.
+  static const Color ocean = Color(0xFF38B6FF);
+}
+
 /// Motion tokens: short, quiet transitions that never fight the video.
 class OmniMotion {
   OmniMotion._();

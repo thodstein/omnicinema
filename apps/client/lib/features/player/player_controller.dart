@@ -406,6 +406,9 @@ class PlayerController extends ChangeNotifier {
     if (_primary != null) return _primary!;
     final backend = _backendFactory();
     _primary = backend;
+    // Apply the loaded preferences before the first open; hooks run
+    // synchronously up to their first await and must never block playback.
+    unawaited(_applyPlaybackAppearance(backend));
     backend.addListener(_onPrimaryChanged);
     return backend;
   }
@@ -424,6 +427,34 @@ class PlayerController extends ChangeNotifier {
     return _ownedResolver ??= createDefaultVoiceTrackResolver(
       client: api.client,
     );
+  }
+
+  /// Pushes the persisted subtitle style and video fit mode to [backend].
+  /// Both hooks are invoked before the first await so callers may fire this
+  /// synchronously before open; failures never block playback.
+  Future<void> _applyPlaybackAppearance(PlaybackBackend backend) async {
+    final prefs = playbackPreferences;
+    Future<void>? styleFuture;
+    Future<void>? fitFuture;
+    try {
+      styleFuture = backend.setSubtitleStyle(
+        fontSize: prefs.subtitleFontSize,
+        backgroundOpacity: prefs.subtitleBackgroundOpacity,
+      );
+    } catch (_) {}
+    try {
+      fitFuture = backend.setVideoFit(prefs.videoFit);
+    } catch (_) {}
+    if (styleFuture != null) {
+      try {
+        await styleFuture;
+      } catch (_) {}
+    }
+    if (fitFuture != null) {
+      try {
+        await fitFuture;
+      } catch (_) {}
+    }
   }
 
   /// Currently active video surface (view layer wraps it in AspectRatio etc.).
@@ -613,6 +644,7 @@ class PlayerController extends ChangeNotifier {
         title: request?.card.title,
       );
       if (gen != _openGeneration) return;
+      await _applyPlaybackAppearance(backend);
       try {
         await backend.setAudioPassthrough(playbackPreferences.audioPassthrough);
       } catch (_) {}
@@ -729,6 +761,7 @@ class PlayerController extends ChangeNotifier {
     }
     if (seq != _sourceSeq || gen != _openGeneration) return;
     preparing = false;
+    await _applyPlaybackAppearance(backend);
     try {
       await backend.setAudioPassthrough(playbackPreferences.audioPassthrough);
       await backend.setVolume(_effectivePrimaryVolume());
@@ -2218,6 +2251,47 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {}
     try {
       await _primary?.setAudioPassthrough(enabled);
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Updates subtitle font size and/or background opacity, clamps values to
+  /// the supported ranges, persists them and pushes to the active backend.
+  Future<void> setSubtitleStyle({
+    double? fontSize,
+    double? backgroundOpacity,
+  }) async {
+    final nextFontSize = PlaybackPreferences.clampSubtitleFontSize(
+      fontSize ?? playbackPreferences.subtitleFontSize,
+    );
+    final nextOpacity = PlaybackPreferences.clampSubtitleBackgroundOpacity(
+      backgroundOpacity ?? playbackPreferences.subtitleBackgroundOpacity,
+    );
+    playbackPreferences = playbackPreferences.copyWith(
+      subtitleFontSize: nextFontSize,
+      subtitleBackgroundOpacity: nextOpacity,
+    );
+    try {
+      await _playbackPreferences.save(playbackPreferences);
+    } catch (_) {}
+    try {
+      await _primary?.setSubtitleStyle(
+        fontSize: nextFontSize,
+        backgroundOpacity: nextOpacity,
+      );
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Updates the video frame fit mode, persists it and pushes it to the
+  /// active backend.
+  Future<void> setVideoFit(VideoFitMode fit) async {
+    playbackPreferences = playbackPreferences.copyWith(videoFit: fit);
+    try {
+      await _playbackPreferences.save(playbackPreferences);
+    } catch (_) {}
+    try {
+      await _primary?.setVideoFit(fit);
     } catch (_) {}
     if (!_disposed) notifyListeners();
   }

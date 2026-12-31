@@ -41,6 +41,29 @@ func TestValidateEmbedURL(t *testing.T) {
 	}
 }
 
+func TestSeriesTitleMatchesCompactSeasonEpisodeFormats(t *testing.T) {
+	cases := []struct {
+		title   string
+		season  int
+		episode int
+		want    bool
+	}{
+		{"Show S01E01", 1, 1, true},
+		{"Show - S1E1 (2020)", 1, 1, true},
+		{"Show 1x01", 1, 1, true},
+		{"Шоу 01 сезон 01 серия", 1, 1, true},
+		{"Шоу 1 сезон 2 серия", 1, 1, false},
+		{"Show S02E03", 1, 1, false},
+		{"Show without markers", 1, 1, false},
+	}
+	for _, tc := range cases {
+		got := seriesTitleMatches(tc.title, streams.ResolveRequest{Title: "Show", OriginalTitle: "Шоу"}, tc.season, tc.episode)
+		if got != tc.want {
+			t.Fatalf("seriesTitleMatches(%q, s%d e%d) = %v, want %v", tc.title, tc.season, tc.episode, got, tc.want)
+		}
+	}
+}
+
 func TestRedirectValidatingClientRejectsPrivateHop(t *testing.T) {
 	base := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		header := make(http.Header)

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../settings/playback_preferences.dart';
 import 'mpv_chapters.dart';
 import 'mpv_chapters_observer.dart';
 import 'mpv_fps.dart';
@@ -37,6 +38,10 @@ class MediaKitBackend extends PlaybackBackend {
   double _estimatedFps = 0;
   double _containerFps = 0;
   bool _audioPassthrough = false;
+  double _subtitleFontSize = PlaybackPreferences.defaultSubtitleFontSize;
+  double _subtitleBackgroundOpacity =
+      PlaybackPreferences.defaultSubtitleBackgroundOpacity;
+  VideoFitMode _videoFit = VideoFitMode.contain;
 
   @override
   PlaybackSnapshot get snapshot => _snapshot;
@@ -156,23 +161,48 @@ class MediaKitBackend extends PlaybackBackend {
   Widget buildVideoSurface(BuildContext context) {
     final controller = _videoController;
     if (controller == null) return const SizedBox.shrink();
+    final fit = switch (_videoFit) {
+      VideoFitMode.contain => BoxFit.contain,
+      VideoFitMode.cover => BoxFit.cover,
+      VideoFitMode.fill => BoxFit.fill,
+    };
+    final subtitleBackground = _subtitleBackgroundOpacity <= 0
+        ? Colors.transparent
+        : Colors.black.withValues(alpha: _subtitleBackgroundOpacity);
     return Video(
       controller: controller,
       controls: NoVideoControls,
-      fit: BoxFit.contain,
+      fit: fit,
       fill: Colors.black,
       wakelock: true,
-      subtitleViewConfiguration: const SubtitleViewConfiguration(
+      subtitleViewConfiguration: SubtitleViewConfiguration(
         style: TextStyle(
           height: 1.35,
-          fontSize: 30,
+          fontSize: _subtitleFontSize,
           color: Colors.white,
           fontWeight: FontWeight.w600,
-          backgroundColor: Color(0x99000000),
+          backgroundColor: subtitleBackground,
         ),
-        padding: EdgeInsets.fromLTRB(24, 0, 24, 36),
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 36),
       ),
     );
+  }
+
+  @override
+  Future<void> setSubtitleStyle({
+    required double fontSize,
+    required double backgroundOpacity,
+  }) async {
+    _subtitleFontSize = PlaybackPreferences.clampSubtitleFontSize(fontSize);
+    _subtitleBackgroundOpacity =
+        PlaybackPreferences.clampSubtitleBackgroundOpacity(backgroundOpacity);
+    if (!_closed) notifyListeners();
+  }
+
+  @override
+  Future<void> setVideoFit(VideoFitMode fit) async {
+    _videoFit = fit;
+    if (!_closed) notifyListeners();
   }
 
   @override

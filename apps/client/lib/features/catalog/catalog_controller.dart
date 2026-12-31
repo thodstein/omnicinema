@@ -64,6 +64,10 @@ class CatalogController extends ChangeNotifier {
   int _resolveSeq = 0;
   int _similarSeq = 0;
 
+  final Map<String, List<MediaCard>> _similarCache =
+      <String, List<MediaCard>>{};
+  int _similarCacheEpoch = 0;
+
   bool get connected => _hub.settings.hasConnection;
 
   bool get selectedNeedsLocalization {
@@ -89,6 +93,7 @@ class CatalogController extends ChangeNotifier {
     if (base == _lastBase && token == _lastToken) return;
     _lastBase = base;
     _lastToken = token;
+    _invalidateSimilarCache();
     if (connected) {
       loadHome();
       if (searchQuery.trim().isNotEmpty) search(searchQuery);
@@ -107,6 +112,7 @@ class CatalogController extends ChangeNotifier {
   Future<void> setProfile(String value) async {
     if (value == profileType) return;
     profileType = value;
+    _invalidateSimilarCache();
     notifyListeners();
     await loadHome();
     if (searchQuery.trim().isNotEmpty) {
@@ -278,6 +284,62 @@ class CatalogController extends ChangeNotifier {
         resolving = false;
         notifyListeners();
       }
+    }
+  }
+
+  void _invalidateSimilarCache() {
+    _similarCache.clear();
+    _similarCacheEpoch++;
+  }
+
+  /// Recommendations for [card] used by the "Потому что вы смотрели" home
+  /// shelf (based on the last continued title).
+  ///
+  /// Calls `/api/v1/catalog/similar` with the current profile/connection
+  /// settings, the card's own category (or the active catalog category when
+  /// the card has none), `exclude_id = card.id`, the card media type and its
+  /// first genre. Returns an empty list on any failure or when the Hub is not
+  /// connected so the home screen can hide the shelf without noise. Non-empty
+  /// results are cached in memory per profile/card; the cache is reset on
+  /// profile or connection changes.
+  Future<List<MediaCard>> similarFor(MediaCard card, {int limit = 12}) async {
+    if (!connected) return const [];
+    final cardCategory = card.category.trim();
+    final effectiveCategory = cardCategory.isNotEmpty
+        ? cardCategory
+        : category.trim();
+    final key =
+        '$profileType|${card.id}|${card.mediaType}|$effectiveCategory|$limit';
+    final cached = _similarCache[key];
+    if (cached != null) return cached;
+    final profileAtStart = profileType;
+    final baseAtStart = _hub.settings.baseUrl;
+    final tokenAtStart = _hub.settings.token;
+    final epochAtStart = _similarCacheEpoch;
+    try {
+      final items = await api.similar(
+        _hub.settings,
+        profileType: profileAtStart,
+        category: effectiveCategory.isEmpty ? null : effectiveCategory,
+        excludeId: card.id,
+        mediaType: card.mediaType,
+        genre: card.genres.isNotEmpty ? card.genres.first : '',
+        limit: limit,
+      );
+      if (!connected ||
+          profileAtStart != profileType ||
+          baseAtStart != _hub.settings.baseUrl ||
+          tokenAtStart != _hub.settings.token ||
+          epochAtStart != _similarCacheEpoch) {
+        return const [];
+      }
+      if (items.isEmpty) return const [];
+      final result = List<MediaCard>.unmodifiable(items);
+      _similarCache[key] = result;
+      return result;
+    } catch (_) {
+      // The shelf is optional: errors must never break the home screen.
+      return const [];
     }
   }
 
