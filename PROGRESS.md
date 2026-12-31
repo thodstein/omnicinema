@@ -1326,6 +1326,16 @@ enableV3Signing = true` в release и debug signingConfig (HarmonyOS/Huawei чи
   `node scripts/oc-guard.mjs apk-signing` — `OK (v1(JAR)=true v2=true v3=true)`; `aapt2 dump badging` —
   `versionCode='5066' versionName='0.2.0'`, `label='OmniCinema'`, `banner=res/O5.png`; в ресурсах APK —
   `ic_launcher_{foreground,background,monochrome}`, `splash_logo`, `tv_banner`, `color/splash_background`.
+- **CI/релиз `5defbbd`:** run `52950071668` — все job'ы `success` (Version metadata, Guards & harness, Go Hub с `-race`,
+  Flutter 375 тестов, Android Mobile/TV с проверкой подписей `apksigner --min-sdk-version 23` + `oc-guard apk-signing`,
+  Windows x64, Web/PWA, Publish); опубликован **build-66** «OmniCinema 0.2.0 (сборка 66)» (Latest,
+  `release_tag=build-66`), `auto-latest` обновлён (8 ассетов: universal 298.8 МБ, TV 298.7 МБ, arm64 109.9 МБ,
+  armeabi-v7a 96.8 МБ, Windows zip 125.0 МБ, Web/PWA 16.0 МБ, манифест, SHA256SUMS). Манифест на ветке `updates`:
+  `version=0.2.0`, `build=5066`, `build_number=66`, подпись `ed25519/omnicinema-1` проверена (`verify=true`, payload
+  содержит `build_number`). Скачанные артефакты: arm64 APK (`versionCode=2066`, SHA-256 = манифест,
+  `META-INF/{MANIFEST.MF,CERT.SF,CERT.RSA}`, `libomnicinema_hub.so` + `libtorrserver.so` + `libgojni.so`) и universal APK
+  (`versionCode=5066`, SHA-256 = манифест, `icon=res/IG.xml`, `banner=res/O5.png`) — `apksigner --min-sdk-version 23`:
+  v1=true v2=true v3=true; `oc-guard apk-signing`: OK (2/2).
 
 ## Шаблон записи о закрытии этапа
 
