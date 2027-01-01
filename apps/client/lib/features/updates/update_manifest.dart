@@ -126,6 +126,18 @@ class UpdateManifest {
   /// Build number shown in the UI.
   int get displayBuild => buildNumber > 0 ? buildNumber : build;
 
+  /// Build number normalized for comparison with an installed version.
+  ///
+  /// [build] carries the universal update offset (`+5000`) so the universal
+  /// APK outranks older split installs, while [buildNumber] is the plain CI
+  /// build sequence. Legacy manifests without `build_number` keep the offset
+  /// in [build], so it is stripped the same way [AppVersion.displayBuild]
+  /// strips ABI offsets from installed split builds.
+  int get comparableBuild {
+    if (buildNumber > 0 && buildNumber != build) return buildNumber;
+    return appVersion.displayBuild;
+  }
+
   final String releaseTag;
   final String releasedAt;
   final String notes;
@@ -176,7 +188,27 @@ class UpdateManifest {
 
   AppVersion get appVersion => AppVersion.parse(version, build: build);
 
-  bool isNewerThan(AppVersion current) => appVersion.compareNewer(current) > 0;
+  /// Whether this manifest describes a build newer than [current].
+  ///
+  /// Compares semantic versions first and then normalized build numbers, so an
+  /// installed split APK (`+1000`/`+2000` ABI offsets) is not reported as
+  /// outdated against the manifest universal build (`+5000`) of the same
+  /// release.
+  bool isNewerThan(AppVersion current) {
+    final manifestVersion = AppVersion(
+      major: appVersion.major,
+      minor: appVersion.minor,
+      patch: appVersion.patch,
+      build: comparableBuild,
+    );
+    final installed = AppVersion(
+      major: current.major,
+      minor: current.minor,
+      patch: current.patch,
+      build: current.displayBuild,
+    );
+    return manifestVersion.compareNewer(installed) > 0;
+  }
 }
 
 /// Result of checking all manifest sources.

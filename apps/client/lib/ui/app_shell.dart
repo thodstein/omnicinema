@@ -786,6 +786,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
           key: ValueKey('library-tab-$profile'),
           library: library,
           profileType: profile,
+          playbackPreferencesStore: widget.playbackPreferencesStore,
           onOpenCard: (card, season, episode) =>
               _openCard(card, season: season, episode: episode),
         );

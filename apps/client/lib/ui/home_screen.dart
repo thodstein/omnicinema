@@ -571,6 +571,7 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (_) => LibraryScreen(
           library: library,
           profileType: profile,
+          playbackPreferencesStore: widget.playbackPreferencesStore,
           onOpenCard: (card, season, episode) =>
               _openCard(card, season: season, episode: episode),
         ),

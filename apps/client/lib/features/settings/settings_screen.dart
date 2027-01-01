@@ -1778,7 +1778,10 @@ class _UpdatesCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final service = controller.service;
     final manifest = controller.manifest;
-    final asset = manifest?.assetFor(service.platformKey);
+    final assetKey = manifest == null
+        ? service.platformKey
+        : service.resolveAssetKey(manifest);
+    final asset = manifest?.assetFor(assetKey);
     final current = service.currentVersion;
 
     final children = <Widget>[
@@ -1891,7 +1894,7 @@ class _UpdatesCard extends StatelessWidget {
             )
           else
             Text(
-              'В этом обновлении нет сборки для «${service.platformKey}».',
+              'В этом обновлении нет сборки для «$assetKey».',
               style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
             ),
           const SizedBox(height: 12),

@@ -8,6 +8,38 @@
 > реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения (BLOCKED), не
 > зависящие от кода. Журнал проверок — в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
 
+## Закрыто (2027-01-01, волна 4: автообновление TV split, VPN end-to-end на телефоне, ТВ-воспроизведение, бэкап настроек плеера)
+
+- [x] **Автообновление на ТВ компактным TV split:** `scripts/generate_update_manifest.mjs` публикует ассет
+      `android_tv_armv7` → `OmniCinema-android-tv-armeabi-v7a.apk`; `UpdateService.resolveAssetKey` выбирает ассет
+      под установленную сборку (TV split `1000…1999` → `android_tv_armv7` 93 МБ; mobile split → `android_armv7`/
+      `android_arm64`; universal → `android`/`android_tv`); `UpdateManifest.comparableBuild`/`isNewerThan` сравнивают
+      нормализованные номера сборок (`1069 ≡ 2069 ≡ 5069`), поэтому установленный split больше не показывает ложное
+      обновление; UI показывает выбранный файл и размер. Проверено на релизе build-70: ТВ 0.4.1 (1069) → «Доступно
+      обновление 0.4.2 (сборка 70)» с файлом `OmniCinema-android-tv-armeabi-v7a.apk · 92,8 МБ`, загрузка и установка
+      через приложение → 0.4.2 (1070), после установки «Установлена последняя версия».
+- [x] **VPN end-to-end на физическом телефоне (OPPO CPH2725, Android 16, arm64-v8a):** импорт конфигурации через UI
+      (реальный VLESS-профиль `node-0`: TLS/REALITY + gRPC; DNS UDP 77.88.8.8; `reject` для IPv6 — без него curl
+      уходил на IPv6-адреса и получал сброс) → системное согласие VPN → «Подключить» → «Статус: Подключён», `tun0`
+      `172.19.0.1/30`, `default dev tun0 table 1040`, HTTPS `gstatic.com/generate_204` → 204, внешний IP через туннель
+      `144.31.217.4` (до подключения и после отключения — `92.37.142.8`); «Отключить» снимает `tun0` и сервис.
+      Дополнительно проверен профиль `tun + direct`: браузер открыл страницу, счётчики `tun0` выросли
+      (rx 1984 → 5620, tx 148668 → 235299). Профиль остался сохранён в приложении (отключён).
+- [x] **Воспроизведение на ТВ (DEXP H32F8100Q, Android 9, armeabi-v7a):** поиск `матрица` через deep link
+      `omnicinema://search?q=…`, карточка «Матрица, 1999», «Смотреть» → плеер запустил поток `vkvideo` с каскадным
+      failover зеркал («зеркало 2/9 недоступно — пробую следующее»), прогресс пошёл, `dumpsys media.metrics`:
+      аппаратный `OMX.hisi.video.decoder.avc` 1280×720 (кадры идут) + `OMX.google.aac.decoder`. AFR: дисплей ТВ
+      поддерживает единственный режим 1280×720 60 Гц (`supportedModes [{id=1, fps=60}]`) — переключение частоты
+      на этом железе физически невозможно; логика AFR покрыта тестами (`player_wave_test.dart`).
+- [x] **Настройки воспроизведения в бэкапе библиотеки:** `exportLibrary(playbackPreferences:)` добавляет секцию
+      `playback_preferences` (21 ключ `PlaybackPreferences.toJson`), `importLibrary` валидирует её (объект, ≤ 32 КБ)
+      и возвращает в `LibraryImportResult.playbackPreferences`; `LibraryScreen` экспортирует настройки из стора и
+      применяет импортированные (`store.save`) с сообщением «Настройки воспроизведения применены». Устранён мёртвый
+      API `PlaybackPreferences.toJson/fromJson`; тесты `library_playback_prefs_test.dart` (6).
+- [x] **Проверки:** Go 49 пакетов PASS; Flutter analyze 0, тесты PASS; guard 7/7; prettier PASS; сборки 0.4.2
+      (universal, TV split, Web) подписаны v1/v2/v3; CI build-70 зелёный; релиз build-70 публикует ассет
+      `android_tv_armv7`; CI APK установлены на телефон и обновлены на ТВ через само приложение.
+
 ## Закрыто (2027-01-01, волна 3: Android 9 TV, проверка на устройствах, CI TV split)
 
 - [x] **Android 9 / TV-совместимость (`minSdk 28`):** `build.gradle.kts` `minSdk = 28`, `AndroidManifest.xml`
@@ -556,14 +588,11 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
 
 ## Внешние ограничения (BLOCKED, не требуют кода)
 
-- [ ] **Физические устройства — что осталось:** телефон OPPO CPH2725 (Android 16, arm64-v8a) и ТВ DEXP H32F8100Q
-      (Android 9, armeabi-v7a) проверены 2027-01-01: запуск, встроенные Hub+TorrServer, каталог, поиск, детальный
-      экран, воспроизведение с аппаратным декодером и failover (`okru`/`rutube`) на телефоне, Leanback + D-Pad на ТВ,
-      VPN-карточка на телефоне показывает движок доступным. Осталось: end-to-end подключение VPN с реальным
-      профилем sing-box владельца на физическом arm64-устройстве (runtime движка проверен на эмуляторе с x86_64
-      QA-сборкой); AFR/passthrough и аппаратные кодеки ТВ (Android 9) — не проверялись (нет подходящего контента/UI-пути);
-      на ТВ с 758 МБ свободного `/data` universal TV APK (286 МБ) не ставится — использовать TV split
-      `OmniCinema-android-tv-armeabi-v7a.apk` (~93 МБ), автообновление на таком ТВ ограничено размером хранилища.
+- [ ] **Физические устройства — что осталось (обновлено 2027-01-01, волна 4):** что проверено и закрыто — см. раздел
+      «Закрыто (волна 4)». Что осталось внешним: AFR на ТВ DEXP физически не проверить — дисплей сообщает
+      единственный режим `1280×720 60 Гц` (`supportedModes [{id=1, fps=60}]`); passthrough DTS/Atmos требует
+      HDMI-ресивера; `media_kit` на Windows на физическом ПК не проверялся (локальная сборка упирается в отсутствие
+      ATL, см. пункт ниже).
 - [ ] **Живая регистрация Cloudflare WARP с машины разработки:** `api.cloudflareclient.com` недоступен из локальной
       сети (повторно проверено 2026-12-29: TCP/HTTPS timeout ~12 с); протокол проверен unit-тестами (X25519
       RFC 7748, ретраи, разбор ответа, reserved). Аналогично YouTube Atom фиды (Curious Refuge, AISTLabs) недоступны
@@ -612,5 +641,6 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
       (`atlstr.h` для `flutter_secure_storage_windows`; нужен `Microsoft.VisualStudio.Component.VC.ATL` через
       Visual Studio Installer, требуются права администратора). CI Windows x64 собирает релизный zip (зелёный),
       скачанные артефакты build 35 и build-68 проверены локальным запуском (SHA-256 по `SHA256SUMS.txt`, состав zip,
-      smoke `omnicinema-hub.exe`: `/health` ok, SyncPlay-комната создаётся). Физическая проверка воспроизведения `media_kit` на
-      Windows/Android TV — требуется устройство (на эмуляторе `lansync36` запуск/загрузка `libmpv.so` проверяются отдельно).
+      smoke `omnicinema-hub.exe`: `/health` ok, SyncPlay-комната создаётся). Воспроизведение `media_kit` на Android TV
+      проверено 2027-01-01 (аппаратный `OMX.hisi.video.decoder.avc`); на Windows — воспроизведение не проверялось
+      (на эмуляторе `lansync36` запуск/загрузка `libmpv.so` проверяются отдельно).

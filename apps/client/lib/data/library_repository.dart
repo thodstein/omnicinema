@@ -1097,6 +1097,7 @@ class LibraryRepository {
   static const int maxPortableRecords = 5000;
   static const int maxExportSettings = 500;
   static const int maxImportBytes = 8 * 1024 * 1024;
+  static const int maxPlaybackPreferencesBytes = 32768;
 
   /// Byte budget for exported JSON so any produced export always fits under
   /// [maxImportBytes] and can be imported back.
@@ -1120,13 +1121,23 @@ class LibraryRepository {
   /// collections (name + items with offline media snapshots) of [profile] as a
   /// versioned JSON document (`format: 1`).
   ///
+  /// When [playbackPreferences] is a non-empty map (see
+  /// `PlaybackPreferences.toJson`), it is embedded as the optional
+  /// `playback_preferences` section unless that would exceed
+  /// [maxExportBytes]; an oversized section is omitted without failing the
+  /// export. Without the argument the section is absent (backwards
+  /// compatible payloads).
+  ///
   /// Vault is rejected; service caches (download tasks, RU-localization
   /// cache) and device-bound settings (`sync` snapshot, `downloads` directory)
   /// are not exported. Records are capped to [maxPortableRecords] per section,
   /// collections to [maxCollectionsPerProfile] with [maxCollectionItems] items
   /// each, and string fields are clipped to stable limits so any export
   /// produced here can be imported back.
-  Future<String> exportLibrary(String profile) async {
+  Future<String> exportLibrary(
+    String profile, {
+    Map<String, dynamic>? playbackPreferences,
+  }) async {
     _assertAllowedProfile(profile);
     final progressRows =
         await (db.select(db.watchProgress)
@@ -1262,6 +1273,16 @@ class LibraryRepository {
       collectionList.add(entry);
     }
 
+    Map<String, dynamic>? exportedPlaybackPreferences;
+    if (playbackPreferences != null && playbackPreferences.isNotEmpty) {
+      final entry = <String, Object?>{
+        'playback_preferences': playbackPreferences,
+      };
+      if (fits(entry)) {
+        exportedPlaybackPreferences = playbackPreferences;
+      }
+    }
+
     final payload = <String, Object?>{
       'format': exportFormatVersion,
       'exported_at': DateTime.now().millisecondsSinceEpoch,
@@ -1270,6 +1291,7 @@ class LibraryRepository {
       'bookmarks': bookmarkList,
       'settings': settingList,
       'collections': collectionList,
+      'playback_preferences': ?exportedPlaybackPreferences,
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
@@ -1621,6 +1643,12 @@ class LibraryRepository {
   /// collections/items, invalid name or oversized fields) throw
   /// [FormatException] with a Russian message and import nothing.
   ///
+  /// The optional `playback_preferences` section is validated (must be a JSON
+  /// object no larger than [maxPlaybackPreferencesBytes] bytes) and returned
+  /// in [LibraryImportResult.playbackPreferences] for the caller to apply; it
+  /// is never written to the Drift database. Invalid or oversized sections
+  /// throw [FormatException] and import nothing.
+  ///
   /// Throws [ArgumentError] for an invalid profile/mode and [FormatException]
   /// with a Russian message for malformed JSON, unsupported format version,
   /// oversized input or wrong top-level types. Individually malformed records
@@ -1692,6 +1720,7 @@ class LibraryRepository {
     final bookmarksRaw = readList('bookmarks');
     final settingsRaw = readList('settings');
     final parsedCollections = _parseCollectionsPayload(root);
+    final parsedPlaybackPreferences = _parsePlaybackPreferencesPayload(root);
 
     return db.transaction(() async {
       if (importMode == importModeReplace) {
@@ -1904,8 +1933,27 @@ class LibraryRepository {
         skippedCollections: skippedCollections,
         importedCollectionItems: importedCollectionItems,
         skippedCollectionItems: skippedCollectionItems,
+        playbackPreferences: parsedPlaybackPreferences,
       );
     });
+  }
+
+  static Map<String, dynamic>? _parsePlaybackPreferencesPayload(
+    Map<String, dynamic> root,
+  ) {
+    final raw = root['playback_preferences'];
+    if (raw == null) return null;
+    if (raw is! Map<String, dynamic>) {
+      throw const FormatException(
+        'Поле playback_preferences должно быть объектом',
+      );
+    }
+    if (utf8.encode(jsonEncode(raw)).length > maxPlaybackPreferencesBytes) {
+      throw const FormatException(
+        'Секция playback_preferences слишком большая',
+      );
+    }
+    return raw;
   }
 
   Future<void> close() => db.close();
@@ -1926,6 +1974,7 @@ class LibraryImportResult {
     this.skippedCollections = 0,
     this.importedCollectionItems = 0,
     this.skippedCollectionItems = 0,
+    this.playbackPreferences,
   });
 
   final String profile;
@@ -1940,6 +1989,11 @@ class LibraryImportResult {
   final int skippedCollections;
   final int importedCollectionItems;
   final int skippedCollectionItems;
+
+  /// Raw `playback_preferences` section from a dump (`null` when the dump has
+  /// none). The repository does not persist it: the UI applies it to the
+  /// playback preferences store after a successful import.
+  final Map<String, dynamic>? playbackPreferences;
 
   int get imported =>
       importedProgress +

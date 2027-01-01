@@ -63,8 +63,9 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
 - CI/CD: `.github/workflows/build.yml` — кнопка **Run workflow** (workflow_dispatch) собирает всё и публикует новый
   релиз сборки `build-<N>` (Latest) + rolling-алиас `auto-latest` + `omnicinema_update.json`; push тега `vX.Y.Z` —
   стабильный Release. Артефакты: Android
-  Mobile APK (`arm64-v8a`, `armeabi-v7a`, universal), Android TV APK (Leanback), Windows x64 zip, Web/PWA zip, Docker-образ
-  Hub. Подробности — `docs/08_UPDATES_AND_VPN.md`.
+  Mobile APK (`arm64-v8a`, `armeabi-v7a`, universal), Android TV APK (Leanback, universal и компактный split
+  `armeabi-v7a` для Android 9 ТВ с малым хранилищем), Windows x64 zip, Web/PWA zip, Docker-образ Hub. Подробности —
+  `docs/08_UPDATES_AND_VPN.md`.
 - Подпись Android: секреты репозитория `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
   `ANDROID_KEY_PASSWORD` (локальный бэкап ключа — `C:\Users\thods\.config\omnicinema\`, вне репозитория; не терять —
   без него обновления APK поверх установленного приложения не подпишутся).
@@ -75,7 +76,9 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
   `TMDB_API_KEY`, `KODIK_TOKEN`, `COLLAPS_TOKEN`, `ALLOHA_TOKEN`, `VAULT_TOKEN` → `--dart-define=OMNI_*` → env sidecar;
   в репозиторий не попадают.
 - Обновления в приложении: «Настройки → Обновления → Проверить обновления» (только по кнопке); манифест и файлы
-  доступны через зеркала (jsDelivr → raw → GitHub Releases, gh-proxy-зеркала), проверка SHA-256.
+  доступны через зеркала (jsDelivr → raw → GitHub Releases, gh-proxy-зеркала), проверка SHA-256. Апдейтер выбирает
+  ассет под установленную сборку (TV split → `android_tv_armv7` ~93 МБ вместо universal ~286 МБ; mobile split →
+  `android_armv7`/`android_arm64`) и сравнивает нормализованные номера сборок (смещения `+1000/+2000/+5000`).
 - Встроенный VPN: движок **sing-box libbox** (v1.15 + AmneziaWG/MASQUE/XHTTP, `libbox.aar` + `libgojni.so` arm64-v8a)
   портирован из `D:\NahemVPN` (RoadShield) → `apps/client/android/app/libs/libbox.aar`, `android/.../vpn/OmniVpnService.kt`
   (`VpnService` + `libbox.PlatformInterface`), `VpnBridge.kt` (канал `com.thodstein.omnicinema/vpn`), Flutter-модуль

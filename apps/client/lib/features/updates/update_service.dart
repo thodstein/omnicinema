@@ -89,6 +89,41 @@ class UpdateService {
 
   String get platformKey => _platformKey;
 
+  /// Manifest asset key that can upgrade the currently installed build
+  /// without a version-code downgrade.
+  ///
+  /// Android split APKs carry ABI version-code offsets: `+1000` for
+  /// armeabi-v7a and `+2000` for arm64-v8a, while universal packages use
+  /// `+5000`. An installed split build must be updated with the matching split
+  /// asset (for TV that is the ~93 MB armeabi-v7a APK instead of the ~286 MB
+  /// universal one, which does not fit low-storage Android 9 TVs), and an
+  /// installed universal build with the universal asset — otherwise Android
+  /// rejects the APK as a downgrade. Falls back to the base platform key when
+  /// the manifest has no matching split asset.
+  String resolveAssetKey(UpdateManifest manifest) {
+    final installed = currentVersion.build;
+    final candidates = <String>[_platformKey];
+    if (_platformKey == 'android_tv') {
+      if (installed >= 1000 && installed < 2000) {
+        candidates.insert(0, 'android_tv_armv7');
+      }
+    } else if (_platformKey == 'android') {
+      if (installed >= 2000 && installed < 5000) {
+        candidates.insert(0, 'android_arm64');
+      } else if (installed >= 1000 && installed < 2000) {
+        candidates.insert(0, 'android_armv7');
+      }
+    }
+    for (final key in candidates) {
+      if (manifest.assetFor(key) != null) return key;
+    }
+    return _platformKey;
+  }
+
+  /// Update asset selected for the current platform and installed build.
+  UpdateAsset? assetFor(UpdateManifest manifest) =>
+      manifest.assetFor(resolveAssetKey(manifest));
+
   static bool _channelAllowed(UpdateManifest manifest, UpdateChannel channel) {
     final value = manifest.channel.trim().toLowerCase();
     // Legacy manifest published before channels.
@@ -217,10 +252,11 @@ class UpdateService {
     UpdateManifest manifest, {
     DownloadProgressCallback? onProgress,
   }) async {
-    final asset = manifest.assetFor(_platformKey);
+    final assetKey = resolveAssetKey(manifest);
+    final asset = manifest.assetFor(assetKey);
     if (asset == null) {
       throw UpdateException(
-        'В обновлении ${manifest.version} нет сборки для «$_platformKey».',
+        'В обновлении ${manifest.version} нет сборки для «$assetKey».',
       );
     }
     if (!_installer.downloadToFile || _platformKey == 'web') {

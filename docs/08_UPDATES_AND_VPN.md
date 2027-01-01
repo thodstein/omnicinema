@@ -64,15 +64,18 @@
     "android_arm64": { "…": "OmniCinema-android-arm64-v8a.apk" },
     "android_armv7": { "…": "OmniCinema-android-armeabi-v7a.apk" },
     "android_tv": { "…": "OmniCinema-android-tv.apk" },
+    "android_tv_armv7": { "…": "OmniCinema-android-tv-armeabi-v7a.apk" },
     "windows": { "…": "OmniCinema-windows-x64.zip" },
     "web": { "…": "OmniCinema-web-pwa.zip" }
   }
 }
 ```
 
-Ключи `assets`: `android` (universal APK — используется апдейтером на Mobile), `android_arm64`/`android_armv7` (split
-APK для ручной установки), `android_tv` (TV-вариант, `OMNI_VARIANT=tv`), `windows`, `web` (при наличии файла в
-`dist/` — остальные ключи опускаются).
+Ключи `assets`: `android` (universal APK — апдейтер на Mobile с универсальной установкой), `android_arm64`/
+`android_armv7` (split APK Mobile; используются апдейтером, если установлен соответствующий split), `android_tv`
+(TV universal, `OMNI_VARIANT=tv`), `android_tv_armv7` (компактный TV split `OmniCinema-android-tv-armeabi-v7a.apk`
+~93 МБ — автообновление на Android 9 ТВ с малым `/data`, где universal 286 МБ не ставится), `windows`, `web`
+(при наличии файла в `dist/` — остальные ключи опускаются).
 
 Два числовых поля нужны из-за смещений `versionCode` в Android-сборках Flutter:
 
@@ -97,9 +100,16 @@ APK для ручной установки), `android_tv` (TV-вариант, `O
   фильтрует по выбранному каналу и выбирает самый свежий валидный манифест. Это защищает от устаревшего кэша CDN
   (jsDelivr может ещё отдавать предыдущую сборку), от блокировки отдельных зеркал и от подмены манифеста
   (неподписанный/с изменёнными полями отклоняется). `updateAvailable` считается по версиям: сначала semver
-  (`version`), при равной версии — числовой `build` (versionCode, если известны оба). Semver приоритетнее, потому
-  что у установленных пакетов `versionCode` смещён (`+1000/+2000` у split APK, `+5000` у universal-пакета
-  обновления).
+  (`version`), при равной версии — нормализованный номер сборки: `AppVersion.displayBuild` снимает смещение
+  `versionCode` установленного пакета (`+1000` armeabi-v7a split, `+2000` arm64-v8a split, `+5000` universal), а
+  `UpdateManifest.comparableBuild` — смещение манифеста (`build_number` — порядковый номер CI; для legacy-манифестов
+  без `build_number` смещение `+5000` снимается с `build`). Поэтому установленный TV split (1069) считается
+  актуальным для релиза с `build: 5069, build_number: 69` и не показывает ложное обновление.
+- `UpdateService.resolveAssetKey(manifest)` — выбор ассета под установленную сборку, чтобы Android не отклонил
+  установку как `INSTALL_FAILED_VERSION_DOWNGRADE`: установленный split обновляется своим split-ассетом
+  (`android_tv` + сборка `1000…1999` → `android_tv_armv7`; `android` + `1000…1999` → `android_armv7`; `2000…4999` →
+  `android_arm64`), универсальный — универсальным (`android_tv`/`android`). Если split-ассета в манифесте нет —
+  fallback на базовый ключ. На Android 9 ТВ с ~758 МБ свободного `/data` это дает обновление 93 МБ вместо 286 МБ.
 - `UpdateService.downloadAndInstall()` — кандидаты URL: основной URL → зеркала из манифеста → зеркала из шаблонов
   (`{url}`). Скачивание **потоковое в файл** (`.part` → rename после успеха) с инкрементальным SHA-256: тяжёлый
   universal APK (~290 МБ) больше не буферизуется в RAM, прогресс идёт по мере записи; при несовпадении размера/SHA-256
@@ -185,12 +195,22 @@ libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиоте�
   недоступен (как и в NahemVPN); Android Mobile/TV устройства актуальны с arm64. С версии 0.4.1 `minSdk = 28`:
   на Android 9 (API 28) и/или `armeabi-v7a` (ТВ DEXP H32F8100Q) `VpnBridge.capabilities` возвращает
   `supported=false` с причиной, `OmniVpnService`/libbox не загружаются, приложение работает полностью без VPN.
-  На телефоне OPPO CPH2725 (Android 16, arm64-v8a) карточка VPN показывает движок доступным; end-to-end подключение
-  с реальным профилем на физическом устройстве не выполнялось (нужен профиль sing-box владельца). Runtime-путь движка проверен
-  end-to-end на эмуляторе `lansync36` (Android 16 x86_64) с локальной QA-сборкой `android/amd64` из того же
-  `sing-box v1.15.0-alpha.13` + AmneziaWG/MASQUE/XHTTP-патчей (не входит в релиз): согласие VPN → `tun0`
-  `172.19.0.1/30`, `default dev tun0`, HTTP-запрос WebView Shell дошёл до хоста через TUN, «Отключить» снимает
-  `tun0` и сервис. Физическая проверка arm64 `libgojni.so`/AFR/аппаратных кодеков — на arm64-устройстве.
+  **End-to-end на физическом телефоне (OPPO CPH2725, Android 16, arm64-v8a, 2027-01-01, сборка 0.4.1/5069):**
+  импорт sing-box JSON через UI → системный диалог согласия → «Подключить» → `Статус: Подключён`, `tun0`
+  `172.19.0.1/30`, таблица маршрутов `default dev tun0 table 1040`, правило `uidrange 0-10118 lookup 1040`; трафик
+  реальный: на профиле `tun + direct` браузер открыл страницу, счётчики `/proc/net/dev` для `tun0` выросли
+  (rx 1984 → 5620, tx 148668 → 235299); затем проверен реальный VLESS-профиль (`node-0`, TLS/REALITY + gRPC, DNS
+  через UDP 77.88.8.8, правило `reject` для IPv6 — иначе curl уходил на IPv6-адреса и получал сброс): HTTPS
+  `gstatic.com/generate_204` → 204, `api.ipify.org`/`ifconfig.me` → внешний IP ноды `144.31.217.4` (до подключения
+  `92.37.142.8`), после «Отключить» — `tun0` исчез, сервис остановлен, статус «Отключён», IP вернулся. Ранее
+  runtime-путь движка был проверен end-to-end на эмуляторе `lansync36` (Android 16 x86_64) с локальной QA-сборкой
+  `android/amd64` из того же `sing-box v1.15.0-alpha.13` + AmneziaWG/MASQUE/XHTTP-патчей (не входит в релиз).
+  **AFR:** на ТВ DEXP H32F8100Q дисплей сообщает единственный режим `1280×720 60 Гц` (`supportedModes [{id=1,
+fps=60}]`), поэтому переключение 23.976/24/25/30/50 Гц на этом железе физически не проверить; логика AFR
+  покрыта тестами (`player_wave_test.dart`). **Аппаратный декодер/воспроизведение на ТВ:** «Матрица» запущена из
+  приложения на Android 9 (armeabi-v7a): каскадный failover зеркал `vkvideo` (сообщение «зеркало 2/9 недоступно,
+  пробую следующее»), прогресс пошёл, системные метрики подтверждают аппаратный `OMX.hisi.video.decoder.avc`
+  1280×720 и AAC (`playingMs` растёт).
 - **Windows/Linux (M7.3 — сделано):** sidecar-режим: клиент находит `sing-box` (`OMNI_SINGBOX_BIN` или PATH),
   готовит копию профиля без `tun`-inbound с loopback `mixed`-портом (`SingBoxDesktopConfig`), запускает
   `sing-box run` и включает системный прокси (Windows: WinINET registry + `InternetSetOption`; Linux: GNOME
@@ -226,8 +246,9 @@ libgojni.so` в APK). На armeabi-v7a/x86_64 нативной библиоте�
   `VpnController.saveConfigText`, предпросмотр и копирование PAC). `vpn_analysis.dart` понимает typed DNS и не даёт
   ложных предупреждений для `dns-direct`/`dns-bootstrap` при `hijack-dns`. Тесты: `vpn_warp_test.dart` (23),
   `vpn_singbox_generator_test.dart` (13), `vpn_pac_test.dart` (7), `vpn_generator_controller_test.dart` (10),
-  `vpn_generator_widget_test.dart` (6). Живая регистрация WARP и подключение на физическом arm64-устройстве —
-  BLOCKED (в локальной сети `api.cloudflareclient.com` недоступен по таймауту; на x86_64-эмуляторе нет arm64 libbox).
+  `vpn_generator_widget_test.dart` (6). Живая регистрация WARP — BLOCKED (в локальной сети
+  `api.cloudflareclient.com` недоступен по таймауту); подключение на физическом arm64-устройстве проверено с
+  реальным VLESS-профилем (см. §2.3 выше).
 - **Интеграция с Hub:** при подключённом VPN клиент может обращаться к домашнему Hub по туннельному адресу; split-tunnel
   парсеров на Hub (`PARSER_PROXY_URL`) остаётся обязательным.
 - **Проверка на устройстве:** после установки APK (arm64) импортировать тестовый sing-box JSON, подключить VPN,

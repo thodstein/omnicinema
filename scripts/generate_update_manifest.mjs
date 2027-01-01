@@ -31,6 +31,7 @@ const ASSET_FILES = [
   ["android_arm64", "OmniCinema-android-arm64-v8a.apk"],
   ["android_armv7", "OmniCinema-android-armeabi-v7a.apk"],
   ["android_tv", "OmniCinema-android-tv.apk"],
+  ["android_tv_armv7", "OmniCinema-android-tv-armeabi-v7a.apk"],
   ["windows", "OmniCinema-windows-x64.zip"],
   ["linux", "OmniCinema-linux-x64.tar.gz"],
   ["web", "OmniCinema-web-pwa.zip"],

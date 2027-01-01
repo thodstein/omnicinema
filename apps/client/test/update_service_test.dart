@@ -279,6 +279,259 @@ void main() {
     expect(upgraded.updateAvailable, isTrue);
   });
 
+  group('installed split builds and update assets', () {
+    Map<String, dynamic> fullManifest({
+      String version = '0.4.1',
+      int build = 5069,
+      int? buildNumber = 69,
+    }) {
+      final map = jsonDecode(
+        manifestJson(
+          version: version,
+          build: build,
+          buildNumber: buildNumber,
+          apkBytes: apkBytes,
+        ),
+      ) as Map<String, dynamic>;
+      final assets = map['assets'] as Map<String, dynamic>;
+      Map<String, dynamic> asset(String fileName) => {
+        'file_name': fileName,
+        'size': apkBytes.length,
+        'sha256': sha256.convert(apkBytes).toString(),
+        'url':
+            'https://github.com/thodstein/omnicinema/releases/download/build-69/$fileName',
+        'mirrors': <String>[],
+      };
+      assets['android_arm64'] = asset('OmniCinema-android-arm64-v8a.apk');
+      assets['android_armv7'] = asset('OmniCinema-android-armeabi-v7a.apk');
+      assets['android_tv'] = asset('OmniCinema-android-tv.apk');
+      assets['android_tv_armv7'] = asset(
+        'OmniCinema-android-tv-armeabi-v7a.apk',
+      );
+      return map;
+    }
+
+    UpdateService serviceFor({
+      required String platformKey,
+      required AppVersion currentVersion,
+      http.Client? client,
+      UpdateInstaller? installer,
+    }) {
+      return UpdateService(
+        client:
+            client ?? MockClient((request) async => http.Response('{}', 200)),
+        currentVersion: currentVersion,
+        requireSignature: false,
+        manifestUrls: const ['https://a.example/update.json'],
+        installer: installer ?? FakeInstaller(),
+        platformKey: platformKey,
+      );
+    }
+
+    test('TV split build 1069 is up to date with manifest 0.4.1 (build 5069, seq 69)', () {
+      final manifest = UpdateManifest.fromJson(fullManifest());
+      expect(manifest.comparableBuild, 69);
+      expect(
+        manifest.isNewerThan(AppVersion.parse('0.4.1', build: 1069)),
+        isFalse,
+      );
+      expect(
+        manifest.isNewerThan(AppVersion.parse('0.4.1', build: 2069)),
+        isFalse,
+      );
+      expect(
+        manifest.isNewerThan(AppVersion.parse('0.4.1', build: 5069)),
+        isFalse,
+      );
+      expect(
+        manifest.isNewerThan(AppVersion.parse('0.4.1', build: 68)),
+        isTrue,
+      );
+
+      final next = UpdateManifest.fromJson(
+        fullManifest(build: 5070, buildNumber: 70),
+      );
+      expect(next.comparableBuild, 70);
+      expect(next.isNewerThan(AppVersion.parse('0.4.1', build: 1069)), isTrue);
+      expect(next.isNewerThan(AppVersion.parse('0.4.1', build: 2069)), isTrue);
+      expect(next.isNewerThan(AppVersion.parse('0.4.1', build: 5069)), isTrue);
+
+      // A newer semantic version wins even when the build offsets differ.
+      final versionBump = UpdateManifest.fromJson(
+        fullManifest(version: '0.5.0', build: 5070, buildNumber: 70),
+      );
+      expect(
+        versionBump.isNewerThan(AppVersion.parse('0.4.1', build: 5069)),
+        isTrue,
+      );
+    });
+
+    test('legacy manifest without build_number strips the universal offset for comparison', () {
+      final legacy = UpdateManifest.fromJson(
+        jsonDecode(manifestJson(build: 5066, apkBytes: apkBytes))
+            as Map<String, dynamic>,
+      );
+      expect(legacy.comparableBuild, 66);
+      // The UI fallback for legacy manifests stays unchanged.
+      expect(legacy.displayBuild, 5066);
+      expect(
+        legacy.isNewerThan(AppVersion.parse('0.2.0', build: 2065)),
+        isTrue,
+      );
+      expect(
+        legacy.isNewerThan(AppVersion.parse('0.2.0', build: 5066)),
+        isFalse,
+      );
+      expect(
+        legacy.isNewerThan(AppVersion.parse('0.2.0', build: 1066)),
+        isFalse,
+      );
+    });
+
+    test('checkForUpdates treats an installed split build as up to date with the same release', () async {
+      final body = jsonEncode(fullManifest());
+      final client = MockClient(
+        (request) async => http.Response(
+          body,
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      );
+
+      for (final build in [69, 1069, 2069, 5069]) {
+        final result = await serviceFor(
+          platformKey: 'android',
+          currentVersion: AppVersion.parse('0.4.1', build: build),
+          client: client,
+        ).checkForUpdates();
+        expect(result.ok, isTrue);
+        expect(result.updateAvailable, isFalse, reason: 'build $build');
+      }
+
+      final outdated = await serviceFor(
+        platformKey: 'android_tv',
+        currentVersion: AppVersion.parse('0.4.1', build: 1068),
+        client: client,
+      ).checkForUpdates();
+      expect(outdated.ok, isTrue);
+      expect(outdated.updateAvailable, isTrue);
+    });
+
+    test(
+      'resolveAssetKey picks the split asset matching the installed build',
+      () {
+        final manifest = UpdateManifest.fromJson(fullManifest());
+        String keyFor(String platformKey, int build) => serviceFor(
+          platformKey: platformKey,
+          currentVersion: AppVersion.parse('0.4.1', build: build),
+        ).resolveAssetKey(manifest);
+
+        expect(keyFor('android_tv', 1069), 'android_tv_armv7');
+        expect(keyFor('android_tv', 5069), 'android_tv');
+        expect(keyFor('android_tv', 2069), 'android_tv');
+        expect(keyFor('android_tv', 69), 'android_tv');
+        expect(keyFor('android', 1069), 'android_armv7');
+        expect(keyFor('android', 2069), 'android_arm64');
+        expect(keyFor('android', 5069), 'android');
+        expect(keyFor('android', 69), 'android');
+        expect(keyFor('windows', 5069), 'windows');
+      },
+    );
+
+    test(
+      'resolveAssetKey falls back to the base asset when no split asset exists',
+      () {
+        final manifest = UpdateManifest.fromJson(
+          jsonDecode(manifestJson(apkBytes: apkBytes)) as Map<String, dynamic>,
+        );
+        final tv = serviceFor(
+          platformKey: 'android_tv',
+          currentVersion: AppVersion.parse('0.2.0', build: 1069),
+        );
+        expect(tv.resolveAssetKey(manifest), 'android_tv');
+        final mobile = serviceFor(
+          platformKey: 'android',
+          currentVersion: AppVersion.parse('0.2.0', build: 1069),
+        );
+        expect(mobile.resolveAssetKey(manifest), 'android');
+        expect(
+          mobile.assetFor(manifest)!.fileName,
+          'OmniCinema-android-universal.apk',
+        );
+      },
+    );
+
+    test('downloadAndInstall picks the compact TV split APK for an installed TV split build', () async {
+      final requested = <String>[];
+      final client = MockClient.streaming((request, bodyStream) async {
+        requested.add(request.url.toString());
+        return http.StreamedResponse(
+          Stream.value(apkBytes),
+          200,
+          contentLength: apkBytes.length,
+        );
+      });
+      final installer = FakeInstaller();
+      addTearDown(installer.dispose);
+      final service = serviceFor(
+        platformKey: 'android_tv',
+        currentVersion: AppVersion.parse('0.4.1', build: 1069),
+        client: client,
+        installer: installer,
+      );
+      final manifest = UpdateManifest.fromJson(fullManifest());
+
+      final outcome = await service.downloadAndInstall(manifest);
+
+      expect(outcome.asset.fileName, 'OmniCinema-android-tv-armeabi-v7a.apk');
+      expect(
+        requested.single,
+        endsWith('/OmniCinema-android-tv-armeabi-v7a.apk'),
+      );
+      expect(installer.installedFiles, [
+        'OmniCinema-android-tv-armeabi-v7a.apk',
+      ]);
+    });
+
+    test('downloadAndInstall stays on the universal asset for universal and mobile split builds', () async {
+      final manifest = UpdateManifest.fromJson(fullManifest());
+      for (final entry in const [
+        ('android_tv', 5069, 'OmniCinema-android-tv.apk'),
+        ('android', 5069, 'OmniCinema-android-universal.apk'),
+        ('android', 1069, 'OmniCinema-android-armeabi-v7a.apk'),
+        ('android', 2069, 'OmniCinema-android-arm64-v8a.apk'),
+      ]) {
+        final requested = <String>[];
+        final client = MockClient.streaming((request, bodyStream) async {
+          requested.add(request.url.toString());
+          return http.StreamedResponse(
+            Stream.value(apkBytes),
+            200,
+            contentLength: apkBytes.length,
+          );
+        });
+        final installer = FakeInstaller();
+        addTearDown(installer.dispose);
+        final service = serviceFor(
+          platformKey: entry.$1,
+          currentVersion: AppVersion.parse('0.4.1', build: entry.$2),
+          client: client,
+          installer: installer,
+        );
+
+        final outcome = await service.downloadAndInstall(manifest);
+
+        expect(
+          outcome.asset.fileName,
+          entry.$3,
+          reason: '${entry.$1}/${entry.$2}',
+        );
+        expect(requested.single, endsWith('/${entry.$3}'));
+        expect(installer.installedFiles, [entry.$3]);
+      }
+    });
+  });
+
   test('checkForUpdates falls back to the next mirror source', () async {
     final requested = <String>[];
     final client = MockClient((request) async {

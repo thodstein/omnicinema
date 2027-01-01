@@ -23,6 +23,42 @@
 
 ## Журнал
 
+### 2027-01-01 — Волна 4: автообновление на ТВ (TV split), VPN end-to-end на телефоне, воспроизведение на ТВ, бэкап настроек плеера
+
+- **Автообновление Android TV split:** `scripts/generate_update_manifest.mjs` публикует ассет `android_tv_armv7`
+  (`OmniCinema-android-tv-armeabi-v7a.apk`, ~93 МБ); `UpdateService.resolveAssetKey(manifest)` выбирает ассет под
+  установленную сборку без `INSTALL_FAILED_VERSION_DOWNGRADE`: TV split (`1000…1999`) → `android_tv_armv7`, mobile
+  split (`1000…1999`/`2000…4999`) → `android_armv7`/`android_arm64`, universal → `android_tv`/`android` (fallback на
+  базовый ключ, если split-ассета нет); `UpdateManifest.comparableBuild` + `isNewerThan` сравнивают нормализованные
+  номера сборок (`1069 ≡ 2069 ≡ 5069`, legacy-манифесты без `build_number` — через `AppVersion.displayBuild`), поэтому
+  установленный split больше не показывает ложное обновление; `_UpdatesCard` показывает выбранный файл и размер.
+  Тесты `update_service_test.dart` (+7: `comparableBuild`, `resolveAssetKey`, выбор split-ассета при загрузке).
+  `apps/client/pubspec.yaml` → `0.4.2+1`.
+- **VPN end-to-end на физическом телефоне (OPPO CPH2725, Android 16, arm64-v8a, сборка 0.4.1/5069):** импорт
+  конфигурации через UI → согласие VPN → «Подключить» → «Статус: Подключён», `tun0` `172.19.0.1/30`, маршрут
+  `default dev tun0 table 1040`, правило `uidrange 0-10118 lookup 1040`. Профиль `tun + direct`: браузер открыл
+  страницу, счётчики `tun0` выросли (rx 1984 → 5620, tx 148668 → 235299). Реальный VLESS-профиль (`node-0`, TLS
+  REALITY + gRPC, DNS UDP 77.88.8.8, правило `reject` для IPv6 — без него curl уходил на IPv6-адреса и получал
+  сброс): `https://www.gstatic.com/generate_204` → 204, `api.ipify.org`/`ifconfig.me` → `144.31.217.4` (до
+  подключения и после отключения — `92.37.142.8`), «Отключить» снимает `tun0`, сервис остановлен, статус
+  «Отключён». Профиль остался сохранён в приложении (отключён).
+- **Воспроизведение на ТВ (DEXP H32F8100Q, Android 9/API 28, armeabi-v7a, 1280×720):** deep link
+  `omnicinema://search?q=…` открывает поиск; поиск «матрица» → 86 результатов, карточка «Матрица, 1999» → детальный
+  экран → «Смотреть» → плеер запустил поток `vkvideo` с каскадным failover зеркал («зеркало 2/9 недоступно —
+  пробую следующее»), прогресс пошёл, `dumpsys media.metrics`: аппаратный `OMX.hisi.video.decoder.avc` 1280×720
+  (кадры идут) + `OMX.google.aac.decoder`. AFR на этом ТВ физически не проверить: дисплей сообщает единственный
+  режим `1280×720 60 Гц` (`supportedModes [{id=1, fps=60}]`), логика AFR покрыта тестами; passthrough требует
+  HDMI-ресивера.
+- **Настройки воспроизведения в бэкапе библиотеки:** `LibraryRepository.exportLibrary(playbackPreferences:)` пишет
+  секцию `playback_preferences` (21 ключ `PlaybackPreferences.toJson`), `importLibrary` валидирует её (объект,
+  ≤ 32 КБ, иначе `FormatException`) и возвращает в `LibraryImportResult.playbackPreferences`; `LibraryScreen`
+  экспортирует настройки из стора и применяет импортированные (`store.save`) с сообщением «Настройки воспроизведения
+  применены»; стор проброшен из `app_shell.dart`/`home_screen.dart`. Тесты `library_playback_prefs_test.dart` (6).
+- **Проверки:** Flutter `dart format` 0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub`
+  **581/581 PASS**; Go `gofmt` пусто, `go vet` PASS, `go test -p 2 ./...` PASS; `oc-guard all` 7/7; prettier и
+  plugin-syntax PASS; манифест-ассет синхронен. Сборки 0.4.2 (universal, TV split, Web) — см. `docs/10_BACKLOG.md`
+  («Закрыто, волна 4»).
+
 ### 2027-01-01 — Волна 3: Android 9 TV (minSdk 28), проверка на телефоне и телевизоре, CI TV split
 
 - **Android 9 / TV-совместимость:** `minSdk` приложения понижен 29 → 28 (`apps/client/android/app/build.gradle.kts`),

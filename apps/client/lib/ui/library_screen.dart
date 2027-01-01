@@ -9,6 +9,7 @@ import '../core/app_config.dart';
 import '../data/app_database.dart' show Bookmark, WatchProgressData;
 import '../data/library_repository.dart';
 import '../features/player/playback_backend.dart' show formatPlaybackTime;
+import '../features/settings/playback_preferences.dart';
 import 'ambient_background.dart';
 import 'collections_screen.dart';
 import 'design_tokens.dart';
@@ -30,12 +31,17 @@ class LibraryScreen extends StatefulWidget {
     required this.library,
     required this.profileType,
     required this.onOpenCard,
+    this.playbackPreferencesStore,
   });
 
   final LibraryRepository library;
   final String profileType;
   final Future<void> Function(MediaCard card, int season, int episode)
   onOpenCard;
+
+  /// Optional playback settings store: exported with the library and updated
+  /// from an imported `playback_preferences` section.
+  final PlaybackPreferencesStore? playbackPreferencesStore;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -366,7 +372,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     setState(() => _transferBusy = true);
     try {
-      final json = await widget.library.exportLibrary(widget.profileType);
+      final store = widget.playbackPreferencesStore;
+      final prefs = store == null ? null : await store.load();
+      final json = await widget.library.exportLibrary(
+        widget.profileType,
+        playbackPreferences: prefs?.toJson(),
+      );
       if (!mounted) return;
       await showDialog<void>(
         context: context,
@@ -394,7 +405,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     );
     if (result == null || !mounted) return;
-    _showSnack(result.summaryRu());
+    var message = result.summaryRu();
+    final store = widget.playbackPreferencesStore;
+    final importedPrefs = result.playbackPreferences;
+    if (store != null && importedPrefs != null) {
+      try {
+        final prefs = PlaybackPreferences.fromJson(importedPrefs);
+        await store.save(prefs);
+        message = '$message Настройки воспроизведения применены.';
+      } catch (e) {
+        message = '$message Не удалось применить настройки воспроизведения: $e';
+      }
+    }
+    if (!mounted) return;
+    _showSnack(message);
     await _load();
   }
 
