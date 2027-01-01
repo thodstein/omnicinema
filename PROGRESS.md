@@ -74,6 +74,16 @@
   фокуса, подсказка, cacheWidth); `player_screen_test.dart` (+1: OK → «Пауза», стрелки с корня, системный `Back`),
   `shell_search_schedule_test.dart` (+1: ленивое монтирование вкладок и `TickerMode`); всего **613 тестов PASS**,
   `flutter analyze --no-pub` 0 issues, `dart format` 0 изменений.
+- **CI/релиз волны 5:** коммит `83e3bc2` → CI run `53159026693` success → релиз **build-71**
+  (`0.4.3`, `build=5071`, `build_number=71`, канал beta); манифест содержит `android_tv_armv7`
+  (`OmniCinema-android-tv-armeabi-v7a.apk`, 97 360 711 байт, SHA-256 `67f2a61c…79b1bd5c`), universal SHA-256
+  `a919b05f…`. **Проверка автообновления на ТВ через приложение:** на CI 0.4.2 (1070) «Проверить обновления» →
+  «Доступно обновление 0.4.3 (сборка 71)», «Файл: OmniCinema-android-tv-armeabi-v7a.apk · 92.9 МБ» (выбор
+  компактного split-ассета вместо universal 286 МБ), «Скачать и установить» → скачивание 92,9 МБ (99 с) →
+  системный установщик (после выдачи разрешения «Установка неизвестных приложений → OmniCinema») →
+  «УСТАНОВИТЬ» → `versionCode=1071`, `versionName=0.4.3`; после запуска hero с фокусом «Смотреть» [390,229][565,293],
+  CPU в покое 0 %, «Проверить обновления» → «Установлена версия 0.4.3 (сборка 71) · Android TV … Установлена
+  последняя версия».
 - **CI/релиз волны 4 (для протокола):** коммит `973f5be` → CI run `53140928575` success → релиз **build-70**
   (`0.4.2`, `build=5070`, `build_number=70`, канал beta), манифест содержит `android_tv_armv7`
   (`OmniCinema-android-tv-armeabi-v7a.apk`, 97 350 869 байт, SHA-256 `21deb043…f65f01d`); CI universal 0.4.2

@@ -36,6 +36,12 @@
       `player_screen_test.dart` (+1), `shell_search_schedule_test.dart` (+1 lazy/ticker).
 - [x] **Проверки:** Flutter `dart format` 0, `flutter analyze` 0 issues, `flutter test` **613/613 PASS**; Go и guard —
       без изменений (см. волну 4); сборки 0.4.3 (universal 286,4 МБ, TV split 92,9 МБ, Web 15,3 МБ) подписаны v1/v2/v3.
+- [x] **CI и автообновление на ТВ:** коммит `83e3bc2` → CI run `53159026693` success → релиз **build-71**
+      (`0.4.3`, `build=5071`, `build_number=71`), манифест с `android_tv_armv7` (97 360 711 байт). На ТВ с CI 0.4.2
+      (versionCode 1070) приложение показало «Доступно обновление 0.4.3 (сборка 71)» и файл
+      `OmniCinema-android-tv-armeabi-v7a.apk · 92.9 МБ`; скачивание 92,9 МБ через приложение (99 с) → системный
+      установщик (после выдачи разрешения внешних источников для OmniCinema) → `versionCode=1071`, `0.4.3`;
+      после запуска — фокус на «Смотреть», CPU 0 %, «Установлена последняя версия».
 
 ## Закрыто (2027-01-01, волна 4: автообновление TV split, VPN end-to-end на телефоне, ТВ-воспроизведение, бэкап настроек плеера)
 
