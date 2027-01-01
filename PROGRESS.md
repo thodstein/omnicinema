@@ -23,6 +23,93 @@
 
 ## Журнал
 
+### 2027-01-01 — Волна 3: Android 9 TV (minSdk 28), проверка на телефоне и телевизоре, CI TV split
+
+- **Android 9 / TV-совместимость:** `minSdk` приложения понижен 29 → 28 (`apps/client/android/app/build.gradle.kts`),
+  `libbox.aar` (minSdk 29) подключается через `<uses-sdk tools:overrideLibrary="go.libbox.gojni"/>` в
+  `AndroidManifest.xml`; `VpnBridge.kt`: `capabilities` возвращает `supported=true` только на API 29+ с `arm64-v8a`,
+  иначе `supported=false` + причина, а `status`/`lastError`/`prepare`/`connect`/`disconnect` не трогают
+  `OmniVpnService`/libbox (на Android 9 TV VPN честно `unsupported`, приложение работает полностью).
+  `apps/client/pubspec.yaml` → `0.4.1+1`.
+- **Проверка на физическом телефоне (OPPO CPH2725, Android 16 / API 36, arm64-v8a, 720×1604):** установлен
+  universal APK 0.4.0 → обновлён до 0.4.1 (`Success`, minSdk 28); встроенные `libtorrserver.so` +
+  `libomnicinema_hub.so` поднялись; Главная — живой каталог (Топ-10 «Мстители: Доктор Дум», «Гарри Поттер»,
+  «Дюна: Часть третья», «Новые релизы в 4K HDR», «Онгоинги»); Поиск `matrix` → «Матрица» (1999, TMDB 8.3) + «Люди»;
+  MediaDetailScreen «Матрица» (`The Matrix`, жанры, описание, «Смотреть», «Трейлеры (3)», «Скачать», статусы);
+  **воспроизведение:** плеер запустил «Матрицу» с `okru • 1080p • mp4` после каскадного failover с `rutube`
+  («поток не начал воспроизводиться за 12 с»), аппаратный декодер `c2.qti.avc.decoder` 1920×1088 ~25 fps, тайм-бар
+  2:09:47, «Пропустить интро», «Источники/Дорожки/RU»; Настройки — «Декодер и память» (декодер, «Лимит кэша постеров:
+  256 МБ», экономный режим 96 МБ); «VPN и сеть» — движок доступен (arm64/API 36). Скриншоты/UI-дампы сняты.
+- **Проверка на телевизоре (DEXP H32F8100Q, Android 9 / API 28, armeabi-v7a, 1280×720):** universal TV APK
+  (286 МБ) не установился — `INSTALL_FAILED_INSUFFICIENT_STORAGE` (на `/data` свободно 758 МБ); собран TV split
+  `OmniCinema-0.4.1-android-tv-armeabi-v7a.apk` (92,8 МБ; `flutter build apk --split-per-abi --dart-define=OMNI_VARIANT=tv`,
+  versionCode 6001) — установился `Success` (43 с); запуск: `libtorrserver.so` + `libomnicinema_hub.so` работают на
+  armeabi-v7a, Leanback-интерфейс (левая панель 5 вкладок), живой каталог «В каталоге: 322 тайтла · 18 витрин»,
+  D-Pad (DOWN/RIGHT/CENTER) открыл подборку «Новые релизы в 4K HDR» (20 тайтлов, чипы жанров, сортировка); крашей
+  и ошибок линковки нет.
+- **CI:** в job `android` добавлена сборка TV split armeabi-v7a (`OmniCinema-android-tv-armeabi-v7a.apk`,
+  `--split-per-abi --dart-define=OMNI_VARIANT=tv`, build number = APP_BUILD) для Android 9 ТВ с малым хранилищем;
+  ассет публикуется с релизом, SHA256SUMS включает его.
+- **Сборки 0.4.1 (локально, ключ из бэкапа; `key.properties` удалён):** `OmniCinema-0.4.1-android-universal.apk`
+  286,4 МБ (versionCode 5001), `OmniCinema-0.4.1-android-tv.apk` 286,2 МБ, `OmniCinema-0.4.1-android-tv-armeabi-v7a.apk`
+  92,8 МБ (6001), `OmniCinema-0.4.1-web-pwa.zip` 15,3 МБ (50 файлов, `/`); `apksigner --min-sdk-version 23` —
+  v1/v2/v3 `true`, сертификат `6f9cc7d8…4b2859`; `oc-guard apk-signing` OK; `aapt2`: `minSdkVersion:'28'`.
+- **Проверки:** Go `gofmt` пусто, `go vet` PASS, `go test -p 2 ./...` PASS (49 пакетов); Flutter `dart format`
+  0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **568/568 PASS**; `oc-guard all` 7/7;
+  prettier/plugin-syntax PASS; ассет синхронен.
+
+### 2027-01-01 — Волна 2: максимум контента и закрытие донорских пробелов
+
+- **AniList-расписание в Hub (`providers/anilist`, `catalog.ScheduleProvider`):** `POST /api/v1/catalog/schedule`
+  теперь агрегирует аниме-эфиры AniList вместе с TVMaze/TMDB. Резолв `anilist:<id>` напрямую или по названию
+  (`Page.media(search, type: ANIME, isAdult: false)`, выбор по году), эфиры — `Page.airingSchedules(mediaId_in,
+airingAt_greater/lesser, sort: TIME)` батчами по 50 id с пагинацией до 10 страниц; окно UTC `[from 00:00 − 1 с,
+to 23:59:59]`, adult исключён, дедупликация/сортировка, `SafeNetworkError` для сетевых ошибок, Kids fail-closed.
+  Тесты `anilist_test.go`, `catalog/extras_test.go` (агрегация с TVMaze, partial, kids), `live_test.go`
+  `TestLiveAniListSchedule` (live PASS, 200); описание в `openapi.yaml` обновлено.
+- **Манифест 1.5.0 — максимум IPTV:** +5 плейлистов iptv-org (`iptv_sports` 463, `iptv_news` 1075, `iptv_music` 775,
+  `iptv_entertainment` 905, `iptv_animation` 172 канала; live 200 из РФ), приоритеты 8–12; ассет синхронен,
+  `manifest_test.go`/`manifest_wave_test.go` обновлены; guard `manifest` PASS.
+- **Клиент — донорские пробелы (`docs/11` §12):** `VideoDecoderMode {auto, hardware, software}` → mpv `hwdec`
+  (`auto-safe`/`auto`/`no`) через `PlaybackBackend.setVideoDecoderMode`/`MediaKitBackend` до открытия потока
+  (`PlayerController.setDecoderMode`); `PlaybackPreferences.lowMemoryMode` + `posterCacheLimitMb` (64–1024 МБ) +
+  `core/image_cache_policy.dart` (применение на старте `main.dart` и при сохранении настроек, экономный режим ≤96 МБ,
+  `maximumSize` 120/300, очистка при уменьшении); UI-карточка «Декодер и память» в настройках. Новый
+  `test/donor_gaps_test.dart` (9 тестов) + расширены `settings_redesign_test.dart`, `playback_preferences_wave_test.dart`,
+  `support/player_fakes.dart`; всего **568/568 Flutter-тестов**.
+- **Hardening по ревью волны 2:** AniList `Year = 0` требует совпадения нормализованного названия (fuzzy-хит чужого
+  аниме пропускается), одинаковые title-запросы дедуплицируются, не более 12 поисков на запрос расписания;
+  `airingAt_lesser = windowEnd + 1` (граница включительная, эпизод в 23:59:59 не теряется); placeholder
+  `HUB_API_TOKEN` из `.env.example` трактуется Hub как незаданный (fail-closed 503); клиентское расписание для
+  `season = 0` показывает «Серия N» без «Сезон 0» и без дубля «Эпизод N» (+widget-тест).
+- **Окружение / без блокеров:** `.env.example` — учебный placeholder `HUB_API_TOKEN` (compose требует непустое
+  значение); `docker compose config` standalone Compose v5.8.1: `.env.example` exit 0 (6 сервисов), `.env` exit 0.
+  Локальный `go test -race ./...` с MinGW GCC 16.2 (`D:\tools\mingw64`) — PASS. CI-релиз **build-68** (коммит `885eecf`,
+  run 53040412306) зелёный: 8 ассетов, SHA-256 `OmniCinema-windows-x64.zip` сверен с `SHA256SUMS.txt`, внутри
+  `omnicinema-hub.exe`/`omnicinema.exe`/`TorrServer-windows-amd64.exe`/`pocketbase.exe`; CI-бинарник Hub запущен —
+  `/health` ok, `/syncplay/rooms` создаёт комнату; `omnicinema_update.json` — `build: 5068`, `channel: beta`.
+- **Проверки:** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (49 пакетов),
+  `go test -race ./...` PASS; Flutter `dart format` 0 изменений, `flutter analyze --no-pub` 0 issues,
+  `flutter test --no-pub` **568/568 PASS**; `node scripts/oc-guard.mjs all` 7/7; prettier, plugin-syntax, ассет
+  синхронен.
+- **Сборки 0.4.0 (локально, ключ из бэкапа, dart-define из `.env`; временный `key.properties` удалён после сборки):**
+  `apps/client/dist/OmniCinema-0.4.0-android-universal.apk` 286,3 МБ (versionCode 5001, versionName 0.4.0, minSdk 29,
+  targetSdk 36, leanback; внутри `libomnicinema_hub.so` 78,6/79,7/81,0 МБ, `libtorrserver.so` 63,3/62,8/65,6 МБ,
+  `libmpv.so`), `OmniCinema-0.4.0-android-tv.apk` 286,2 МБ, `OmniCinema-0.4.0-web-pwa.zip` 15,3 МБ (50 файлов с POSIX-путями `/`:
+  `index.html`, `flutter_bootstrap.js`/`flutter.js`, `main.dart.js`, `assets/hub/sources.manifest.json`); `apksigner --min-sdk-version 23` — v1/v2/v3 `true`, сертификат
+  SHA-256 `6f9cc7d8…4b2859`; `oc-guard apk-signing` 2/2 OK; SHA-256 universal `26ABEC8390EF9F1F…`. Встроенный Hub
+  `.so` пересобран под 3 ABI после ревью-фиксов (`go build -p 2 -trimpath -ldflags "-s -w"`, NDK API 29 clang).
+- **Smoke на эмуляторе `lansync36` (API 36, x86_64, `-gpu host -feature -Vulkan -memory 1536 -cores 2`):**
+  установка 0.4.0 — Success (10 с), запуск — `libtorrserver.so` + `libomnicinema_hub.so` поднялись, Главная —
+  «В каталоге: 330 тайтлов · 18 витрин»; Настройки → «Воспроизведение и субтитры» → карточка «Декодер и память»
+  («Декодер видео», «Лимит кэша постеров: 256 МБ», описание экономного режима 96 МБ) отрисована; UI-дампы и
+  скриншоты сняты. Финальный APK (после ревью-фиксов) переустановлен и проверен повторно (pid жив, sidecars живы).
+- **Live-проверки:** `go test` live AniList schedule PASS (200); CI-бинарник Hub (`omnicinema-hub.exe` из build-68)
+  с манифестом 1.5.0: `GET /api/v1/iptv/channels` — **8036 уникальных каналов** (General 2811, News 991,
+  Entertainment 831, Music 720, Movies 627, Sports 436); CI-релиз build-68 — `OmniCinema-windows-x64.zip` SHA-256
+  сходится с `SHA256SUMS.txt`, внутри `omnicinema-hub.exe`/`omnicinema.exe`/`TorrServer-windows-amd64.exe`/
+  `pocketbase.exe`, запуск hub exe: `/health` ok, SyncPlay-комната создаётся.
+
 ### 2027-01-01 — Волна «Aurora»: остаточный план P1–P3, доноры, редизайн, источники
 
 - **Go Hub (новые маршруты + контракт `openapi.yaml`, 29 путей):**

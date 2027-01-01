@@ -555,6 +555,125 @@ void main() {
     );
   });
 
+  testWidgets(
+    'playback card edits decoder, low-memory mode and poster cache limit',
+    (tester) async {
+      final deps = await _createDeps();
+      addTearDown(deps.dispose);
+      final cache = PaintingBinding.instance.imageCache;
+      final previousBytes = cache.maximumSizeBytes;
+      final previousSize = cache.maximumSize;
+      addTearDown(() {
+        cache.maximumSizeBytes = previousBytes;
+        cache.maximumSize = previousSize;
+        cache.clear();
+        cache.clearLiveImages();
+      });
+      final store = MemoryPlaybackPreferencesStore();
+      await _pumpSettings(tester, deps: deps, playbackStore: store);
+      await _revealPlayback(tester);
+
+      final lowMemory = find.byKey(const ValueKey('settings-low-memory'));
+      await tester.ensureVisible(lowMemory);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(lowMemory).value, isFalse);
+      expect(find.text('Экономный режим памяти'), findsOneWidget);
+      expect(
+        find.text(
+          'Ограничивает кэш постеров 96 МБ и уменьшает число хранимых '
+          'изображений',
+        ),
+        findsOneWidget,
+      );
+
+      // Poster cache slider: 64..1024 MiB in 32 MiB steps, default 256.
+      final posterSliderFinder = find.byKey(
+        const ValueKey('settings-poster-cache'),
+      );
+      await tester.ensureVisible(posterSliderFinder);
+      await tester.pumpAndSettle();
+      final posterSlider = tester.widget<Slider>(posterSliderFinder);
+      expect(posterSlider.min, 64);
+      expect(posterSlider.max, 1024);
+      expect(posterSlider.divisions, 30);
+      expect(posterSlider.value, 256);
+      expect(find.text('Лимит кэша постеров: 256 МБ'), findsOneWidget);
+
+      // Decoder segmented control: Авто / Аппаратный / Программный.
+      final decoder = find.byKey(const ValueKey('settings-decoder-segmented'));
+      await tester.ensureVisible(decoder);
+      await tester.pumpAndSettle();
+      expect(find.text('Декодер видео'), findsOneWidget);
+      expect(
+        tester.widget<SegmentedButton<VideoDecoderMode>>(decoder).selected,
+        {VideoDecoderMode.auto},
+      );
+      expect(find.text('Авто'), findsWidgets);
+      expect(
+        find.byKey(const ValueKey('settings-decoder-auto')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-decoder-hardware')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-decoder-software')),
+        findsOneWidget,
+      );
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('settings-decoder-hardware')),
+      );
+      expect(
+        tester.widget<SegmentedButton<VideoDecoderMode>>(decoder).selected,
+        {VideoDecoderMode.hardware},
+      );
+
+      // Slider values snap to the 32 MiB grid (500 -> 512).
+      tester.widget<Slider>(posterSliderFinder).onChanged!(500);
+      await tester.pumpAndSettle();
+      expect(find.text('Лимит кэша постеров: 512 МБ'), findsOneWidget);
+
+      // Enabling low-memory caps the effective limit at 96 MiB in the label.
+      await _tapVisible(tester, lowMemory);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(lowMemory).value, isTrue);
+      expect(
+        find.text(
+          'Лимит кэша постеров: 96 МБ (экономный режим, задано 512 МБ)',
+        ),
+        findsOneWidget,
+      );
+
+      // Save persists to the memory store and applies the image cache policy.
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('playback-save-button')),
+      );
+      expect(find.text('Настройки воспроизведения сохранены'), findsOneWidget);
+      expect(store.value.decoderMode, VideoDecoderMode.hardware);
+      expect(store.value.lowMemoryMode, isTrue);
+      expect(store.value.posterCacheLimitMb, 512);
+      expect(cache.maximumSizeBytes, 96 * 1024 * 1024);
+      expect(cache.maximumSize, 120);
+
+      // Turning low-memory off restores the full 512 MiB budget on save.
+      await _tapVisible(tester, lowMemory);
+      await tester.pumpAndSettle();
+      expect(find.text('Лимит кэша постеров: 512 МБ'), findsOneWidget);
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('playback-save-button')),
+      );
+      expect(store.value.lowMemoryMode, isFalse);
+      expect(store.value.decoderMode, VideoDecoderMode.hardware);
+      expect(store.value.posterCacheLimitMb, 512);
+      expect(cache.maximumSizeBytes, 512 * 1024 * 1024);
+      expect(cache.maximumSize, 300);
+    },
+  );
+
   testWidgets('scrobbling shows generic Hub hint without a loader', (
     tester,
   ) async {

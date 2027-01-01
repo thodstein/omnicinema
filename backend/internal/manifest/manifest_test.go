@@ -49,8 +49,8 @@ func TestParseRepositoryManifest(t *testing.T) {
 	if adapterWarnings != 0 {
 		t.Fatalf("tube adapter warnings = %d, want 0 (Q3 resolved by tube_adapters): %v", adapterWarnings, warnings)
 	}
-	if m.ManifestVersion != "1.4.0" {
-		t.Fatalf("manifest_version = %q, want 1.4.0", m.ManifestVersion)
+	if m.ManifestVersion != "1.5.0" {
+		t.Fatalf("manifest_version = %q, want 1.5.0", m.ManifestVersion)
 	}
 	if len(m.AISeriesSources.Feeds) != 3 {
 		t.Fatalf("ai feeds = %d, want 3", len(m.AISeriesSources.Feeds))

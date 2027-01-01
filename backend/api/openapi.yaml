@@ -1045,7 +1045,7 @@ paths:
 
   /catalog/schedule:
     post:
-      summary: Upcoming TV episode schedule and popular airing shows (TVMaze + TMDB)
+      summary: Upcoming TV/anime episode schedule and popular airing shows (TVMaze + TMDB + AniList)
       parameters:
         - name: profile_type
           in: query
@@ -1061,8 +1061,9 @@ paths:
       responses:
         "200":
           description:
-            Episodes in [from - 1 day, from + days - 1] plus up to 12 popular TV
-            cards. The kids profile is fail-closed and returns empty episodes/popular.
+            Episodes in [from - 1 day, from + days - 1] from TVMaze, TMDB and
+            AniList plus up to 12 popular TV cards. The kids profile is
+            fail-closed and returns empty episodes/popular.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ScheduleResponse" }

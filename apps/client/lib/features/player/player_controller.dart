@@ -515,6 +515,7 @@ class PlayerController extends ChangeNotifier {
       ),
     );
     invoke(() => backend.setVideoFit(prefs.videoFit));
+    invoke(() => backend.setVideoDecoderMode(prefs.decoderMode));
     invoke(() => backend.setAudioDelay(audioDelayMs));
     invoke(() => backend.setSubtitleDelay(subtitleDelayMs));
     invoke(
@@ -528,6 +529,18 @@ class PlayerController extends ChangeNotifier {
         await future;
       } catch (_) {}
     }
+  }
+
+  /// Applies the chosen decoder mode to [backend] before a stream is opened
+  /// (also re-applied on source switches and re-opens). Failures never block
+  /// playback.
+  Future<void> _applyDecoderModeTo(
+    PlaybackBackend backend,
+    VideoDecoderMode mode,
+  ) async {
+    try {
+      await backend.setVideoDecoderMode(mode);
+    } catch (_) {}
   }
 
   /// Currently active video surface (view layer wraps it in AspectRatio etc.).
@@ -691,7 +704,13 @@ class PlayerController extends ChangeNotifier {
     }
     if (gen != _openGeneration) return;
     final existingBackend = _primary;
-    if (existingBackend != null) await _applyHttpProxyTo(existingBackend);
+    if (existingBackend != null) {
+      await _applyHttpProxyTo(existingBackend);
+      await _applyDecoderModeTo(
+        existingBackend,
+        playbackPreferences.decoderMode,
+      );
+    }
     if (gen != _openGeneration) return;
     try {
       localSkipMarkers = await _loadLocalSkipMarkers(next);
@@ -726,6 +745,8 @@ class PlayerController extends ChangeNotifier {
     final backend = _ensurePrimary();
     _activePlaybackUrl = path;
     try {
+      await _applyDecoderModeTo(backend, playbackPreferences.decoderMode);
+      if (gen != _openGeneration) return;
       await backend.open(
         path,
         startPosition: startPosition,
@@ -837,6 +858,8 @@ class PlayerController extends ChangeNotifier {
     _startTorrentStats(torrentHash);
     final backend = _ensurePrimary();
     try {
+      await _applyDecoderModeTo(backend, playbackPreferences.decoderMode);
+      if (seq != _sourceSeq || gen != _openGeneration) return;
       await backend.open(
         url,
         startPosition: startPosition,
@@ -2399,6 +2422,19 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {}
     try {
       await _primary?.setVideoFit(fit);
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Updates the video decoder mode (auto/hardware/software), persists it and
+  /// pushes it to the active backend.
+  Future<void> setDecoderMode(VideoDecoderMode mode) async {
+    playbackPreferences = playbackPreferences.copyWith(decoderMode: mode);
+    try {
+      await _playbackPreferences.save(playbackPreferences);
+    } catch (_) {}
+    try {
+      await _primary?.setVideoDecoderMode(mode);
     } catch (_) {}
     if (!_disposed) notifyListeners();
   }

@@ -223,6 +223,11 @@ abstract class PlaybackBackend extends ChangeNotifier {
     double outline = 1,
   }) async {}
 
+  /// Selects how video frames are decoded (`hwdec` on mpv): automatic,
+  /// hardware or software. Backends without support keep the default no-op
+  /// behavior.
+  Future<void> setVideoDecoderMode(VideoDecoderMode mode) async {}
+
   /// Routes media HTTP(S) requests through [proxyUrl] (desktop VPN sidecar
   /// `http://127.0.0.1:<port>`), or clears the proxy when `null`. Backends
   /// without support keep the default no-op behavior.

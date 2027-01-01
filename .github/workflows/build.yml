@@ -266,6 +266,14 @@ jobs:
             "${COMMON_DEFINES[@]}" --dart-define=OMNI_VARIANT=tv
           cp build/app/outputs/flutter-apk/app-release.apk dist/OmniCinema-android-tv.apk
 
+          # Android TV split APK for low-storage Android 9 (armeabi-v7a) TVs:
+          # the universal TV APK (~286 MB) does not fit small /data partitions
+          # (INSTALL_FAILED_INSUFFICIENT_STORAGE), while the armeabi-v7a split is ~93 MB.
+          flutter build apk --release --split-per-abi \
+            --build-name="$APP_VERSION" --build-number="$APP_BUILD" \
+            "${COMMON_DEFINES[@]}" --dart-define=OMNI_VARIANT=tv
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/OmniCinema-android-tv-armeabi-v7a.apk
+
           ls -lh dist
       - name: Verify APK signing schemes (v1 JAR + v2 + v3)
         working-directory: apps/client

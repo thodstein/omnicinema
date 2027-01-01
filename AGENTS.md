@@ -80,8 +80,10 @@ tools/oc-guard/  Rust CLI проверок репозитория (Cargo.toml, s
   портирован из `D:\NahemVPN` (RoadShield) → `apps/client/android/app/libs/libbox.aar`, `android/.../vpn/OmniVpnService.kt`
   (`VpnService` + `libbox.PlatformInterface`), `VpnBridge.kt` (канал `com.thodstein.omnicinema/vpn`), Flutter-модуль
   `apps/client/lib/features/vpn/`. Движок входит в APK и обновляется вместе с приложением кнопкой «Проверить обновления»;
-  `minSdk = 29`, нативный libbox только arm64-v8a; Windows/Linux/Web — `unsupported`. Детали и остаток M7 —
-  `docs/08_UPDATES_AND_VPN.md`.
+  `minSdk = 28` (Android 9+ для телефонов и Android TV), AAR libbox объявляет minSdk 29 и подключается через
+  `tools:overrideLibrary="go.libbox.gojni"`; нативный libbox только arm64-v8a и работает на Android 10+ (API 29) —
+  на `armeabi-v7a`/API < 29 `VpnBridge.capabilities` честно возвращает `supported=false` с причиной; Windows/Linux/Web —
+  `unsupported`. Детали и остаток M7 — `docs/08_UPDATES_AND_VPN.md`.
 
 - Go Hub размещается в `backend/` (решение Q2: `docker-compose.yml` собирает `./backend` и монтирует `./backend/config`).
 - `sources.manifest.json` и `openapi.yaml` живут в `backend/config/` и `backend/api/` — не дублировать их в корне.

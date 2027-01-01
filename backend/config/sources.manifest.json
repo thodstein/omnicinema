@@ -1,5 +1,5 @@
 {
-  "manifest_version": "1.4.0",
+  "manifest_version": "1.5.0",
   "auto_update_interval_hours": 12,
   "failover_policy": {
     "healthcheck_interval_minutes": 15,
@@ -639,6 +639,46 @@
         "priority": 7,
         "type": "m3u8",
         "url": "https://iptv-org.github.io/iptv/categories/documentary.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_sports",
+        "name": "Спорт (iptv-org)",
+        "priority": 8,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/categories/sports.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_news",
+        "name": "Новости (iptv-org)",
+        "priority": 9,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/categories/news.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_music",
+        "name": "Музыка (iptv-org)",
+        "priority": 10,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/categories/music.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_entertainment",
+        "name": "Развлекательные (iptv-org)",
+        "priority": 11,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/categories/entertainment.m3u",
+        "enabled": true
+      },
+      {
+        "id": "iptv_animation",
+        "name": "Анимация (iptv-org)",
+        "priority": 12,
+        "type": "m3u8",
+        "url": "https://iptv-org.github.io/iptv/categories/animation.m3u",
         "enabled": true
       }
     ],

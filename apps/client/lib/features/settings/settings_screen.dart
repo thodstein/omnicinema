@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/hub_models.dart';
 import '../../core/app_config.dart';
 import '../../core/app_version.dart';
+import '../../core/image_cache_policy.dart';
 import '../../ui/ambient_background.dart';
 import '../../ui/brand_mark.dart';
 import '../../ui/design_tokens.dart';
@@ -875,6 +876,9 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   bool _scrobblingEnabled = true;
   bool _smartDownloadsEnabled = false;
   bool _miniPlayerEnabled = true;
+  VideoDecoderMode _decoderMode = VideoDecoderMode.auto;
+  bool _lowMemoryMode = false;
+  int _posterCacheLimitMb = PlaybackPreferences.defaultPosterCacheLimitMb;
   bool _loading = true;
   bool _saving = false;
   ScrobbleStatus? _scrobbleStatus;
@@ -898,6 +902,13 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   static const int _delaySliderMaxMs = 2000;
   static const int _delaySliderStepMs = 50;
   static const int _delaySliderDivisions = 80;
+
+  /// Poster cache limits are stored in 64..1024 MiB and edited in 32 MiB steps.
+  static const int _posterCacheStepMb = 32;
+  static const int _posterCacheDivisions =
+      (PlaybackPreferences.maxPosterCacheLimitMb -
+          PlaybackPreferences.minPosterCacheLimitMb) ~/
+      _posterCacheStepMb;
 
   List<int> _minuteItems() {
     final items = [..._stillWatchingMinuteOptions];
@@ -976,6 +987,11 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
         _scrobblingEnabled = prefs.scrobblingEnabled;
         _smartDownloadsEnabled = prefs.smartDownloadsEnabled;
         _miniPlayerEnabled = prefs.miniPlayerEnabled;
+        _decoderMode = prefs.decoderMode;
+        _lowMemoryMode = prefs.lowMemoryMode;
+        _posterCacheLimitMb = PlaybackPreferences.clampPosterCacheLimitMb(
+          prefs.posterCacheLimitMb,
+        );
         _loading = false;
       });
     } catch (_) {
@@ -1017,42 +1033,51 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
     if (_saving) return;
     setState(() => _saving = true);
     var saved = true;
+    final next = PlaybackPreferences(
+      preferredStudio: _studioController.text.trim(),
+      preferredQuality: _quality,
+      autoSkipIntro: _autoSkipIntro,
+      stillWatchingEnabled: _stillWatchingEnabled,
+      stillWatchingMinutes: _stillWatchingMinutes,
+      stillWatchingEpisodes: _stillWatchingEpisodes,
+      afrEnabled: _afrEnabled,
+      audioPassthrough: _audioPassthrough,
+      subtitleFontSize: PlaybackPreferences.clampSubtitleFontSize(
+        _subtitleFontSize,
+      ),
+      subtitleBackgroundOpacity:
+          PlaybackPreferences.clampSubtitleBackgroundOpacity(
+            _subtitleBackgroundOpacity,
+          ),
+      videoFit: _videoFit,
+      subtitlePosition: PlaybackPreferences.clampSubtitlePosition(
+        _subtitlePosition,
+      ),
+      subtitleOutline: PlaybackPreferences.clampSubtitleOutline(
+        _subtitleOutline,
+      ),
+      audioDelayMs: PlaybackPreferences.clampAudioDelayMs(_audioDelayMs),
+      subtitleDelayMs: PlaybackPreferences.clampSubtitleDelayMs(
+        _subtitleDelayMs,
+      ),
+      scrobblingEnabled: _scrobblingEnabled,
+      smartDownloadsEnabled: _smartDownloadsEnabled,
+      miniPlayerEnabled: _miniPlayerEnabled,
+      decoderMode: _decoderMode,
+      lowMemoryMode: _lowMemoryMode,
+      posterCacheLimitMb: PlaybackPreferences.clampPosterCacheLimitMb(
+        _posterCacheLimitMb,
+      ),
+    );
     try {
-      await _store.save(
-        PlaybackPreferences(
-          preferredStudio: _studioController.text.trim(),
-          preferredQuality: _quality,
-          autoSkipIntro: _autoSkipIntro,
-          stillWatchingEnabled: _stillWatchingEnabled,
-          stillWatchingMinutes: _stillWatchingMinutes,
-          stillWatchingEpisodes: _stillWatchingEpisodes,
-          afrEnabled: _afrEnabled,
-          audioPassthrough: _audioPassthrough,
-          subtitleFontSize: PlaybackPreferences.clampSubtitleFontSize(
-            _subtitleFontSize,
-          ),
-          subtitleBackgroundOpacity:
-              PlaybackPreferences.clampSubtitleBackgroundOpacity(
-                _subtitleBackgroundOpacity,
-              ),
-          videoFit: _videoFit,
-          subtitlePosition: PlaybackPreferences.clampSubtitlePosition(
-            _subtitlePosition,
-          ),
-          subtitleOutline: PlaybackPreferences.clampSubtitleOutline(
-            _subtitleOutline,
-          ),
-          audioDelayMs: PlaybackPreferences.clampAudioDelayMs(_audioDelayMs),
-          subtitleDelayMs: PlaybackPreferences.clampSubtitleDelayMs(
-            _subtitleDelayMs,
-          ),
-          scrobblingEnabled: _scrobblingEnabled,
-          smartDownloadsEnabled: _smartDownloadsEnabled,
-          miniPlayerEnabled: _miniPlayerEnabled,
-        ),
-      );
+      await _store.save(next);
     } catch (_) {
       saved = false;
+    }
+    if (saved) {
+      // Apply the low-memory / poster-cache limits immediately (Kazumi-style
+      // low-memory mode) without waiting for an app restart.
+      applyImageCachePolicy(next);
     }
     if (!mounted) return;
     setState(() => _saving = false);
@@ -1077,6 +1102,27 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   static int _snapDelayMs(double value) {
     final snapped = (value / _delaySliderStepMs).round() * _delaySliderStepMs;
     return snapped.clamp(_delaySliderMinMs, _delaySliderMaxMs);
+  }
+
+  static int _snapPosterCacheLimitMb(double value) {
+    final stepped = (value / _posterCacheStepMb).round() * _posterCacheStepMb;
+    return PlaybackPreferences.clampPosterCacheLimitMb(stepped);
+  }
+
+  /// Effective poster cache limit shown in the UI: capped at 96 MiB while the
+  /// low-memory mode is enabled.
+  int get _effectivePosterCacheMb => effectivePosterCacheLimitFor(
+    lowMemoryMode: _lowMemoryMode,
+    posterCacheLimitMb: _posterCacheLimitMb,
+  );
+
+  String _posterCacheLabel() {
+    final effective = _effectivePosterCacheMb;
+    if (_lowMemoryMode && effective < _posterCacheLimitMb) {
+      return 'Лимит кэша постеров: $effective МБ '
+          '(экономный режим, задано $_posterCacheLimitMb МБ)';
+    }
+    return 'Лимит кэша постеров: $effective МБ';
   }
 
   Widget _toggleTile({
@@ -1525,6 +1571,70 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
                     onChanged: (value) {
                       if (value != null) setState(() => _videoFit = value);
                     },
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Divider(),
+                const SizedBox(height: 8),
+                Text(
+                  'Декодер и память',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Аппаратный декодер использует GPU (быстрее и меньше '
+                  'нагружает процессор), программный совместим со всеми '
+                  'кодеками. Экономный режим ограничивает кэш постеров '
+                  '96 МБ.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _SettingRow(
+                  label: 'Декодер видео',
+                  builder: (context, _) => SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SegmentedButton<VideoDecoderMode>(
+                      key: const ValueKey('settings-decoder-segmented'),
+                      showSelectedIcon: false,
+                      segments: [
+                        for (final mode in VideoDecoderMode.values)
+                          ButtonSegment<VideoDecoderMode>(
+                            value: mode,
+                            label: Text(
+                              mode.label,
+                              key: ValueKey('settings-decoder-${mode.value}'),
+                            ),
+                          ),
+                      ],
+                      selected: {_decoderMode},
+                      onSelectionChanged: (selection) =>
+                          setState(() => _decoderMode = selection.first),
+                    ),
+                  ),
+                ),
+                _toggleTile(
+                  key: const ValueKey('settings-low-memory'),
+                  title: 'Экономный режим памяти',
+                  subtitle:
+                      'Ограничивает кэш постеров 96 МБ и уменьшает число '
+                      'хранимых изображений',
+                  value: _lowMemoryMode,
+                  onChanged: (value) => setState(() => _lowMemoryMode = value),
+                ),
+                _sliderBlock(
+                  key: const ValueKey('settings-poster-cache'),
+                  label: _posterCacheLabel(),
+                  value: _posterCacheLimitMb.toDouble(),
+                  min: PlaybackPreferences.minPosterCacheLimitMb.toDouble(),
+                  max: PlaybackPreferences.maxPosterCacheLimitMb.toDouble(),
+                  divisions: _posterCacheDivisions,
+                  sliderLabel: '$_effectivePosterCacheMb МБ',
+                  onChanged: (value) => setState(
+                    () => _posterCacheLimitMb = _snapPosterCacheLimitMb(value),
                   ),
                 ),
                 const SizedBox(height: 8),

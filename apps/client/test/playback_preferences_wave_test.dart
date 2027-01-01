@@ -12,6 +12,9 @@ void main() {
     expect(defaults.scrobblingEnabled, isTrue);
     expect(defaults.smartDownloadsEnabled, isFalse);
     expect(defaults.miniPlayerEnabled, isTrue);
+    expect(defaults.decoderMode, VideoDecoderMode.auto);
+    expect(defaults.lowMemoryMode, isFalse);
+    expect(defaults.posterCacheLimitMb, 256);
 
     // Legacy call sites keep the defaults.
     const legacy = PlaybackPreferences(
@@ -25,6 +28,9 @@ void main() {
     expect(legacy.scrobblingEnabled, isTrue);
     expect(legacy.smartDownloadsEnabled, isFalse);
     expect(legacy.miniPlayerEnabled, isTrue);
+    expect(legacy.decoderMode, VideoDecoderMode.auto);
+    expect(legacy.lowMemoryMode, isFalse);
+    expect(legacy.posterCacheLimitMb, 256);
 
     expect(PlaybackPreferences.defaultSubtitlePosition, 10.0);
     expect(PlaybackPreferences.defaultSubtitleOutline, 1.0);

@@ -29,8 +29,10 @@ android {
 
     defaultConfig {
         applicationId = "com.thodstein.omnicinema"
-        // Android 10+ is required by the bundled sing-box libbox VPN engine (NahemVPN/RoadShield build).
-        minSdk = 29
+        // Android 9+ (API 28) is supported for phones and Android TV. The bundled
+        // sing-box libbox VPN engine (NahemVPN/RoadShield build) itself requires
+        // API 29 and arm64-v8a, so VpnBridge reports "unsupported" elsewhere.
+        minSdk = 28
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

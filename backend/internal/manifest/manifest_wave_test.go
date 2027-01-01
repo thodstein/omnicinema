@@ -180,10 +180,15 @@ func TestRepositoryManifestWaveSources(t *testing.T) {
 		priority int
 		url      string
 	}{
-		"iptv_series":      {"Сериалы (iptv-org)", 4, "https://iptv-org.github.io/iptv/categories/series.m3u"},
-		"iptv_kids":        {"Детские каналы (iptv-org)", 5, "https://iptv-org.github.io/iptv/categories/kids.m3u"},
-		"iptv_classic":     {"Классическое кино (iptv-org)", 6, "https://iptv-org.github.io/iptv/categories/classic.m3u"},
-		"iptv_documentary": {"Документальное (iptv-org)", 7, "https://iptv-org.github.io/iptv/categories/documentary.m3u"},
+		"iptv_series":        {"Сериалы (iptv-org)", 4, "https://iptv-org.github.io/iptv/categories/series.m3u"},
+		"iptv_kids":          {"Детские каналы (iptv-org)", 5, "https://iptv-org.github.io/iptv/categories/kids.m3u"},
+		"iptv_classic":       {"Классическое кино (iptv-org)", 6, "https://iptv-org.github.io/iptv/categories/classic.m3u"},
+		"iptv_documentary":   {"Документальное (iptv-org)", 7, "https://iptv-org.github.io/iptv/categories/documentary.m3u"},
+		"iptv_sports":        {"Спорт (iptv-org)", 8, "https://iptv-org.github.io/iptv/categories/sports.m3u"},
+		"iptv_news":          {"Новости (iptv-org)", 9, "https://iptv-org.github.io/iptv/categories/news.m3u"},
+		"iptv_music":         {"Музыка (iptv-org)", 10, "https://iptv-org.github.io/iptv/categories/music.m3u"},
+		"iptv_entertainment": {"Развлекательные (iptv-org)", 11, "https://iptv-org.github.io/iptv/categories/entertainment.m3u"},
+		"iptv_animation":     {"Анимация (iptv-org)", 12, "https://iptv-org.github.io/iptv/categories/animation.m3u"},
 	}
 	byID := map[string]IPTVPlaylist{}
 	for _, pl := range m.IPTVSources.Playlists {

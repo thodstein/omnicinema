@@ -381,3 +381,23 @@ emerald, crimson, ocean }` с русскими подписями, отдель�
 - **Проверки:** Flutter `dart format` 0 изменений, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub`
   **556/556 PASS**; Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (49 пакетов);
   `node scripts/oc-guard.mjs all` 7/7; манифест-ассет синхронен.
+
+## 17. Волна 2027-01-01 (вторая): декодер, экономный режим памяти и лимит кэша постеров
+
+- **Настройки → «Воспроизведение и субтитры» → карточка «Декодер и память»:**
+  - «Декодер видео» (`SegmentedButton<VideoDecoderMode>`): Авто (`hwdec=auto-safe`) / Аппаратный (`hwdec=auto`) /
+    Программный (`hwdec=no`). `MediaKitBackend` пишет mpv-свойство `hwdec` до открытия потока; на Web и голосовом
+    бэкенде — no-op. `PlayerController` применяет режим при каждом открытии источника/локального файла и по смене
+    настройки (`setDecoderMode`). Доноры: Nova/TVBoxOSC/Kazumi (`docs/11_OPEN_SOURCE_DONORS.md` §12).
+  - «Экономный режим памяти»: эффективный лимит кэша постеров `min(лимит, 96 МБ)`, `maximumSize` кэша 120 вместо
+    300; «Лимит кэша постеров» — слайдер 64–1024 МБ (шаг 32) с показом эффективного значения. Политика применяется
+    `core/image_cache_policy.dart` (`applyImageCachePolicy`) на старте приложения и после сохранения настроек;
+    при уменьшении лимита кэш изображений и live-изображения очищаются (донор Kazumi).
+- **Модель:** `PlaybackPreferences` — новые поля `decoderMode`, `lowMemoryMode`, `posterCacheLimitMb`
+  (JSON-совместимость со старыми payload’ами, clamp 64–1024, неизвестный декодер → `auto`), ключи
+  `playback.decoder_mode` / `playback.low_memory_mode` / `playback.poster_cache_limit_mb`.
+- **Тесты:** `test/donor_gaps_test.dart` (9 тестов: enum/parse, дефолты/clamp/JSON/legacy, store, image cache policy
+  и очистка, маппинг mpv, применение в контроллере), расширены `settings_redesign_test.dart`,
+  `playback_preferences_wave_test.dart`, `support/player_fakes.dart`; всего **568/568 Flutter-тестов**, analyze 0
+  (`shell_search_schedule_test.dart` дополнительно проверяет AniList-эпизод с `season = 0`: «Серия N» без «Сезон 0»
+  и без дубля «Эпизод N»).

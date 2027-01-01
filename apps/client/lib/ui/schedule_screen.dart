@@ -922,12 +922,21 @@ class _EpisodeCardState extends State<_EpisodeCard> {
     final title = episode.showTitle.trim().isEmpty
         ? 'Без названия'
         : episode.showTitle.trim();
-    final seasonEpisode = 'Сезон ${episode.season} • Серия ${episode.episode}';
+    final seasonEpisode = episode.season > 0
+        ? 'Сезон ${episode.season} • Серия ${episode.episode}'
+        : 'Серия ${episode.episode}';
     final meta = <String>[
       if (episode.airtime.trim().isNotEmpty) episode.airtime.trim(),
       if (episode.network.trim().isNotEmpty) episode.network.trim(),
     ].join(' • ');
-    final episodeName = episode.name.trim();
+    final rawEpisodeName = episode.name.trim();
+    final normalizedEpisodeName = rawEpisodeName.toLowerCase();
+    final episodeName =
+        normalizedEpisodeName.isEmpty ||
+            normalizedEpisodeName == 'эпизод ${episode.episode}' ||
+            normalizedEpisodeName == 'серия ${episode.episode}'
+        ? ''
+        : rawEpisodeName;
     final overview = episode.overview.trim();
     final semantics =
         '$title, $seasonEpisode'

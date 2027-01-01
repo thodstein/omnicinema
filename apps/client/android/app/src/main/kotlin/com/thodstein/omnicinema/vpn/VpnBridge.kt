@@ -3,6 +3,7 @@ package com.thodstein.omnicinema.vpn
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
@@ -19,6 +20,20 @@ object VpnBridge {
 
     private var pendingConsent: MethodChannel.Result? = null
 
+    // The bundled libgojni.so exists only for arm64-v8a and libbox requires API 29+.
+    // On other devices (e.g. Android 9 armeabi-v7a TV) the engine must never be
+    // touched: reporting "unsupported" keeps the app fully functional without VPN.
+    private fun engineSupported(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", ignoreCase = true) }
+
+    private fun unsupportedReason(): String =
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            "Встроенный VPN требует Android 10+ (API 29)"
+        } else {
+            "Встроенный VPN поддерживается только на arm64-v8a"
+        }
+
     fun attach(
         context: Context,
         messenger: BinaryMessenger,
@@ -27,16 +42,27 @@ object VpnBridge {
         val appContext = context.applicationContext
         val channel = MethodChannel(messenger, CHANNEL)
         channel.setMethodCallHandler { call, result ->
+            val supported = engineSupported()
+            if (!supported && call.method != "capabilities") {
+                when (call.method) {
+                    "status" -> result.success(OmniVpnService.STATE_DISCONNECTED)
+                    "lastError" -> result.success(null)
+                    "disconnect" -> result.success(null)
+                    "prepare", "connect" -> result.error("UNSUPPORTED", unsupportedReason(), null)
+                    else -> result.notImplemented()
+                }
+                return@setMethodCallHandler
+            }
             when (call.method) {
                 "capabilities" ->
                     result.success(
                         mapOf(
-                            "supported" to true,
-                            "engineReady" to true,
+                            "supported" to supported,
+                            "engineReady" to supported,
                             "platform" to "android",
                             "engine" to OmniVpnService.ENGINE_NAME,
                             "engineVersion" to OmniVpnService.ENGINE_VERSION,
-                            "reason" to "",
+                            "reason" to if (supported) "" else unsupportedReason(),
                         ),
                     )
                 "status" -> result.success(OmniVpnService.state)

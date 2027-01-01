@@ -21,6 +21,33 @@ func TestFromLookupDefaults(t *testing.T) {
 	}
 }
 
+func TestHubAPITokenPlaceholderIsIgnored(t *testing.T) {
+	for _, raw := range []string{
+		"replace-with-random-32-plus-chars",
+		"  replace-with-random-32-plus-chars  ",
+		"REPLACE-WITH-random-32-plus-chars",
+	} {
+		cfg := FromLookup(func(key string) string {
+			if key == "HUB_API_TOKEN" {
+				return raw
+			}
+			return ""
+		})
+		if cfg.HubAPIToken != "" {
+			t.Fatalf("placeholder %q must normalize to empty, got %q", raw, cfg.HubAPIToken)
+		}
+	}
+	cfg := FromLookup(func(key string) string {
+		if key == "HUB_API_TOKEN" {
+			return "  real-secret-token  "
+		}
+		return ""
+	})
+	if cfg.HubAPIToken != "real-secret-token" {
+		t.Fatalf("real token = %q, want trimmed value", cfg.HubAPIToken)
+	}
+}
+
 func TestFromLookupOverrides(t *testing.T) {
 	env := map[string]string{
 		"HUB_PORT":                    "9090",

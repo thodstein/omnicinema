@@ -700,3 +700,32 @@ Overview/Genres/IMDb/TMDB/KP/PosterURL/SourceURL`, классификация fi
   `scrobble`, `syncplay`, `torrents`, `subtitles`, `catalog`, `api`); guard `manifest`/`openapi` PASS; манифест-ассет
   синхронен (SHA-256 совпадает). `TRAKT_ACCESS_TOKEN`/`SHIKIMORI_TOKEN` проброшены в `.env.example`, `docker-compose.yml`,
   embedded Hub (`--dart-define=OMNI_*`) и CI workflow.
+
+## Манифест 1.5.0 (2027-01-01, волна 2): расширенный IPTV и аниме-расписание AniList
+
+- **IPTV +5 плейлистов iptv-org** (live-пробы 2027-01-01 из РФ: все HTTP 200): `iptv_sports` (463 канала),
+  `iptv_news` (1075), `iptv_music` (775), `iptv_entertainment` (905), `iptv_animation` (172), приоритеты 8–12.
+  Вместе с прежними 7 плейлистами (`iptv_primary_ru`, movies 733, general 2907, series 459, kids 432, classic 86,
+  documentary 237) манифест описывает ~8,2 тыс. строк плейлистов; слияние/дедупликация по имени и URL —
+  в `internal/iptv` без изменений. Манифест-ассет синхронен, `manifest_version` = `1.5.0`. Live-смоук
+  (`GET /api/v1/iptv/channels` с манифестом 1.5.0, холодный старт): **8036 уникальных каналов** за 25,8 с; топ-группы
+  General 2811, News 991, Entertainment 831, Music 720, Movies 627, Sports 436.
+- **AniList в расписании (`catalog.ScheduleProvider`):** `providers/anilist` реализует `ScheduleEpisodes`:
+  - резолв шоу: `anilist:<id>` напрямую; для `title` — `Page.media(search, type: ANIME, isAdult: false)` (perPage 3)
+    с выбором по году (точный год, затем `±1`/0, иначе пропуск); при `Year = 0` требуется совпадение нормализованного
+    названия с `title`/`original_title`, чтобы нечёткий поиск не приклеил чужое аниме; adult исключается; одинаковые
+    запросы (название+год) дедуплицируются, не более 12 title-поисков на один запрос расписания;
+  - запрос эфиров: `Page { pageInfo { hasNextPage } airingSchedules(mediaId_in, airingAt_greater, airingAt_lesser,
+sort: TIME) { airingAt episode media { id title { english romaji native } isAdult coverImage { large } } } }`,
+    батчи по 50 id, до 10 страниц, `airingAt_lesser = windowEnd + 1` (граница исключающая) — окно
+    `[from 00:00 UTC − 1 с, to 23:59:59 UTC]` включительно + защитная фильтрация по окну;
+  - маппинг: `MediaID = anilist:<id>`, `Season = 0`, `Episode`, `Name = «Эпизод N»`, `Airdate`/`Airtime` в UTC,
+    `Network = AniList`, `ImageURL` — постер; дедупликация и сортировка по `airingAt/ShowTitle/Episode/MediaID`;
+  - ошибки GraphQL/HTTP — понятные русские сообщения, сеть — `transport.SafeNetworkError`, отмена контекста
+    сохраняется. `POST /api/v1/catalog/schedule` агрегирует AniList вместе с TVMaze/TMDB (Kids fail-closed,
+    кэш/лимиты прежние); описание обновлено в `openapi.yaml`.
+  - Особенность API AniList (live): аргумента `Page(search:)` нет (`400 Unknown argument "search" on field "Page"`),
+    поиск только через `Page.media(search: ...)`.
+- **Проверки:** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (49 пакетов),
+  `go test -race ./...` PASS (локально MinGW GCC 16.2); guard `manifest`/`openapi` PASS; live-смоук AniList
+  (`OMNICINEMA_LIVE_ANILIST=1`) — API доступен (200, в локальном окне дат эпизодов не было).

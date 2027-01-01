@@ -4,6 +4,7 @@ import 'package:omnicinema/features/localization/localization_api.dart';
 import 'package:omnicinema/features/localization/localization_models.dart';
 import 'package:omnicinema/features/player/playback_backend.dart';
 import 'package:omnicinema/features/player/voice_track_resolver.dart';
+import 'package:omnicinema/features/settings/playback_preferences.dart';
 
 class MemoryHubSettingsStore implements HubSettingsStore {
   MemoryHubSettingsStore(this.value);
@@ -26,6 +27,7 @@ class FakeBackend extends PlaybackBackend {
   final List<bool> openedAutoPlay = [];
   final List<String> selectedAudio = [];
   final List<String> selectedSubtitles = [];
+  final List<VideoDecoderMode> decoderModes = [];
   final List<String?> httpProxies = [];
   final List<double> volumes = [];
   final List<double> rates = [];
@@ -130,6 +132,11 @@ class FakeBackend extends PlaybackBackend {
   @override
   Future<void> setHttpProxy(String? proxyUrl) async {
     httpProxies.add(proxyUrl);
+  }
+
+  @override
+  Future<void> setVideoDecoderMode(VideoDecoderMode mode) async {
+    decoderModes.add(mode);
   }
 
   @override

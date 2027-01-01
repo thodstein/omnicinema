@@ -25,6 +25,30 @@ enum VideoFitMode {
   }
 }
 
+/// Video decoding mode passed to the playback engine (`hwdec` in mpv).
+enum VideoDecoderMode {
+  auto('auto', 'Авто'),
+  hardware('hardware', 'Аппаратный'),
+  software('software', 'Программный');
+
+  const VideoDecoderMode(this.value, this.label);
+
+  /// Persisted value.
+  final String value;
+
+  /// Russian UI label.
+  final String label;
+
+  /// Parses a persisted value; unknown/empty values fall back to [auto].
+  static VideoDecoderMode parse(String? raw) {
+    final normalized = (raw ?? '').trim().toLowerCase();
+    for (final mode in VideoDecoderMode.values) {
+      if (mode.value == normalized || mode.name == normalized) return mode;
+    }
+    return VideoDecoderMode.auto;
+  }
+}
+
 /// User playback preferences shared by catalog resolution, settings and the
 /// player. Stored in SharedPreferences with safe fallbacks for tests/web.
 @immutable
@@ -48,7 +72,14 @@ class PlaybackPreferences {
     this.scrobblingEnabled = true,
     this.smartDownloadsEnabled = false,
     this.miniPlayerEnabled = true,
+    this.decoderMode = VideoDecoderMode.auto,
+    this.lowMemoryMode = false,
+    this.posterCacheLimitMb = defaultPosterCacheLimitMb,
   });
+
+  static const int defaultPosterCacheLimitMb = 256;
+  static const int minPosterCacheLimitMb = 64;
+  static const int maxPosterCacheLimitMb = 1024;
 
   static const double defaultSubtitleFontSize = 30;
   static const double minSubtitleFontSize = 16;
@@ -104,6 +135,10 @@ class PlaybackPreferences {
   /// Clamps the subtitle delay into -5000..5000 ms.
   static int clampSubtitleDelayMs(int value) =>
       value.clamp(minSubtitleDelayMs, maxSubtitleDelayMs).toInt();
+
+  /// Clamps the poster image cache limit into 64..1024 MiB.
+  static int clampPosterCacheLimitMb(int value) =>
+      value.clamp(minPosterCacheLimitMb, maxPosterCacheLimitMb).toInt();
 
   /// Preferred dubbing/fandub studio; sent to Hub as `preferred_studio`
   /// (adds Dub_Match +50 to the stream score).
@@ -165,6 +200,17 @@ class PlaybackPreferences {
   /// Show the mini player when playback continues in the background.
   final bool miniPlayerEnabled;
 
+  /// Video decoder preference (`hwdec` on mpv: auto-safe/auto/no).
+  final VideoDecoderMode decoderMode;
+
+  /// Low-memory mode: caps the poster cache (96 MiB) and the image cache entry
+  /// count.
+  final bool lowMemoryMode;
+
+  /// Poster image cache limit in MiB (64..1024, default 256); clamped further
+  /// to 96 MiB while [lowMemoryMode] is on.
+  final int posterCacheLimitMb;
+
   PlaybackPreferences copyWith({
     String? preferredStudio,
     String? preferredQuality,
@@ -184,6 +230,9 @@ class PlaybackPreferences {
     bool? scrobblingEnabled,
     bool? smartDownloadsEnabled,
     bool? miniPlayerEnabled,
+    VideoDecoderMode? decoderMode,
+    bool? lowMemoryMode,
+    int? posterCacheLimitMb,
   }) {
     return PlaybackPreferences(
       preferredStudio: preferredStudio ?? this.preferredStudio,
@@ -207,6 +256,117 @@ class PlaybackPreferences {
       smartDownloadsEnabled:
           smartDownloadsEnabled ?? this.smartDownloadsEnabled,
       miniPlayerEnabled: miniPlayerEnabled ?? this.miniPlayerEnabled,
+      decoderMode: decoderMode ?? this.decoderMode,
+      lowMemoryMode: lowMemoryMode ?? this.lowMemoryMode,
+      posterCacheLimitMb: posterCacheLimitMb ?? this.posterCacheLimitMb,
+    );
+  }
+
+  /// Serializes all playback preferences (used for sync/backup payloads).
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'preferred_studio': preferredStudio,
+    'preferred_quality': preferredQuality,
+    'auto_skip_intro': autoSkipIntro,
+    'still_watching_enabled': stillWatchingEnabled,
+    'still_watching_minutes': stillWatchingMinutes,
+    'still_watching_episodes': stillWatchingEpisodes,
+    'afr_enabled': afrEnabled,
+    'audio_passthrough': audioPassthrough,
+    'subtitle_font_size': subtitleFontSize,
+    'subtitle_background_opacity': subtitleBackgroundOpacity,
+    'video_fit': videoFit.value,
+    'subtitle_position': subtitlePosition,
+    'subtitle_outline': subtitleOutline,
+    'audio_delay_ms': audioDelayMs,
+    'subtitle_delay_ms': subtitleDelayMs,
+    'scrobbling_enabled': scrobblingEnabled,
+    'smart_downloads_enabled': smartDownloadsEnabled,
+    'mini_player_enabled': miniPlayerEnabled,
+    'decoder_mode': decoderMode.value,
+    'low_memory_mode': lowMemoryMode,
+    'poster_cache_limit_mb': posterCacheLimitMb,
+  };
+
+  static bool _jsonBool(Object? raw, bool fallback) =>
+      raw is bool ? raw : fallback;
+
+  static int? _jsonInt(Object? raw) {
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim());
+    return null;
+  }
+
+  static double? _jsonDouble(Object? raw) {
+    if (raw is num && raw.isFinite) return raw.toDouble();
+    if (raw is String) {
+      final parsed = double.tryParse(raw.trim());
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    return null;
+  }
+
+  static String _jsonString(Object? raw) => raw is String ? raw.trim() : '';
+
+  /// Restores preferences from [toJson] output. Missing fields keep their
+  /// defaults (backwards compatible with older payloads), unknown decoder
+  /// values fall back to [VideoDecoderMode.auto], and out-of-range values are
+  /// clamped.
+  factory PlaybackPreferences.fromJson(Object? raw) {
+    if (raw is! Map) return const PlaybackPreferences();
+    final minutes =
+        _jsonInt(raw['still_watching_minutes']) ??
+        SharedPlaybackPreferencesStore.defaultStillWatchingMinutes;
+    final episodes =
+        _jsonInt(raw['still_watching_episodes']) ??
+        SharedPlaybackPreferencesStore.defaultStillWatchingEpisodes;
+    final rawFontSize = _jsonDouble(raw['subtitle_font_size']);
+    final rawOpacity = _jsonDouble(raw['subtitle_background_opacity']);
+    final rawPosition = _jsonDouble(raw['subtitle_position']);
+    final rawOutline = _jsonDouble(raw['subtitle_outline']);
+    final rawAudioDelay = _jsonInt(raw['audio_delay_ms']);
+    final rawSubtitleDelay = _jsonInt(raw['subtitle_delay_ms']);
+    final rawPosterLimit = _jsonInt(raw['poster_cache_limit_mb']);
+    return PlaybackPreferences(
+      preferredStudio: _jsonString(raw['preferred_studio']),
+      preferredQuality: _jsonString(raw['preferred_quality']),
+      autoSkipIntro: _jsonBool(raw['auto_skip_intro'], false),
+      stillWatchingEnabled: _jsonBool(raw['still_watching_enabled'], true),
+      stillWatchingMinutes: minutes > 0
+          ? minutes
+          : SharedPlaybackPreferencesStore.defaultStillWatchingMinutes,
+      stillWatchingEpisodes: episodes > 0
+          ? episodes
+          : SharedPlaybackPreferencesStore.defaultStillWatchingEpisodes,
+      afrEnabled: _jsonBool(raw['afr_enabled'], false),
+      audioPassthrough: _jsonBool(raw['audio_passthrough'], false),
+      subtitleFontSize: rawFontSize == null
+          ? defaultSubtitleFontSize
+          : clampSubtitleFontSize(rawFontSize),
+      subtitleBackgroundOpacity: rawOpacity == null
+          ? defaultSubtitleBackgroundOpacity
+          : clampSubtitleBackgroundOpacity(rawOpacity),
+      videoFit: VideoFitMode.parse(_jsonString(raw['video_fit'])),
+      subtitlePosition: rawPosition == null
+          ? defaultSubtitlePosition
+          : clampSubtitlePosition(rawPosition),
+      subtitleOutline: rawOutline == null
+          ? defaultSubtitleOutline
+          : clampSubtitleOutline(rawOutline),
+      audioDelayMs: rawAudioDelay == null
+          ? 0
+          : clampAudioDelayMs(rawAudioDelay),
+      subtitleDelayMs: rawSubtitleDelay == null
+          ? 0
+          : clampSubtitleDelayMs(rawSubtitleDelay),
+      scrobblingEnabled: _jsonBool(raw['scrobbling_enabled'], true),
+      smartDownloadsEnabled: _jsonBool(raw['smart_downloads_enabled'], false),
+      miniPlayerEnabled: _jsonBool(raw['mini_player_enabled'], true),
+      decoderMode: VideoDecoderMode.parse(_jsonString(raw['decoder_mode'])),
+      lowMemoryMode: _jsonBool(raw['low_memory_mode'], false),
+      posterCacheLimitMb: rawPosterLimit == null
+          ? defaultPosterCacheLimitMb
+          : clampPosterCacheLimitMb(rawPosterLimit),
     );
   }
 
@@ -230,10 +390,13 @@ class PlaybackPreferences {
       other.subtitleDelayMs == subtitleDelayMs &&
       other.scrobblingEnabled == scrobblingEnabled &&
       other.smartDownloadsEnabled == smartDownloadsEnabled &&
-      other.miniPlayerEnabled == miniPlayerEnabled;
+      other.miniPlayerEnabled == miniPlayerEnabled &&
+      other.decoderMode == decoderMode &&
+      other.lowMemoryMode == lowMemoryMode &&
+      other.posterCacheLimitMb == posterCacheLimitMb;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
     preferredStudio,
     preferredQuality,
     autoSkipIntro,
@@ -252,7 +415,10 @@ class PlaybackPreferences {
     scrobblingEnabled,
     smartDownloadsEnabled,
     miniPlayerEnabled,
-  );
+    decoderMode,
+    lowMemoryMode,
+    posterCacheLimitMb,
+  ]);
 }
 
 /// Persistence contract for [PlaybackPreferences].
@@ -289,6 +455,9 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
   static const String smartDownloadsEnabledKey =
       'playback.smart_downloads_enabled';
   static const String miniPlayerEnabledKey = 'playback.mini_player_enabled';
+  static const String decoderModeKey = 'playback.decoder_mode';
+  static const String lowMemoryModeKey = 'playback.low_memory_mode';
+  static const String posterCacheLimitMbKey = 'playback.poster_cache_limit_mb';
 
   static const int defaultStillWatchingMinutes = 120;
   static const int defaultStillWatchingEpisodes = 2;
@@ -336,6 +505,16 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
     return fallback;
   }
 
+  static String? _readString(SharedPreferences prefs, String key) {
+    try {
+      final value = prefs.get(key);
+      if (value is String) return value;
+    } catch (_) {
+      // Corrupt value -> fall back to the default.
+    }
+    return null;
+  }
+
   @override
   Future<PlaybackPreferences> load() async {
     final prefs = await _prefs();
@@ -351,6 +530,7 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
     final rawOutline = _readDouble(prefs, subtitleOutlineKey);
     final rawAudioDelay = _readInt(prefs, audioDelayMsKey);
     final rawSubtitleDelay = _readInt(prefs, subtitleDelayMsKey);
+    final rawPosterLimit = _readInt(prefs, posterCacheLimitMbKey);
     return PlaybackPreferences(
       preferredStudio: (prefs.getString(studioKey) ?? '').trim(),
       preferredQuality: (prefs.getString(qualityKey) ?? '').trim(),
@@ -384,6 +564,11 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       scrobblingEnabled: _readBool(prefs, scrobblingEnabledKey, true),
       smartDownloadsEnabled: _readBool(prefs, smartDownloadsEnabledKey, false),
       miniPlayerEnabled: _readBool(prefs, miniPlayerEnabledKey, true),
+      decoderMode: VideoDecoderMode.parse(_readString(prefs, decoderModeKey)),
+      lowMemoryMode: _readBool(prefs, lowMemoryModeKey, false),
+      posterCacheLimitMb: rawPosterLimit == null
+          ? PlaybackPreferences.defaultPosterCacheLimitMb
+          : PlaybackPreferences.clampPosterCacheLimitMb(rawPosterLimit),
     );
   }
 
@@ -445,6 +630,14 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       preferences.smartDownloadsEnabled,
     );
     await prefs.setBool(miniPlayerEnabledKey, preferences.miniPlayerEnabled);
+    await prefs.setString(decoderModeKey, preferences.decoderMode.value);
+    await prefs.setBool(lowMemoryModeKey, preferences.lowMemoryMode);
+    await prefs.setInt(
+      posterCacheLimitMbKey,
+      PlaybackPreferences.clampPosterCacheLimitMb(
+        preferences.posterCacheLimitMb,
+      ),
+    );
   }
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -673,5 +674,95 @@ func TestExtrasScheduleKidsDegradationAndCapability(t *testing.T) {
 	capped, err := capService.Schedule(context.Background(), ProfileStandard, shows, from, 7)
 	if err != nil || len(capped.Episodes) != 200 {
 		t.Fatalf("episode cap = %d, err = %v", len(capped.Episodes), err)
+	}
+}
+
+func TestExtrasScheduleAggregatesAniListWithOtherProviders(t *testing.T) {
+	from := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var tvmazeShows, anilistShows []ScheduleShow
+	tvmaze := &extrasProvider{
+		id:         "tvmaze",
+		categories: []string{"series"},
+		scheduleFn: func(ctx context.Context, shows []ScheduleShow, windowFrom, windowTo time.Time) ([]ScheduleEpisode, error) {
+			mu.Lock()
+			tvmazeShows = append([]ScheduleShow{}, shows...)
+			mu.Unlock()
+			return []ScheduleEpisode{
+				{ShowTitle: "Дом Дракона", MediaID: "tvmaze:900", Season: 1, Episode: 1, Name: "Серия 1", Airdate: "2027-01-02", Airtime: "21:00", Network: "HBO"},
+			}, nil
+		},
+		airingFn: func(ctx context.Context) ([]MediaCard, error) {
+			return []MediaCard{{ID: "tmdb:1", MediaType: "series", Category: "series", Title: "Популярный"}}, nil
+		},
+	}
+	anilist := &extrasProvider{
+		id:         "anilist",
+		categories: []string{"doramas"},
+		scheduleFn: func(ctx context.Context, shows []ScheduleShow, windowFrom, windowTo time.Time) ([]ScheduleEpisode, error) {
+			mu.Lock()
+			anilistShows = append([]ScheduleShow{}, shows...)
+			mu.Unlock()
+			return []ScheduleEpisode{
+				{ShowTitle: "One Piece", MediaID: "anilist:21", Season: 0, Episode: 1123, Name: "Эпизод 1123", Airdate: "2027-01-02", Airtime: "12:00", Network: "AniList", ImageURL: "https://cdn.example.test/21.jpg"},
+				{ShowTitle: "Naruto", MediaID: "anilist:20", Season: 0, Episode: 5, Name: "Эпизод 5", Airdate: "2027-01-01", Airtime: "18:30", Network: "AniList"},
+			}, nil
+		},
+	}
+	service := NewService(Options{Providers: []Provider{tvmaze, anilist}})
+	shows := []ScheduleShow{
+		{Title: "Дом Дракона", Year: 2022, MediaID: "tmdb:94997"},
+		{Title: "One Piece", MediaID: "anilist:21"},
+		{Title: "Naruto", Year: 2002, MediaID: "anilist:20"},
+	}
+	result, err := service.Schedule(context.Background(), ProfileStandard, shows, from, 3)
+	if err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	if len(result.Episodes) != 3 {
+		t.Fatalf("episodes = %d, want 3 (merged): %+v", len(result.Episodes), result.Episodes)
+	}
+	wantIDs := []string{"anilist:20", "anilist:21", "tvmaze:900"}
+	wantTimes := []string{"18:30", "12:00", "21:00"}
+	for i := range wantIDs {
+		if result.Episodes[i].MediaID != wantIDs[i] || result.Episodes[i].Airtime != wantTimes[i] {
+			t.Fatalf("episode %d = %+v, want media_id %s at %s", i, result.Episodes[i], wantIDs[i], wantTimes[i])
+		}
+	}
+	if len(result.Popular) != 1 || result.Popular[0].ID != "tmdb:1" {
+		t.Fatalf("popular = %+v", result.Popular)
+	}
+	mu.Lock()
+	if len(tvmazeShows) != len(shows) || len(anilistShows) != len(shows) {
+		mu.Unlock()
+		t.Fatalf("providers must receive all shows: tvmaze=%+v anilist=%+v", tvmazeShows, anilistShows)
+	}
+	for i := range shows {
+		if tvmazeShows[i] != shows[i] || anilistShows[i] != shows[i] {
+			mu.Unlock()
+			t.Fatalf("shows %d passed wrong: tvmaze=%+v anilist=%+v", i, tvmazeShows[i], anilistShows[i])
+		}
+	}
+	mu.Unlock()
+
+	// When one schedule provider fails, the other provider's episodes still
+	// aggregate (partial result), and the kids profile stays fail-closed.
+	failingTVMaze := &extrasProvider{
+		id: "tvmaze",
+		scheduleFn: func(ctx context.Context, shows []ScheduleShow, windowFrom, windowTo time.Time) ([]ScheduleEpisode, error) {
+			return nil, errors.New("tvmaze down")
+		},
+	}
+	partialService := NewService(Options{Providers: []Provider{failingTVMaze, anilist}})
+	partial, err := partialService.Schedule(context.Background(), ProfileStandard, shows, from, 3)
+	if err != nil {
+		t.Fatalf("partial Schedule: %v", err)
+	}
+	if len(partial.Episodes) != 2 || partial.Episodes[0].MediaID != "anilist:20" || partial.Episodes[1].MediaID != "anilist:21" {
+		t.Fatalf("partial episodes = %+v", partial.Episodes)
+	}
+	kids, err := service.Schedule(context.Background(), ProfileKids, shows, from, 3)
+	if err != nil || kids.Episodes == nil || len(kids.Episodes) != 0 || kids.Popular == nil || len(kids.Popular) != 0 {
+		t.Fatalf("kids schedule = %+v, err = %v", kids, err)
 	}
 }

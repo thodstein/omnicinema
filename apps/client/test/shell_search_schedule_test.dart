@@ -209,6 +209,7 @@ class _HubMock {
   bool failSearch = false;
   bool failSchedule = false;
   bool emptySchedule = false;
+  bool scheduleAniList = false;
   final List<String> searchQueries = [];
   final List<String> peopleQueries = [];
   final List<Map<String, dynamic>> scheduleRequests = [];
@@ -255,10 +256,23 @@ class _HubMock {
     'total': 1,
   };
 
-  static Map<String, dynamic> _scheduleJson() => {
+  Map<String, dynamic> _scheduleJson() => {
     'from': '2027-01-01',
     'days': 7,
     'episodes': [
+      if (scheduleAniList)
+        {
+          'show_title': 'Naruto',
+          'media_id': 'anilist:20',
+          'season': 0,
+          'episode': 1123,
+          'name': 'Эпизод 1123',
+          'airdate': '2027-01-01',
+          'airtime': '12:00',
+          'network': 'AniList',
+          'image_url': '',
+          'overview': '',
+        },
       {
         'show_title': 'Дом Дракона',
         'media_id': 'tvmaze:82',
@@ -1139,6 +1153,34 @@ void main() {
         expect(detail.card.mediaType, 'series');
         expect(detail.initialSeason, 2);
         expect(detail.initialEpisode, 1);
+      },
+    );
+
+    testWidgets(
+      'AniList episode without season hides "Сезон 0" and duplicate name',
+      (tester) async {
+        final f = await _makeCatalogFixture();
+        f.mock.scheduleAniList = true;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: OmniTheme.dark(),
+            home: ScheduleScreen(
+              catalog: f.catalog,
+              library: f.library,
+              clock: () => DateTime(2027, 1, 1, 12),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('schedule-episode-anilist:20-0-1123')),
+          findsOneWidget,
+        );
+        expect(find.text('Серия 1123'), findsOneWidget);
+        expect(find.text('Сезон 0 • Серия 1123'), findsNothing);
+        expect(find.text('Эпизод 1123'), findsNothing);
+        expect(find.text('12:00 • AniList'), findsOneWidget);
       },
     );
 

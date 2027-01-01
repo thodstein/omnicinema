@@ -50,6 +50,22 @@ class MediaKitBackend extends PlaybackBackend {
   int _subtitleDelayMs = 0;
   double _subtitlePosition = PlaybackPreferences.defaultSubtitlePosition;
   double _subtitleOutline = PlaybackPreferences.defaultSubtitleOutline;
+  VideoDecoderMode _decoderMode = VideoDecoderMode.auto;
+
+  /// mpv `hwdec` value for [mode].
+  ///
+  /// Адаптировано из donors/Nova / TVBoxOSC / Kazumi (выбор декодера) —
+  /// реализация на Dart с нуля (docs/11_OPEN_SOURCE_DONORS.md §6).
+  static String mpvHwdec(VideoDecoderMode mode) {
+    switch (mode) {
+      case VideoDecoderMode.auto:
+        return 'auto-safe';
+      case VideoDecoderMode.hardware:
+        return 'auto';
+      case VideoDecoderMode.software:
+        return 'no';
+    }
+  }
 
   @override
   PlaybackSnapshot get snapshot => _snapshot;
@@ -274,6 +290,20 @@ class MediaKitBackend extends PlaybackBackend {
     if (!_closed) notifyListeners();
   }
 
+  @override
+  Future<void> setVideoDecoderMode(VideoDecoderMode mode) async {
+    _decoderMode = mode;
+    await _applyVideoDecoderMode();
+    if (!_closed) notifyListeners();
+  }
+
+  /// Sets mpv `hwdec` before every open so source switches and re-opens keep
+  /// the chosen decoder mode. No-op on web (`<video>`) and audio-only backends.
+  Future<void> _applyVideoDecoderMode() async {
+    if (!_videoEnabled || _closed) return;
+    await setMpvProperty(_player, 'hwdec', mpvHwdec(_decoderMode));
+  }
+
   // Адаптировано из plezy/lib/services/player_sync_offsets.dart (docs/11_OPEN_SOURCE_DONORS.md §10)
   /// Formats a millisecond offset as mpv seconds (`-0.15`, `0.5`, `0`).
   static String formatMpvSeconds(int milliseconds) {
@@ -380,6 +410,7 @@ class MediaKitBackend extends PlaybackBackend {
       await _applyAudioPassthrough();
     }
     await _applyHttpProxyForUrl(url);
+    await _applyVideoDecoderMode();
     final media = Media(
       url,
       httpHeaders: headers,

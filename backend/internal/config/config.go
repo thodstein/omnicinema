@@ -46,6 +46,22 @@ type Config struct {
 	ShikimoriToken           string
 }
 
+// hubAPITokenPlaceholderPrefix marks the public placeholder value shipped in
+// .env.example. Treating it as "not configured" keeps the API fail-closed
+// (503) when the example file is copied to .env without a real token.
+const hubAPITokenPlaceholderPrefix = "replace-with"
+
+func normalizeHubAPIToken(raw string) string {
+	token := strings.TrimSpace(raw)
+	if token == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(token), hubAPITokenPlaceholderPrefix) {
+		return ""
+	}
+	return token
+}
+
 // Load reads configuration from the process environment and applies defaults
 // that match docker-compose.yml.
 func Load() Config {
@@ -58,7 +74,7 @@ func FromLookup(get func(string) string) Config {
 	return Config{
 		Port:                     valueOr(get("HUB_PORT"), "8080"),
 		BindHost:                 strings.TrimSpace(get("HUB_BIND_HOST")),
-		HubAPIToken:              strings.TrimSpace(get("HUB_API_TOKEN")),
+		HubAPIToken:              normalizeHubAPIToken(get("HUB_API_TOKEN")),
 		TorrServerURL:            trimSlash(valueOr(get("TORRSERVER_URL"), "http://torrserver:8090")),
 		ProwlarrURL:              trimSlash(valueOr(get("PROWLARR_URL"), "http://prowlarr:9696")),
 		ProwlarrAPIKey:           strings.TrimSpace(get("PROWLARR_API_KEY")),

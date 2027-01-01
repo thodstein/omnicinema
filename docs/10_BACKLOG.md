@@ -8,6 +8,60 @@
 > реализованы и покрыты тестами. Ниже — что закрыто и какие остались только внешние ограничения (BLOCKED), не
 > зависящие от кода. Журнал проверок — в `PROGRESS.md`, накопленные факты — в `docs/AGENTS-MEMORY.md`.
 
+## Закрыто (2027-01-01, волна 3: Android 9 TV, проверка на устройствах, CI TV split)
+
+- [x] **Android 9 / TV-совместимость (`minSdk 28`):** `build.gradle.kts` `minSdk = 28`, `AndroidManifest.xml`
+      `<uses-sdk tools:overrideLibrary="go.libbox.gojni"/>` (AAR объявляет 29); `VpnBridge.capabilities` —
+      `supported=true` только на API 29+ `arm64-v8a` (иначе `false` + причина, libbox/`OmniVpnService` не
+      загружаются); `pubspec.yaml` → `0.4.1+1`.
+- [x] **Физический телефон (OPPO CPH2725, Android 16, arm64-v8a):** 0.4.1 установлен/обновлён; встроенные
+      `libtorrserver.so` + `libomnicinema_hub.so`; живой каталог (Топ-10, 4K HDR, онгоинги), поиск `matrix`,
+      MediaDetail «Матрица» (TMDB 8.3); **воспроизведение** — «Матрица» пошла с `okru 1080p mp4` после failover с
+      `rutube` (12 с), аппаратный `c2.qti.avc.decoder` 1920×1088 ~25 fps; настройки «Декодер и память»;
+      VPN — движок доступен (arm64/API 36).
+- [x] **Физический телевизор (DEXP H32F8100Q, Android 9 / API 28, armeabi-v7a, 1280×720):** universal TV APK
+      (286 МБ) не поместился (`INSTALL_FAILED_INSUFFICIENT_STORAGE`, свободно 758 МБ) → собран TV split
+      `OmniCinema-0.4.1-android-tv-armeabi-v7a.apk` (92,8 МБ, `--split-per-abi --dart-define=OMNI_VARIANT=tv`);
+      установлен (43 с), работает: встроенные Hub+TorrServer на armeabi-v7a, Leanback-панель, каталог
+      «322 тайтла · 18 витрин», D-Pad открывает подборку «Новые релизы в 4K HDR», крашей нет.
+- [x] **CI:** job `android` публикует `OmniCinema-android-tv-armeabi-v7a.apk` (TV split для Android 9 ТВ с малым
+      хранилищем), SHA256SUMS включает ассет.
+- [x] **Проверки:** Go 49 пакетов PASS (gofmt/vet/test); Flutter 568/568 PASS, analyze 0, format 0; guard 7/7;
+      prettier/plugin-syntax PASS; локальные сборки 0.4.1 (universal 286,4 МБ, TV 286,2 МБ, TV split 92,8 МБ, Web
+      15,3 МБ) подписаны v1/v2/v3, `minSdkVersion:'28'`.
+
+## Закрыто (2027-01-01, волна 2: максимум контента, донорские пробелы, окружение)
+
+- [x] **AniList-расписание:** `providers/anilist` реализует `catalog.ScheduleProvider` — `POST /api/v1/catalog/schedule`
+      агрегирует аниме-эфиры AniList вместе с TVMaze/TMDB (резолв `anilist:<id>` и по названию, `Page.media(search,
+type: ANIME, isAdult: false)`, `Page.airingSchedules(mediaId_in, airingAt_greater/lesser, sort: TIME)` с пагинацией,
+      adult исключён, окно UTC, Kids fail-closed, `SafeNetworkError`); openapi-описание обновлено; unit-тесты + live-смоук
+      (API 200). `docs/03_SOURCES_AND_PARSERS.md` — раздел «Манифест 1.5.0».
+- [x] **+5 IPTV-плейлистов iptv-org (манифест 1.5.0):** `iptv_sports` (463 канала), `iptv_news` (1075), `iptv_music`
+      (775), `iptv_entertainment` (905), `iptv_animation` (172) — все live 200 из РФ; приоритеты 8–12, ассет синхронен,
+      guard Go+Rust PASS. Вместе с прежними 7 плейлистами live `/api/v1/iptv/channels` отдаёт **8036 уникальных
+      каналов** (General 2811, News 991, Entertainment 831, Music 720, Movies 627, Sports 436).
+- [x] **Донорские пробелы клиента (`docs/11` §12):** карточка «Декодер и память» в настройках —
+      «Декодер видео» (`VideoDecoderMode auto/hardware/software` → mpv `hwdec auto-safe/auto/no`, применяется до
+      открытия потока), «Экономный режим памяти» (лимит кэша постеров ≤96 МБ, `maximumSize` 120) и «Лимит кэша
+      постеров» 64–1024 МБ (`core/image_cache_policy.dart`, применяется на старте и при сохранении, очистка при
+      уменьшении). Тесты: `donor_gaps_test.dart` + расширены `settings_redesign_test`/`playback_preferences_wave_test`.
+- [x] **Локальные ограничения окружения закрыты, где возможно без прав администратора:**
+      `go test -race ./...` PASS локально (MinGW GCC 16.2 `D:\tools\mingw64`); `docker compose config` standalone
+      Compose v5.8.1: `--env-file .env.example -f docker-compose.yml config -q` → exit 0 (в `.env.example` добавлен
+      учебный placeholder `HUB_API_TOKEN`), с `.env` exit 0, 6 сервисов; CI-релиз **build-68** (коммит `885eecf`)
+      зелёный: SHA-256 `OmniCinema-windows-x64.zip` сходится с `SHA256SUMS.txt`, внутри `omnicinema-hub.exe`,
+      `omnicinema.exe`, `TorrServer-windows-amd64.exe`, `pocketbase.exe`; извлечённый CI `omnicinema-hub.exe` запущен —
+      `/health` ok, `/syncplay/rooms` создаёт комнату.
+- [x] **Hardening по независимому ревью волны 2:** AniList `Year = 0` требует совпадения названия (иначе fuzzy-хит
+      чужого аниме пропускается), дедупликация и лимит 12 title-поисков, `airingAt_lesser = windowEnd + 1` (эпизод ровно
+      в 23:59:59 последнего дня окна не теряется); placeholder `HUB_API_TOKEN` из `.env.example` трактуется Hub как
+      незаданный (API остаётся fail-closed 503); клиентское расписание для `season = 0` показывает «Серия N» без
+      «Сезон 0» и дубля «Эпизод N»; `docker compose config` с `.env.example` → exit 0 (6 сервисов).
+- [x] **Проверки:** Go `gofmt`/`go vet`/`go test ./...` PASS (49 пакетов) + `go test -race ./...` PASS; Flutter
+      `dart format` 0, `flutter analyze --no-pub` 0 issues, `flutter test --no-pub` **568/568 PASS**; `oc-guard all`
+      7/7; prettier/plugin-syntax PASS; live AniList schedule PASS. Сборки 0.4.0/0.4.1 и smoke — см. `PROGRESS.md`.
+
 ## Закрыто (2027-01-01, волна «Aurora + остаточный план + доноры»)
 
 - [x] **Остаточный план P1:** полноэкранный `MediaDetailScreen` (Sliver-параллакс, раскрываемый синопсис, D-Pad),
@@ -502,10 +556,14 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
 
 ## Внешние ограничения (BLOCKED, не требуют кода)
 
-- [ ] **Физическое Android arm64-устройство:** проверка `libbox.aar` (arm64-v8a) на реальном железе. Runtime-путь
-      `VpnService`/`libbox`/TUN/маршрутизация/data-plane/disconnect проверен на эмуляторе `lansync36` с локальной
-      x86_64-сборкой того же движка (см. выше); физического arm64-устройства для arm64-специфичной и аппаратной
-      проверки (AFR, аппаратные кодеки, arm64 `libgojni.so`) нет.
+- [ ] **Физические устройства — что осталось:** телефон OPPO CPH2725 (Android 16, arm64-v8a) и ТВ DEXP H32F8100Q
+      (Android 9, armeabi-v7a) проверены 2027-01-01: запуск, встроенные Hub+TorrServer, каталог, поиск, детальный
+      экран, воспроизведение с аппаратным декодером и failover (`okru`/`rutube`) на телефоне, Leanback + D-Pad на ТВ,
+      VPN-карточка на телефоне показывает движок доступным. Осталось: end-to-end подключение VPN с реальным
+      профилем sing-box владельца на физическом arm64-устройстве (runtime движка проверен на эмуляторе с x86_64
+      QA-сборкой); AFR/passthrough и аппаратные кодеки ТВ (Android 9) — не проверялись (нет подходящего контента/UI-пути);
+      на ТВ с 758 МБ свободного `/data` universal TV APK (286 МБ) не ставится — использовать TV split
+      `OmniCinema-android-tv-armeabi-v7a.apk` (~93 МБ), автообновление на таком ТВ ограничено размером хранилища.
 - [ ] **Живая регистрация Cloudflare WARP с машины разработки:** `api.cloudflareclient.com` недоступен из локальной
       сети (повторно проверено 2026-12-29: TCP/HTTPS timeout ~12 с); протокол проверен unit-тестами (X25519
       RFC 7748, ретраи, разбор ответа, reserved). Аналогично YouTube Atom фиды (Curious Refuge, AISTLabs) недоступны
@@ -537,11 +595,14 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
 - [ ] **Автономная поставка — что осталось:** TorrServer и PocketBase теперь входят в Windows zip, TorrServer — в
       Android APK (`libtorrserver.so`); Prowlarr/JacRed остаются только в Docker-контуре (заменены key-free Knaben +
       Apibay; Knaben не индексирует кириллицу — RU-контент идёт через онлайн-балансеры). PocketBase на Android не
-      встраивается (нет официальных сборок; ModernC SQLite падает SIGSYS — аккаунт/синк опциональны). Проверить на
-      реальном Android-устройстве/эмуляторе запуск `libtorrserver.so` из `nativeLibraryDir` и полный Windows-sidecar
-      цикл на релизном zip (в CI собирается, локальный Windows APK/ATL-сборка недоступна).
+      встраивается (нет официальных сборок; ModernC SQLite падает SIGSYS — аккаунт/синк опциональны). Запуск
+      `libtorrserver.so` из `nativeLibraryDir` проверен на эмуляторе `lansync36`, телефоне OPPO (Android 16) и ТВ DEXP
+      (Android 9, armeabi-v7a): sidecar живёт вместе с `libomnicinema_hub.so`; Windows-sidecar цикл проверен на
+      релизных zip build 35/build-68 (в CI собирается, локальный Windows APK/ATL-сборка недоступна).
 - [ ] **Локальный Docker engine:** Docker CLI/Desktop отсутствует, WSL-дистрибутивы не установлены; `docker compose up`
-      и live-сервисы локально не запустить. `docker compose config` проверен standalone-бинарём Compose v5.8.1;
+      и live-сервисы локально не запустить. `docker compose config` проверен standalone-бинарём Compose v5.8.1:
+      `--env-file .env.example -f docker-compose.yml config -q` → exit 0 (6 сервисов; в `.env.example` добавлен
+      учебный placeholder `HUB_API_TOKEN`), с `.env` — exit 0;
       Docker-образ Hub (`ubuntu:24.04`) собирается в CI-джобе Go Hub; внешний Linux Piper 1.9.2 рассчитан на glibc ≥ 2.38.
 - [ ] **Локальная Windows desktop-сборка из исходников:** блокировка Developer Mode/symlink обойдена без прав
       администратора — junctions (`mklink /J`) в `windows/flutter/ephemeral/.plugin_symlinks` и
@@ -550,5 +611,6 @@ bytes 44-99/308744`), backward-compatible `audio_url`; allowlist артефак�
       Сборка доходит до компиляции плагинов и останавливается на отсутствующем компоненте ATL в `D:\BuildTools`
       (`atlstr.h` для `flutter_secure_storage_windows`; нужен `Microsoft.VisualStudio.Component.VC.ATL` через
       Visual Studio Installer, требуются права администратора). CI Windows x64 собирает релизный zip (зелёный),
-      скачанный артефакт build 35 проверен локальным запуском. Физическая проверка воспроизведения `media_kit` на
+      скачанные артефакты build 35 и build-68 проверены локальным запуском (SHA-256 по `SHA256SUMS.txt`, состав zip,
+      smoke `omnicinema-hub.exe`: `/health` ok, SyncPlay-комната создаётся). Физическая проверка воспроизведения `media_kit` на
       Windows/Android TV — требуется устройство (на эмуляторе `lansync36` запуск/загрузка `libmpv.so` проверяются отдельно).

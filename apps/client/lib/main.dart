@@ -13,6 +13,7 @@ import 'core/app_version.dart';
 import 'core/biometric_verifier.dart';
 import 'core/doh_http.dart';
 import 'core/embedded_hub.dart';
+import 'core/image_cache_policy.dart';
 import 'core/secret_store.dart';
 import 'data/app_database_opener.dart';
 import 'data/library_repository.dart';
@@ -122,6 +123,14 @@ Future<void> main() async {
   final playbackPreferencesStore = SharedPlaybackPreferencesStore(
     preferences: preferences,
   );
+  PlaybackPreferences startupPlaybackPreferences;
+  try {
+    startupPlaybackPreferences = await playbackPreferencesStore.load();
+  } catch (_) {
+    startupPlaybackPreferences = const PlaybackPreferences();
+  }
+  // Poster cache limit and low-memory mode apply from the first frame.
+  applyImageCachePolicy(startupPlaybackPreferences);
   final translationPreferencesStore = SharedTranslationPreferencesStore(
     preferences: preferences,
   );

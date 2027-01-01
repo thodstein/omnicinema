@@ -121,9 +121,11 @@
 
 Осознанные/остаточные пробелы доноров (не входят в ТЗ, кандидаты следующих волн):
 
-- Пользовательские стили субтитров (размер/фон/позиция) и профили декодера/аудио-устройства (Stremio/TVBoxOSC).
-- Zoom/stretch/aspect-ratio и выбор аппаратного/программного декодера в плеере (Nova/TVBoxOSC).
-- Low-memory режим клиента и ручной лимит кэша постеров (Kazumi).
+- Пользовательские стили субтитров (размер/фон/позиция) и профили декодера/аудио-устройства (Stremio/TVBoxOSC):
+  стили субтитров и выбор декодера закрыты в §12; остаются профили аудио-устройства.
+- Zoom/stretch/aspect-ratio и выбор аппаратного/программного декодера в плеере (Nova/TVBoxOSC): закрыто в §12
+  (`VideoFitMode` + `VideoDecoderMode`).
+- Low-memory режим клиента и ручной лимит кэша постеров (Kazumi): закрыто в §12.
 - Внешний скробблинг Trakt/Shikimori (Mihon/трекеры) — только через Hub с ключами владельца, не с клиента.
 - Runtime-аддоны/расширения и произвольные списки источников — отклонены (инварианты манифеста, запрет Python,
   изоляция Kids/Vault); см. §4.
@@ -257,18 +259,19 @@ Kazumi/Lampa/LibreTV/Kodi/TVBox/Nova/Mihon.
 
 ### 10.3 Live-проверка новых key-free источников (2027-01-01, RU-IP, без прокси)
 
-| Источник                                                                                              | Проба                                                                                            | Вердикт                                                                            |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| **Torrents-CSV** `https://torrents-csv.com/service/search?q=<q>&size=20`                              | 200 JSON (`torrents[].infohash/name/size_bytes/created_unix/seeders`), RU-запрос «матрица» — 200 | Добавлен агрегатор `torrents_csv_public` (`internal/torrents/torrentscsv.go`)      |
-| **OpenSubtitles legacy REST** `https://rest.opensubtitles.org/search/imdbid-133093/sublanguageid-rus` | 302 → 200 JSON (19 записей, `SubDownloadLink` → gzip SRT, CP1251)                                | Добавлен провайдер `opensubtitles_rest` + gzip-распаковка в `DownloadSubtitle`     |
-| iptv-org `series/kids/classic/documentary.m3u`                                                        | 200 (457/429/86/236 каналов)                                                                     | Добавлены плейлисты `iptv_series`, `iptv_kids`, `iptv_classic`, `iptv_documentary` |
-| teleguide.info XMLTV `https://www.teleguide.info/download/new3/xmltv.xml.gz`                          | HEAD 200 `application/gzip`                                                                      | Добавлен третий EPG-источник                                                       |
-| TVMaze `/schedule`                                                                                    | 200 JSON (90 КБ/день)                                                                            | Используется в `POST /api/v1/catalog/schedule`                                     |
-| AniList GraphQL `AiringSchedule`                                                                      | эндпоинт жив (400 на пустой запрос)                                                              | Кандидат для аниме-расписания (не входит в эту волну)                              |
-| BitSearch / SolidTorrents / LimeTorrents / Nyaa RSS / Sibnet / Rumble                                 | timeout/403/000 из РФ                                                                            | Отклонены (недоступны напрямую)                                                    |
-| SubDL, OpenSubtitles.com API, YIFY HTML                                                               | 403/401/HTML-скрейпинг                                                                           | Отклонены (нужен ключ/нестабильный скрейпинг)                                      |
-| Smotrim.ru (ВГТРК), Odysee                                                                            | HTML-поиск 200 / API не подтверждён                                                              | Кандидаты P3 (не добавлены: потоки не подтверждены)                                |
-| AnimeVost/AnimeGo, kino-сайты                                                                         | HTML 200                                                                                         | Отклонены (юридически спорные скрейперы)                                           |
+| Источник                                                                                              | Проба                                                                                            | Вердикт                                                                                             |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| **Torrents-CSV** `https://torrents-csv.com/service/search?q=<q>&size=20`                              | 200 JSON (`torrents[].infohash/name/size_bytes/created_unix/seeders`), RU-запрос «матрица» — 200 | Добавлен агрегатор `torrents_csv_public` (`internal/torrents/torrentscsv.go`)                       |
+| **OpenSubtitles legacy REST** `https://rest.opensubtitles.org/search/imdbid-133093/sublanguageid-rus` | 302 → 200 JSON (19 записей, `SubDownloadLink` → gzip SRT, CP1251)                                | Добавлен провайдер `opensubtitles_rest` + gzip-распаковка в `DownloadSubtitle`                      |
+| iptv-org `series/kids/classic/documentary.m3u`                                                        | 200 (457/429/86/236 каналов)                                                                     | Добавлены плейлисты `iptv_series`, `iptv_kids`, `iptv_classic`, `iptv_documentary`                  |
+| iptv-org `sports/news/music/entertainment/animation.m3u`                                              | 200 (463/1075/775/905/172 канала)                                                                | Волна 2: добавлены `iptv_sports`, `iptv_news`, `iptv_music`, `iptv_entertainment`, `iptv_animation` |
+| teleguide.info XMLTV `https://www.teleguide.info/download/new3/xmltv.xml.gz`                          | HEAD 200 `application/gzip`                                                                      | Добавлен третий EPG-источник                                                                        |
+| TVMaze `/schedule`                                                                                    | 200 JSON (90 КБ/день)                                                                            | Используется в `POST /api/v1/catalog/schedule`                                                      |
+| AniList GraphQL `AiringSchedule`                                                                      | Page.media(search) + Page.airingSchedules 200                                                    | Волна 2: `ScheduleEpisodes` в `providers/anilist`, расписание в `/catalog/schedule`                 |
+| BitSearch / SolidTorrents / LimeTorrents / Nyaa RSS / Sibnet / Rumble                                 | timeout/403/000 из РФ                                                                            | Отклонены (недоступны напрямую)                                                                     |
+| SubDL, OpenSubtitles.com API, YIFY HTML                                                               | 403/401/HTML-скрейпинг                                                                           | Отклонены (нужен ключ/нестабильный скрейпинг)                                                       |
+| Smotrim.ru (ВГТРК), Odysee                                                                            | HTML-поиск 200 / API не подтверждён                                                              | Кандидаты P3 (не добавлены: потоки не подтверждены)                                                 |
+| AnimeVost/AnimeGo, kino-сайты                                                                         | HTML 200                                                                                         | Отклонены (юридически спорные скрейперы)                                                            |
 
 ## 11. Волна 2027-01-01: что реально перенесено из доноров и что добавлено
 
@@ -339,3 +342,27 @@ subtitle_customization_screen.dart`, `fladder/.../settings_list_group.dart`.
   `/syncplay/rooms` — создание/join/state(version 1)/delete PASS; `/scrobble` — `skipped:not_configured`.
 - Реальные скробблинг-запросы к Trakt/Shikimori без токенов владельца не выполнялись (нужны `TRAKT_ACCESS_TOKEN` и
   `SHIKIMORI_TOKEN` в `.env`/Secrets); анимации/видео на устройстве проверяются на эмуляторе (см. `PROGRESS.md`).
+
+## 12. Волна 2027-01-01 (вторая): закрытие оставшихся донорских пробелов и максимум контента
+
+Копирование из доноров разрешено владельцем; код написан на Go/Dart с атрибуцией в комментариях.
+
+- **AniList-расписание (донор — Kazumi timeline + AniList GraphQL):** `providers/anilist` реализует
+  `catalog.ScheduleProvider`; `POST /api/v1/catalog/schedule` теперь агрегирует аниме-эфиры AniList вместе с
+  TVMaze/TMDB (резолв `anilist:<id>` и по названию, adult исключён, окно дат UTC, пагинация, Kids fail-closed).
+- **Экономный режим памяти и лимит кэша постеров (донор — Kazumi `lib/pages/settings/`):**
+  `PlaybackPreferences.lowMemoryMode` + `posterCacheLimitMb` (64–1024 МБ, шаг 32), `core/image_cache_policy.dart`
+  применяет лимит к `PaintingBinding.imageCache` на старте и при сохранении настроек (в экономном режиме лимит
+  ≤ 96 МБ, `maximumSize` 120 вместо 300, при уменьшении кэш очищается). UI — карточка «Декодер и память».
+- **Выбор декодера (доноры — Nova/TVBoxOSC/Kazumi):** `VideoDecoderMode { auto, hardware, software }` →
+  mpv `hwdec` (`auto-safe` / `auto` / `no`), применяется `MediaKitBackend` до открытия потока (web/voice — no-op);
+  `PlayerController` применяет режим при каждом открытии и по смене настройки.
+- **Максимум IPTV-контента:** +5 плейлистов iptv-org (`iptv_sports` 463, `iptv_news` 1075, `iptv_music` 775,
+  `iptv_entertainment` 905, `iptv_animation` 172 канала; live 200 из РФ), манифест 1.5.0.
+- **Закрытие локальных ограничений:** `go test -race ./...` локально с MinGW GCC 16.2 (`D:\tools\mingw64`),
+  `docker compose config` standalone Compose v5.8.1 с `.env.example` (поправлен placeholder `HUB_API_TOKEN`),
+  проверен релиз CI build-68 (Windows zip + Hub exe smoke, SHA-256 сходится).
+- **Проверки:** Go 49 пакетов PASS + `-race` PASS; Flutter **568/568 PASS**, analyze 0; guard 7/7; сборки 0.4.0
+  → 0.4.1 (minSdk 28, universal/TV/TV-armeabi-v7a split/Web) и smoke на эмуляторе, телефоне и Android 9 ТВ — см. `PROGRESS.md`. Ревью-хардненинг: AniList `Year = 0`
+  сверяет нормализованное название, дедуп/лимит 12 title-поисков, `airingAt_lesser = windowEnd + 1`; placeholder
+  `HUB_API_TOKEN` не принимается Hub как рабочий токен; расписание для `season = 0` — «Серия N» без «Сезон 0».
