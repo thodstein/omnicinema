@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
+import '../core/app_config.dart';
 import '../features/catalog/card_source.dart';
 import 'design_tokens.dart';
 import 'theme.dart';
@@ -22,6 +23,7 @@ class PosterArtwork extends StatefulWidget {
     this.showRating = true,
     this.showAgeBadge = true,
     this.showScrim = true,
+    this.shimmerAnimated,
   });
 
   final MediaCard card;
@@ -32,6 +34,10 @@ class PosterArtwork extends StatefulWidget {
   final bool showRating;
   final bool showAgeBadge;
   final bool showScrim;
+
+  /// Overrides the loading shimmer sweep; defaults to the platform decision
+  /// (`!AppConfig.isTvVariant`), which keeps the TV build static.
+  final bool? shimmerAnimated;
 
   @override
   State<PosterArtwork> createState() => _PosterArtworkState();
@@ -126,6 +132,7 @@ class _PosterArtworkState extends State<PosterArtwork> {
                 OmniShimmer(
                   baseColor: palette.skeletonBase,
                   highlightColor: palette.skeletonHighlight,
+                  animated: widget.shimmerAnimated,
                   child: _PosterPlaceholder(
                     card: card,
                     palette: palette,
@@ -836,13 +843,19 @@ class PosterCardSkeleton extends StatelessWidget {
 
 /// Sweeping highlight used by skeleton blocks. Runs only while mounted on
 /// loading surfaces, so settled content never keeps a ticker alive.
-class OmniShimmer extends StatefulWidget {
+///
+/// On the TV build (`AppConfig.isTvVariant`) the sweep is frozen into a static
+/// skeleton: a repeating [AnimationController] plus a per-frame [ShaderMask]
+/// is far too heavy for low-RAM TV boxes, while loading posters are already
+/// represented by the same base/highlight palette.
+class OmniShimmer extends StatelessWidget {
   const OmniShimmer({
     super.key,
     required this.child,
     this.baseColor,
     this.highlightColor,
     this.duration = OmniMotion.shimmer,
+    this.animated,
   });
 
   final Widget child;
@@ -850,11 +863,53 @@ class OmniShimmer extends StatefulWidget {
   final Color? highlightColor;
   final Duration duration;
 
+  /// Whether the highlight sweeps across the skeleton. Defaults to
+  /// `!AppConfig.isTvVariant` (static on TV); [duration] is ignored while
+  /// static.
+  final bool? animated;
+
+  bool get _animated => animated ?? !AppConfig.isTvVariant;
+
   @override
-  State<OmniShimmer> createState() => _OmniShimmerState();
+  Widget build(BuildContext context) {
+    final palette = OmniTheme.paletteOf(context);
+    final base = baseColor ?? palette.skeletonBase;
+    final highlight = highlightColor ?? palette.skeletonHighlight;
+    if (!_animated) {
+      return _StaticShimmer(
+        baseColor: base,
+        highlightColor: highlight,
+        child: child,
+      );
+    }
+    return _AnimatedShimmer(
+      baseColor: base,
+      highlightColor: highlight,
+      duration: duration,
+      child: child,
+    );
+  }
 }
 
-class _OmniShimmerState extends State<OmniShimmer>
+/// Animated shimmer sweep: creates its ticker only when mounted.
+class _AnimatedShimmer extends StatefulWidget {
+  const _AnimatedShimmer({
+    required this.child,
+    required this.baseColor,
+    required this.highlightColor,
+    required this.duration,
+  });
+
+  final Widget child;
+  final Color baseColor;
+  final Color highlightColor;
+  final Duration duration;
+
+  @override
+  State<_AnimatedShimmer> createState() => _AnimatedShimmerState();
+}
+
+class _AnimatedShimmerState extends State<_AnimatedShimmer>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
@@ -866,7 +921,7 @@ class _OmniShimmerState extends State<OmniShimmer>
   }
 
   @override
-  void didUpdateWidget(covariant OmniShimmer oldWidget) {
+  void didUpdateWidget(covariant _AnimatedShimmer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.duration != widget.duration) {
       _controller.duration = widget.duration;
@@ -881,9 +936,8 @@ class _OmniShimmerState extends State<OmniShimmer>
 
   @override
   Widget build(BuildContext context) {
-    final palette = OmniTheme.paletteOf(context);
-    final base = widget.baseColor ?? palette.skeletonBase;
-    final highlight = widget.highlightColor ?? palette.skeletonHighlight;
+    final base = widget.baseColor;
+    final highlight = widget.highlightColor;
     return AnimatedBuilder(
       animation: _controller,
       child: widget.child,
@@ -902,6 +956,36 @@ class _OmniShimmerState extends State<OmniShimmer>
           child: child,
         );
       },
+    );
+  }
+}
+
+/// Frozen variant of [OmniShimmer] used on the TV build: paints a single
+/// static base → highlight → base sheen over [child] without any ticker.
+class _StaticShimmer extends StatelessWidget {
+  const _StaticShimmer({
+    required this.child,
+    required this.baseColor,
+    required this.highlightColor,
+  });
+
+  final Widget child;
+  final Color baseColor;
+  final Color highlightColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      blendMode: BlendMode.srcATop,
+      shaderCallback: (bounds) {
+        return LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [baseColor, highlightColor, baseColor],
+          stops: const [0.15, 0.5, 0.85],
+        ).createShader(bounds);
+      },
+      child: child,
     );
   }
 }

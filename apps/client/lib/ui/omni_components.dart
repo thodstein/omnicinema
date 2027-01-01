@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
+import '../core/app_config.dart';
 import 'ambient_background.dart';
 import 'design_tokens.dart';
 import 'theme.dart';
@@ -69,6 +70,8 @@ class OmniPillButton extends StatelessWidget {
     this.icon,
     this.onPressed,
     this.compact = false,
+    this.autofocus = false,
+    this.focusNode,
   });
 
   final String label;
@@ -78,12 +81,22 @@ class OmniPillButton extends StatelessWidget {
   /// Tighter horizontal padding for dense hero / card rows.
   final bool compact;
 
+  /// Requests keyboard/D-Pad focus as soon as the button appears (TV primary
+  /// actions).
+  final bool autofocus;
+
+  /// Optional external focus node (the TV hero keeps its "Смотреть" focus
+  /// across slide switches).
+  final FocusNode? focusNode;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return FilledButton(
       onPressed: onPressed,
+      autofocus: autofocus,
+      focusNode: focusNode,
       style: ButtonStyle(
         minimumSize: const WidgetStatePropertyAll<Size>(Size(48, 44)),
         padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(
@@ -130,6 +143,7 @@ class OmniGlassButton extends StatelessWidget {
     this.onPressed,
     this.onDark = false,
     this.compact = false,
+    this.autofocus = false,
   });
 
   final String label;
@@ -141,6 +155,10 @@ class OmniGlassButton extends StatelessWidget {
 
   /// Tighter horizontal padding for dense hero / card rows.
   final bool compact;
+
+  /// Requests keyboard/D-Pad focus as soon as the button appears (TV primary
+  /// actions).
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -159,6 +177,7 @@ class OmniGlassButton extends StatelessWidget {
     );
     return OutlinedButton(
       onPressed: onPressed,
+      autofocus: autofocus,
       style: ButtonStyle(
         minimumSize: const WidgetStatePropertyAll<Size>(Size(48, 44)),
         padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(
@@ -241,6 +260,12 @@ class OmniGlassButton extends StatelessWidget {
 /// "Смотреть" and glass "Подробнее" actions, round bookmark, auto-advance
 /// timer, animated indicators with a counter, desktop chevrons and D-Pad
 /// left/right navigation.
+///
+/// On the TV build ([AppConfig.isTvVariant]) decorative motion is dropped
+/// without changing the layout: the backdrop is static (frozen Ken Burns
+/// scale, no blur filter, cache-sized decodes) and the auto-advance timer is
+/// never scheduled — a low-RAM Android TV box would otherwise re-rasterise
+/// the whole hero every frame while sitting on the home screen.
 class SpotlightHero extends StatefulWidget {
   const SpotlightHero({
     super.key,
@@ -253,6 +278,8 @@ class SpotlightHero extends StatefulWidget {
     this.isBookmarked,
     this.autoAdvance = OmniMotion.heroSlide,
     this.autoAdvanceEnabled = true,
+    this.autofocusPrimaryAction = false,
+    this.tvOptimized,
   });
 
   /// Slides to showcase; an empty list collapses to a zero-size box.
@@ -282,6 +309,14 @@ class SpotlightHero extends StatefulWidget {
   /// When false the timer is paused (e.g. reduced motion, focusing actions).
   final bool autoAdvanceEnabled;
 
+  /// When true the "Смотреть" primary action receives focus as soon as the
+  /// hero appears and keeps focus across slide changes (TV D-Pad navigation).
+  final bool autofocusPrimaryAction;
+
+  /// Overrides the low-power TV rendering decision for tests; when null the
+  /// build variant decides ([AppConfig.isTvVariant]).
+  final bool? tvOptimized;
+
   @override
   State<SpotlightHero> createState() => _SpotlightHeroState();
 }
@@ -289,16 +324,22 @@ class SpotlightHero extends StatefulWidget {
 class _SpotlightHeroState extends State<SpotlightHero> {
   Timer? _autoTimer;
   final FocusNode _focusNode = FocusNode(debugLabel: 'SpotlightHero');
+  final FocusNode _playFocusNode = FocusNode(debugLabel: 'SpotlightHeroPlay');
+  bool _restorePlayFocus = false;
 
   int get _count => widget.slides.length;
 
   int get _currentIndex =>
       widget.slides.isEmpty ? 0 : widget.index.clamp(0, _count - 1);
 
+  /// Low-power TV rendering: static backdrop, no blur, no auto-advance.
+  bool get _tvOptimized => widget.tvOptimized ?? AppConfig.isTvVariant;
+
   @override
   void initState() {
     super.initState();
     _scheduleAutoAdvance();
+    _scheduleInitialPlayFocus();
   }
 
   @override
@@ -308,10 +349,69 @@ class _SpotlightHeroState extends State<SpotlightHero> {
     final indexChanged = oldWidget.index != widget.index;
     final configChanged =
         oldWidget.autoAdvance != widget.autoAdvance ||
-        oldWidget.autoAdvanceEnabled != widget.autoAdvanceEnabled;
+        oldWidget.autoAdvanceEnabled != widget.autoAdvanceEnabled ||
+        oldWidget.tvOptimized != widget.tvOptimized ||
+        oldWidget.autofocusPrimaryAction != widget.autofocusPrimaryAction;
     if (slidesChanged || indexChanged || configChanged) {
       _scheduleAutoAdvance();
     }
+    // The hero can appear after the catalog has loaded: take the initial TV
+    // focus when the first slide arrives and nothing else owns focus yet.
+    if (widget.slides.isNotEmpty &&
+        (oldWidget.slides.isEmpty ||
+            (!oldWidget.autofocusPrimaryAction &&
+                widget.autofocusPrimaryAction))) {
+      _scheduleInitialPlayFocus();
+    }
+  }
+
+  /// Requests focus on the primary "Смотреть" action once after the first
+  /// frame, but never steals focus from an element the user already moved to
+  /// (a sidebar tab, a shelf card, a dialog…).
+  void _scheduleInitialPlayFocus() {
+    if (!widget.autofocusPrimaryAction) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _requestPlayFocus());
+  }
+
+  void _requestPlayFocus() {
+    if (!mounted || !widget.autofocusPrimaryAction || widget.slides.isEmpty) {
+      return;
+    }
+    if (_focusNode.hasFocus || _playFocusNode.hasFocus) return;
+    final primary = FocusManager.instance.primaryFocus;
+    final context = primary?.context;
+    // Leave focus alone only when a real interactive control owns it (a
+    // button, card, field…). Scope nodes and plain scroll containers do not
+    // count, so the hero can claim the initial focus after a late load.
+    if (context != null && _isInteractiveFocusContext(context)) return;
+    if (_playFocusNode.canRequestFocus) _playFocusNode.requestFocus();
+    // On a 720p TV the header can push the hero below the fold: scroll the
+    // primary action into view so the initial focus is actually visible.
+    final focusContext = _playFocusNode.context;
+    if (focusContext != null) {
+      unawaited(
+        Scrollable.ensureVisible(
+          focusContext,
+          alignment: 0.35,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        ),
+      );
+    }
+  }
+
+  static bool _isInteractiveFocusContext(BuildContext context) {
+    if (context.findAncestorWidgetOfExactType<InkWell>() != null) return true;
+    if (context.findAncestorWidgetOfExactType<ButtonStyleButton>() != null) {
+      return true;
+    }
+    if (context.findAncestorWidgetOfExactType<IconButton>() != null) {
+      return true;
+    }
+    if (context.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return true;
+    }
+    return false;
   }
 
   @override
@@ -319,6 +419,7 @@ class _SpotlightHeroState extends State<SpotlightHero> {
     _autoTimer?.cancel();
     _autoTimer = null;
     _focusNode.dispose();
+    _playFocusNode.dispose();
     super.dispose();
   }
 
@@ -334,14 +435,18 @@ class _SpotlightHeroState extends State<SpotlightHero> {
   void _scheduleAutoAdvance() {
     _autoTimer?.cancel();
     _autoTimer = null;
-    if (!widget.autoAdvanceEnabled || _count <= 1) return;
+    // TV builds never auto-advance: re-rasterising the hero on a timer keeps
+    // a low-RAM Android TV box busy while the user is just looking at Home.
+    if (_tvOptimized || !widget.autoAdvanceEnabled || _count <= 1) return;
     if (widget.autoAdvance <= Duration.zero) return;
     _autoTimer = Timer(widget.autoAdvance, _handleAutoAdvance);
   }
 
   void _handleAutoAdvance() {
     _autoTimer = null;
-    if (!mounted || !widget.autoAdvanceEnabled || _count <= 1) return;
+    if (!mounted || _tvOptimized || !widget.autoAdvanceEnabled || _count <= 1) {
+      return;
+    }
     final next = (_currentIndex + 1) % _count;
     _emitIndexChange(next);
     _scheduleAutoAdvance();
@@ -349,16 +454,29 @@ class _SpotlightHeroState extends State<SpotlightHero> {
 
   /// Notifies the parent and keeps D-Pad focus inside the carousel when the
   /// slide switch rebuilds the per-slide action buttons.
+  ///
+  /// With [SpotlightHero.autofocusPrimaryAction] the rebuilt "Смотреть" button
+  /// of the new slide takes focus; otherwise focus falls back to the hero
+  /// container node (keyboard/desktop behaviour).
   void _emitIndexChange(int next) {
     final hadFocus = _focusNode.hasFocus;
+    final keepPlayFocus = hadFocus && widget.autofocusPrimaryAction;
     widget.onIndexChanged(next);
-    if (hadFocus) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_focusNode.hasFocus) {
-          _focusNode.requestFocus();
+    if (!hadFocus) return;
+    if (keepPlayFocus) _restorePlayFocus = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_restorePlayFocus) {
+        _restorePlayFocus = false;
+        if (!_playFocusNode.hasFocus && _playFocusNode.canRequestFocus) {
+          _playFocusNode.requestFocus();
         }
-      });
-    }
+        return;
+      }
+      if (!_focusNode.hasFocus) {
+        _focusNode.requestFocus();
+      }
+    });
   }
 
   void _goTo(int target) {
@@ -425,7 +543,12 @@ class _SpotlightHeroState extends State<SpotlightHero> {
                     switchOutCurve: Curves.easeIn,
                     child: KeyedSubtree(
                       key: ValueKey<String>('spotlight-slide-${card.id}'),
-                      child: _KenBurnsBackdrop(card: card),
+                      child: _KenBurnsBackdrop(
+                        card: card,
+                        width: width,
+                        height: height,
+                        tvOptimized: _tvOptimized,
+                      ),
                     ),
                   ),
                   const IgnorePointer(
@@ -545,6 +668,12 @@ class _SpotlightHeroState extends State<SpotlightHero> {
                                           label: 'Смотреть',
                                           icon: Icons.play_arrow_rounded,
                                           compact: compact,
+                                          autofocus:
+                                              widget.autofocusPrimaryAction,
+                                          focusNode:
+                                              widget.autofocusPrimaryAction
+                                              ? _playFocusNode
+                                              : null,
                                           onPressed: () {
                                             widget.onPlay(card);
                                           },
@@ -799,12 +928,39 @@ class _SpotlightMeta extends StatelessWidget {
 }
 
 class _KenBurnsBackdrop extends StatelessWidget {
-  const _KenBurnsBackdrop({required this.card});
+  const _KenBurnsBackdrop({
+    required this.card,
+    required this.width,
+    required this.height,
+    required this.tvOptimized,
+  });
 
   final MediaCard card;
 
+  /// Hero width in logical pixels (drives the backdrop decode width).
+  final double width;
+
+  /// Hero height in logical pixels (drives the poster decode width).
+  final double height;
+
+  /// TV build: frozen Ken Burns frame instead of a 5-second zoom animation.
+  final bool tvOptimized;
+
   @override
   Widget build(BuildContext context) {
+    final artwork = _SpotlightArtwork(
+      card: card,
+      width: width,
+      height: height,
+      tvOptimized: tvOptimized,
+    );
+    if (tvOptimized) {
+      return Transform.scale(
+        key: ValueKey<String>('spotlight-ken-burns-${card.id}'),
+        scale: 1.07,
+        child: artwork,
+      );
+    }
     return TweenAnimationBuilder<double>(
       key: ValueKey<String>('spotlight-ken-burns-${card.id}'),
       tween: Tween<double>(begin: 1.0, end: 1.07),
@@ -813,15 +969,29 @@ class _KenBurnsBackdrop extends StatelessWidget {
       builder: (context, scale, child) {
         return Transform.scale(scale: scale, child: child);
       },
-      child: _SpotlightArtwork(card: card),
+      child: artwork,
     );
   }
 }
 
 class _SpotlightArtwork extends StatelessWidget {
-  const _SpotlightArtwork({required this.card});
+  const _SpotlightArtwork({
+    required this.card,
+    required this.width,
+    required this.height,
+    required this.tvOptimized,
+  });
 
   final MediaCard card;
+
+  /// Hero width in logical pixels.
+  final double width;
+
+  /// Hero height in logical pixels.
+  final double height;
+
+  /// TV build: no blur filter and no extra poster upscale (plain cover).
+  final bool tvOptimized;
 
   static bool _isRemote(String url) =>
       url.startsWith('http://') || url.startsWith('https://');
@@ -829,6 +999,9 @@ class _SpotlightArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = OmniTheme.paletteOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final backdropCacheWidth = (width * dpr).round().clamp(320, 1280);
+    final posterCacheWidth = (height * 0.6 * dpr).round().clamp(160, 720);
     final fallback = DecoratedBox(
       decoration: BoxDecoration(
         gradient: OmniTheme.posterPlaceholderGradient(palette),
@@ -841,24 +1014,27 @@ class _SpotlightArtwork extends StatelessWidget {
         ),
       ),
     );
-    final poster = _isRemote(card.posterUrl)
-        ? ImageFiltered(
+    final posterImage = _isRemote(card.posterUrl)
+        ? Image.network(
+            card.posterUrl,
+            fit: BoxFit.cover,
+            cacheWidth: posterCacheWidth,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          )
+        : null;
+    final poster = posterImage == null
+        ? null
+        : tvOptimized
+        ? posterImage
+        : ImageFiltered(
             imageFilter: ui.ImageFilter.blur(
               sigmaX: 24,
               sigmaY: 24,
               tileMode: ui.TileMode.decal,
             ),
-            child: Transform.scale(
-              scale: 1.22,
-              child: Image.network(
-                card.posterUrl,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) => const SizedBox.shrink(),
-              ),
-            ),
-          )
-        : null;
+            child: Transform.scale(scale: 1.22, child: posterImage),
+          );
     Widget posterFallback() =>
         Stack(fit: StackFit.expand, children: <Widget>[fallback, ?poster]);
 
@@ -866,6 +1042,7 @@ class _SpotlightArtwork extends StatelessWidget {
       return Image.network(
         card.backdropUrl,
         fit: BoxFit.cover,
+        cacheWidth: backdropCacheWidth,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => posterFallback(),
       );
@@ -1113,6 +1290,11 @@ class ContinueWatchingCard extends StatelessWidget {
   }
 
   Widget _artwork(BuildContext context, OmniPalette palette) {
+    // Landscape 16:9 cards: decode at the on-screen pixel width instead of
+    // the full-size source artwork (TV boxes have little heap to spare).
+    final cacheWidth = (width * MediaQuery.devicePixelRatioOf(context))
+        .round()
+        .clamp(160, 720);
     final gradient = DecoratedBox(
       decoration: BoxDecoration(
         gradient: OmniTheme.posterPlaceholderGradient(palette),
@@ -1129,6 +1311,7 @@ class ContinueWatchingCard extends StatelessWidget {
         ? Image.network(
             posterUrl,
             fit: BoxFit.cover,
+            cacheWidth: cacheWidth,
             gaplessPlayback: true,
             errorBuilder: (_, _, _) => gradient,
           )
@@ -1137,6 +1320,7 @@ class ContinueWatchingCard extends StatelessWidget {
       return Image.network(
         backdropUrl,
         fit: BoxFit.cover,
+        cacheWidth: cacheWidth,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => poster,
       );
@@ -1155,6 +1339,7 @@ class OmniEmptyState extends StatelessWidget {
     this.subtitle,
     this.actionLabel,
     this.onAction,
+    this.actionAutofocus = false,
   });
 
   final IconData icon;
@@ -1162,6 +1347,9 @@ class OmniEmptyState extends StatelessWidget {
   final String? subtitle;
   final String? actionLabel;
   final VoidCallback? onAction;
+
+  /// Focuses the action button when the state appears (TV D-Pad start).
+  final bool actionAutofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -1218,7 +1406,11 @@ class OmniEmptyState extends StatelessWidget {
                 ],
                 if (hasAction) ...[
                   const SizedBox(height: OmniSpacing.lg),
-                  OmniPillButton(label: actionLabel!, onPressed: onAction),
+                  OmniPillButton(
+                    label: actionLabel!,
+                    autofocus: actionAutofocus,
+                    onPressed: onAction,
+                  ),
                 ],
               ],
             ),

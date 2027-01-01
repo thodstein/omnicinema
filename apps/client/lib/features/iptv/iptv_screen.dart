@@ -788,6 +788,10 @@ class _IptvScreenState extends State<IptvScreen> {
         logo,
         width: 40,
         height: 40,
+        cacheWidth: (40 * MediaQuery.devicePixelRatioOf(context)).round().clamp(
+          32,
+          256,
+        ),
         fit: BoxFit.cover,
         errorBuilder: (_, _, _) => placeholder,
       ),

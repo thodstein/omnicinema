@@ -66,6 +66,11 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
     );
     final accentColor = palette.accent.darkPrimary;
     final backdrop = widget.backdropUrl.trim();
+    final backdropCacheWidth =
+        (MediaQuery.sizeOf(context).width *
+                MediaQuery.devicePixelRatioOf(context))
+            .round()
+            .clamp(320, 1280);
     return Material(
       key: const ValueKey('tv-screensaver-overlay'),
       color: Colors.black,
@@ -103,6 +108,7 @@ class _TvScreensaverOverlayState extends State<TvScreensaverOverlay> {
                       backdrop,
                       fit: BoxFit.cover,
                       alignment: Alignment.center,
+                      cacheWidth: backdropCacheWidth,
                       errorBuilder: (_, _, _) => const SizedBox.shrink(),
                     ),
                   ),

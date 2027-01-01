@@ -144,6 +144,9 @@ class _HomeScreenState extends State<HomeScreen> {
   int _libraryLoadSeq = 0;
   bool _lastCatalogConnected = false;
   bool _catalogRebuildScheduled = false;
+  int _homeRetries = 0;
+  Timer? _homeRetryTimer;
+  bool _homeRetryScheduled = false;
   PlayerOpener? _ownOpener;
 
   TvPreferencesController get _tvPrefs =>
@@ -183,6 +186,7 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     widget.catalogController?.addListener(_onCatalogChanged);
     widget.vpnController?.addListener(_onVpnChanged);
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
     _libraryProfile = widget.catalogController?.profileType ?? 'standard';
     _lastCatalogConnected = widget.catalogController?.connected ?? false;
     _buildOwnOpener();
@@ -283,6 +287,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _similarLoadSeq++;
+    _homeRetryTimer?.cancel();
+    _homeRetryTimer = null;
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     widget.catalogController?.removeListener(_onCatalogChanged);
     widget.vpnController?.removeListener(_onVpnChanged);
     widget.tvPreferences?.removeListener(_onTvPrefsChanged);
@@ -377,7 +384,44 @@ class _HomeScreenState extends State<HomeScreen> {
         _resetBecauseYouWatched();
       }
     }
+    _scheduleHomeRetryIfEmpty(catalog);
     _requestCatalogRebuild();
+  }
+
+  /// A cold embedded Hub on a slow TV sometimes answers the very first
+  /// `/catalog/home` with an empty shelf list (providers did not finish within
+  /// the 4.5 s budget). Retry automatically a couple of times instead of
+  /// leaving the user on "Витрины пока пусты".
+  void _scheduleHomeRetryIfEmpty(CatalogController? catalog) {
+    final empty =
+        catalog != null &&
+        catalog.connected &&
+        !catalog.loading &&
+        catalog.shelves.isEmpty &&
+        catalog.error == null;
+    if (!empty) {
+      _homeRetries = 0;
+      _homeRetryTimer?.cancel();
+      _homeRetryTimer = null;
+      _homeRetryScheduled = false;
+      return;
+    }
+    if (!mounted || _homeRetryScheduled || _homeRetries >= 2) return;
+    _homeRetryScheduled = true;
+    _homeRetryTimer = Timer(const Duration(seconds: 3), () {
+      _homeRetryScheduled = false;
+      _homeRetryTimer = null;
+      if (!mounted) return;
+      final controller = widget.catalogController;
+      if (controller == null) return;
+      if (controller.loading ||
+          controller.shelves.isNotEmpty ||
+          controller.error != null) {
+        return;
+      }
+      _homeRetries++;
+      unawaited(controller.loadHome());
+    });
   }
 
   /// Rebuilds the screen after a [CatalogController] notification. When the
@@ -821,28 +865,27 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) await _reloadLibrary();
   }
 
-  KeyEventResult _onRootKey(FocusNode node, KeyEvent event) {
+  /// Global Ctrl/Cmd+K shortcut: opens search even when no descendant holds
+  /// focus (the root of the screen never takes focus itself, so D-Pad focus
+  /// always lands on a visible action).
+  bool _onHardwareKey(KeyEvent event) {
     if (event is KeyDownEvent &&
         (HardwareKeyboard.instance.isControlPressed ||
             HardwareKeyboard.instance.isMetaPressed) &&
         event.logicalKey == LogicalKeyboardKey.keyK) {
       unawaited(_openSearch());
-      return KeyEventResult.handled;
+      return true;
     }
-    return KeyEventResult.ignored;
+    return false;
   }
 
   @override
   Widget build(BuildContext context) {
     final catalog = widget.catalogController;
     if (catalog == null) return _buildLegacy(context);
-    return Focus(
-      autofocus: true,
-      onKeyEvent: _onRootKey,
-      child: FocusTraversalGroup(
-        policy: ReadingOrderTraversalPolicy(),
-        child: _buildCatalog(context, catalog),
-      ),
+    return FocusTraversalGroup(
+      policy: ReadingOrderTraversalPolicy(),
+      child: _buildCatalog(context, catalog),
     );
   }
 
@@ -875,7 +918,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(
                     horizontal,
-                    isTv ? OmniSpacing.xl : OmniSpacing.lg,
+                    isTv ? OmniSpacing.md : OmniSpacing.lg,
                     horizontal,
                     0,
                   ),
@@ -892,7 +935,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       horizontal,
-                      OmniSpacing.lg,
+                      isTv ? OmniSpacing.md : OmniSpacing.lg,
                       horizontal,
                       0,
                     ),
@@ -902,7 +945,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       horizontal,
-                      OmniSpacing.xl,
+                      isTv ? OmniSpacing.md : OmniSpacing.xl,
                       horizontal,
                       OmniSpacing.xxl,
                     ),
@@ -974,7 +1017,9 @@ class _HomeScreenState extends State<HomeScreen> {
     children
       ..add(const SizedBox(height: OmniSpacing.md))
       ..add(_buildProfileAndCategoryChips(context, c));
-    if (c.connected && _searchHistory.isNotEmpty) {
+    // Recent queries duplicate the Search tab; on TV they only push the hero
+    // banner and shelves below the fold.
+    if (c.connected && _searchHistory.isNotEmpty && !isTv) {
       children.add(_buildRecentSearches(context, c));
     }
     if (!c.connected) {
@@ -1183,56 +1228,67 @@ class _HomeScreenState extends State<HomeScreen> {
     BuildContext context,
     CatalogController c,
   ) {
+    final isTv = AppConfig.isTvVariant;
+    Widget chip(String label, bool selected, VoidCallback onSelected) {
+      return ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) => onSelected(),
+        // Compact TV chips: keep all categories available but fit the header
+        // into a single/second row on a 720p screen.
+        materialTapTargetSize: isTv
+            ? MaterialTapTargetSize.shrinkWrap
+            : MaterialTapTargetSize.padded,
+        visualDensity: isTv ? VisualDensity.compact : null,
+      );
+    }
+
     if (_kidsMode) {
       return Wrap(
         spacing: 8,
         runSpacing: 6,
         children: [
           for (final item in _kidsCategories)
-            ChoiceChip(
-              label: Text(item.$2),
-              selected: c.category == item.$1,
-              onSelected: (_) => unawaited(c.setCategory(item.$1)),
+            chip(
+              item.$2,
+              c.category == item.$1,
+              () => unawaited(c.setCategory(item.$1)),
             ),
         ],
+      );
+    }
+    final profileChips = <Widget>[
+      chip('Стандарт', c.profileType == 'standard', () {
+        if (widget.profiles == null) unawaited(c.setProfile('standard'));
+      }),
+      chip(
+        'Детский профиль',
+        c.profileType == 'kids',
+        () => unawaited(_enterKids()),
+      ),
+    ];
+    final categoryChips = <Widget>[
+      for (final item in _categories)
+        chip(
+          item.$2,
+          c.category == item.$1,
+          () => unawaited(c.setCategory(item.$1)),
+        ),
+    ];
+    if (isTv) {
+      // One compact wrap on TV (profiles + categories) instead of two blocks.
+      return Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: [...profileChips, ...categoryChips],
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            ChoiceChip(
-              label: const Text('Стандарт'),
-              selected: c.profileType == 'standard',
-              onSelected: (_) {
-                if (widget.profiles == null) {
-                  unawaited(c.setProfile('standard'));
-                }
-              },
-            ),
-            ChoiceChip(
-              label: const Text('Детский профиль'),
-              selected: c.profileType == 'kids',
-              onSelected: (_) => unawaited(_enterKids()),
-            ),
-          ],
-        ),
+        Wrap(spacing: 8, runSpacing: 6, children: profileChips),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            for (final item in _categories)
-              ChoiceChip(
-                label: Text(item.$2),
-                selected: c.category == item.$1,
-                onSelected: (_) => unawaited(c.setCategory(item.$1)),
-              ),
-          ],
-        ),
+        Wrap(spacing: 8, runSpacing: 6, children: categoryChips),
       ],
     );
   }
@@ -1419,6 +1475,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (featured.isEmpty) return null;
     final index = _heroIndex.clamp(0, featured.length - 1);
     final library = widget.library;
+    final isTv = AppConfig.isTvVariant;
     return KeyedSubtree(
       key: const ValueKey('hero-banner'),
       child: SpotlightHero(
@@ -1433,7 +1490,10 @@ class _HomeScreenState extends State<HomeScreen> {
         isBookmarked: library == null
             ? null
             : (card) => _bookmarks.any((b) => b.mediaId == card.id),
-        autoAdvanceEnabled: true,
+        // On TV the hero never auto-advances (no timer, no background
+        // Ken Burns/fade churn) and the primary action owns the initial focus.
+        autoAdvanceEnabled: !isTv,
+        autofocusPrimaryAction: isTv,
       ),
     );
   }
@@ -1771,7 +1831,11 @@ class _HomeScreenState extends State<HomeScreen> {
         title: 'Витрины пока пусты',
         subtitle: 'Проверьте подключение к Hub и повторите обновление.',
         actionLabel: 'Обновить',
-        onAction: () => unawaited(c.loadHome()),
+        actionAutofocus: AppConfig.isTvVariant,
+        onAction: () {
+          _homeRetries = 0;
+          unawaited(c.loadHome());
+        },
       );
     }
     final largeCards = _kidsMode || device == DeviceType.tv;

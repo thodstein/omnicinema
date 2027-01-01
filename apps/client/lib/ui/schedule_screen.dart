@@ -1036,7 +1036,10 @@ class _EpisodeCardState extends State<_EpisodeCard> {
                     children: [
                       AspectRatio(
                         aspectRatio: 16 / 9,
-                        child: _EpisodeThumb(url: episode.imageUrl),
+                        child: _EpisodeThumb(
+                          url: episode.imageUrl,
+                          width: constraints.maxWidth,
+                        ),
                       ),
                       const SizedBox(height: 8),
                       info,
@@ -1049,7 +1052,7 @@ class _EpisodeCardState extends State<_EpisodeCard> {
                     SizedBox(
                       width: 148,
                       height: 148 * 9 / 16,
-                      child: _EpisodeThumb(url: episode.imageUrl),
+                      child: _EpisodeThumb(url: episode.imageUrl, width: 148),
                     ),
                     const SizedBox(width: 12),
                     Expanded(child: info),
@@ -1067,9 +1070,10 @@ class _EpisodeCardState extends State<_EpisodeCard> {
 }
 
 class _EpisodeThumb extends StatelessWidget {
-  const _EpisodeThumb({required this.url});
+  const _EpisodeThumb({required this.url, required this.width});
 
   final String url;
+  final double width;
 
   @override
   Widget build(BuildContext context) {
@@ -1101,6 +1105,9 @@ class _EpisodeThumb extends StatelessWidget {
           ? Image.network(
               clean,
               fit: BoxFit.cover,
+              cacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                  .round()
+                  .clamp(64, 640),
               errorBuilder: (_, _, _) => placeholder,
             )
           : placeholder,

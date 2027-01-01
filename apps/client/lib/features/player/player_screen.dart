@@ -77,6 +77,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _c.addListener(_onControllerChanged);
     _wasPlaying = _c.playing;
     if (_c.playing) _scheduleHide();
+    // `autofocus` can lose the race with the route's focus scope when the
+    // player is pushed on top of another screen; explicitly claim the root
+    // focus after the first frame so D-Pad/OK handling always starts here.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_rootFocus.hasFocus) _rootFocus.requestFocus();
+    });
     unawaited(
       widget.pipPlatform.isSupported().then((supported) {
         if (mounted && supported) setState(() => _pipSupported = true);
@@ -157,7 +163,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _hideControls() {
     _hideTimer?.cancel();
+    // Controls (and their buttons) leave the tree: keep keyboard/D-Pad focus
+    // on the player root so the next arrow press is a seek, not a lost focus.
     if (_controlsVisible && mounted) {
+      if (!_rootFocus.hasPrimaryFocus) _rootFocus.requestFocus();
       setState(() => _controlsVisible = false);
     }
   }
@@ -192,6 +201,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _showControls();
   }
 
+  /// True when D-Pad focus actually sits on a control of the overlay (not on
+  /// the player root or the enclosing focus scope).
+  bool get _focusOnControls {
+    if (!_controlsVisible) return false;
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null ||
+        identical(primary, _rootFocus) ||
+        primary is FocusScopeNode) {
+      return false;
+    }
+    return true;
+  }
+
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -221,6 +243,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
       unawaited(_openHotkeysSheet(context));
       return KeyEventResult.handled;
     }
+    final confirm =
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.gameButtonA;
+    if (_controlsLocked) {
+      // The lock overlay hints at the unlock button; D-Pad OK unlocks too.
+      if (confirm) {
+        _unlockScreen();
+        return KeyEventResult.handled;
+      }
+    }
     if (key == LogicalKeyboardKey.escape ||
         key == LogicalKeyboardKey.goBack ||
         key == LogicalKeyboardKey.browserBack) {
@@ -230,7 +263,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       }
       return KeyEventResult.ignored;
     }
-    if (!_controlsVisible) {
+    // While the controls are visible but focus is still on the player root
+    // (right after opening, or after BACK returned focus), arrows keep their
+    // TV meaning — seek and volume — and OK moves focus onto the buttons.
+    final onButtons = _focusOnControls;
+    if (!onButtons && !_controlsLocked) {
       if (key == LogicalKeyboardKey.arrowLeft) {
         unawaited(_seekRelative(const Duration(seconds: -10)));
         _showControls();
@@ -253,6 +290,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
         _showControls();
         return KeyEventResult.handled;
       }
+    }
+    if (confirm && !onButtons) {
+      _showControls();
+      _playFocus.requestFocus();
+      return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
@@ -300,62 +342,76 @@ class _PlayerScreenState extends State<PlayerScreen> {
         statusBarColor: Colors.transparent,
         systemNavigationBarColor: Colors.black,
       ),
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        resizeToAvoidBottomInset: false,
-        body: Focus(
-          focusNode: _rootFocus,
-          autofocus: true,
-          onKeyEvent: _handleKey,
-          child: AnimatedBuilder(
-            animation: _c,
-            builder: (context, _) => LayoutBuilder(
-              builder: (context, constraints) {
-                final size = Size(constraints.maxWidth, constraints.maxHeight);
-                final promptVisible = _c.stillWatchingPromptVisible;
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        ignoring: promptVisible,
-                        child: ExcludeFocus(
-                          excluding: promptVisible,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              _buildVideoLayer(context, size),
-                              _buildDimLayer(),
-                              if (!_controlsLocked) _buildGesturesLayer(size),
-                              _buildFeedbackLayer(),
-                              if (!_controlsLocked &&
-                                  _c.notice != null &&
-                                  _c.notice!.isNotEmpty)
-                                _buildNoticeBanner(context),
-                              if (!_controlsLocked && _c.autoNextCountdown >= 0)
-                                _buildAutoNextBanner(context),
-                              if (!_controlsLocked &&
-                                  !_isTrailer &&
-                                  (_c.activeIntro != null ||
-                                      _c.activeCredits != null))
-                                _buildSkipButtons(context),
-                              if (!_controlsLocked &&
-                                  _controlsVisible &&
-                                  _c.fatalError == null)
-                                _buildControls(context),
-                              if (_c.fatalError != null)
-                                _buildFatalError(context),
-                              if (_controlsLocked && _c.fatalError == null)
-                                _buildLockedOverlay(context),
-                            ],
+      child: PopScope(
+        // Android TV sends the system BACK through the navigator, not as a
+        // key event: with the overlay visible the first BACK hides it (focus
+        // returns to the root), the second one leaves the player.
+        canPop: !_controlsVisible && !_controlsLocked,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          if (_controlsVisible && !_controlsLocked) _hideControls();
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          resizeToAvoidBottomInset: false,
+          body: Focus(
+            focusNode: _rootFocus,
+            autofocus: true,
+            onKeyEvent: _handleKey,
+            child: AnimatedBuilder(
+              animation: _c,
+              builder: (context, _) => LayoutBuilder(
+                builder: (context, constraints) {
+                  final size = Size(
+                    constraints.maxWidth,
+                    constraints.maxHeight,
+                  );
+                  final promptVisible = _c.stillWatchingPromptVisible;
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          ignoring: promptVisible,
+                          child: ExcludeFocus(
+                            excluding: promptVisible,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                _buildVideoLayer(context, size),
+                                _buildDimLayer(),
+                                if (!_controlsLocked) _buildGesturesLayer(size),
+                                _buildFeedbackLayer(),
+                                if (!_controlsLocked &&
+                                    _c.notice != null &&
+                                    _c.notice!.isNotEmpty)
+                                  _buildNoticeBanner(context),
+                                if (!_controlsLocked &&
+                                    _c.autoNextCountdown >= 0)
+                                  _buildAutoNextBanner(context),
+                                if (!_controlsLocked &&
+                                    !_isTrailer &&
+                                    (_c.activeIntro != null ||
+                                        _c.activeCredits != null))
+                                  _buildSkipButtons(context),
+                                if (!_controlsLocked &&
+                                    _controlsVisible &&
+                                    _c.fatalError == null)
+                                  _buildControls(context),
+                                if (_c.fatalError != null)
+                                  _buildFatalError(context),
+                                if (_controlsLocked && _c.fatalError == null)
+                                  _buildLockedOverlay(context),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    if (promptVisible) _buildStillWatchingOverlay(context),
-                  ],
-                );
-              },
+                      if (promptVisible) _buildStillWatchingOverlay(context),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -425,6 +481,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
               right: 12,
               child: IconButton.filledTonal(
                 key: const ValueKey('player-unlock-button'),
+                autofocus: true,
                 tooltip: 'Разблокировать экран',
                 onPressed: _unlockScreen,
                 icon: const Icon(Icons.lock_open),

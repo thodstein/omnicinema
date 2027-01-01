@@ -218,6 +218,9 @@ class MiniPlayerOverlay extends StatelessWidget {
           Image.network(
             card.posterUrl,
             fit: BoxFit.cover,
+            cacheWidth: (320 * MediaQuery.devicePixelRatioOf(context))
+                .round()
+                .clamp(320, 1280),
             errorBuilder: (_, _, _) => const SizedBox.shrink(),
           ),
         Center(

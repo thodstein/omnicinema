@@ -1781,6 +1781,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
           key: const ValueKey<String>('detail-play-button'),
           label: 'Смотреть',
           icon: Icons.play_arrow_rounded,
+          // On TV the primary action owns the initial focus of the detail page.
+          autofocus: isTv,
           onPressed: _playBusy ? null : () => unawaited(_playPrimary()),
         ),
         if (!_kidsMode) ...<Widget>[

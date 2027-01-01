@@ -249,7 +249,10 @@ class _EpisodeTile extends StatelessWidget {
                       child: Stack(
                         fit: StackFit.expand,
                         children: <Widget>[
-                          _EpisodeStill(url: episode.stillUrl),
+                          _EpisodeStill(
+                            url: episode.stillUrl,
+                            width: thumbWidth,
+                          ),
                           Positioned(
                             left: 5,
                             top: 5,
@@ -454,9 +457,10 @@ class _EpisodeTile extends StatelessWidget {
 }
 
 class _EpisodeStill extends StatelessWidget {
-  const _EpisodeStill({required this.url});
+  const _EpisodeStill({required this.url, required this.width});
 
   final String url;
+  final double width;
 
   @override
   Widget build(BuildContext context) {
@@ -481,6 +485,9 @@ class _EpisodeStill extends StatelessWidget {
       trimmed,
       fit: BoxFit.cover,
       gaplessPlayback: true,
+      cacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+          .round()
+          .clamp(64, 640),
       errorBuilder: (_, _, _) => fallback,
     );
   }

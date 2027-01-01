@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/hub_models.dart';
+import '../../core/app_config.dart';
 import '../theme.dart';
 
 /// Full-bleed parallax backdrop of the media detail hero.
@@ -16,6 +17,11 @@ import '../theme.dart';
 /// The layer paints behind the whole [CustomScrollView], so the transparent
 /// app bar and the hero content stay readable over the artwork while the image
 /// itself moves slower than the scrolled content (`offset * 0.35`).
+///
+/// On the TV build ([AppConfig.isTvVariant]) the poster fallback is drawn
+/// without the [`ImageFilter.blur`] pass (a full-screen blur is prohibitively
+/// expensive on low-end Android TV GPUs) and both artworks are decoded at the
+/// screen pixel size instead of their source resolution.
 class DetailBackdrop extends StatelessWidget {
   const DetailBackdrop({
     super.key,
@@ -23,6 +29,7 @@ class DetailBackdrop extends StatelessWidget {
     required this.controller,
     required this.height,
     required this.overArtwork,
+    this.tvOptimized,
   });
 
   final MediaCard card;
@@ -34,9 +41,14 @@ class DetailBackdrop extends StatelessWidget {
   /// True when the card has real artwork so dark scrims and white ink apply.
   final bool overArtwork;
 
+  /// Overrides the low-power TV rendering decision for tests; when null the
+  /// build variant decides ([AppConfig.isTvVariant]).
+  final bool? tvOptimized;
+
   @override
   Widget build(BuildContext context) {
     final palette = OmniTheme.paletteOf(context);
+    final lowPower = tvOptimized ?? AppConfig.isTvVariant;
     final safeHeight = height <= 0 ? 320.0 : height;
     final range = safeHeight * 0.35;
     final fadeColor = palette.ambientBottom;
@@ -70,7 +82,7 @@ class DetailBackdrop extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
-                  _BackdropArtwork(card: card),
+                  _BackdropArtwork(card: card, tvOptimized: lowPower),
                   if (overArtwork) ...<Widget>[
                     const DecoratedBox(
                       decoration: BoxDecoration(
@@ -141,16 +153,26 @@ class DetailBackdrop extends StatelessWidget {
   }
 }
 
-/// Wide backdrop artwork with a blurred poster fallback and a layered
-/// gradient placeholder for titles without any artwork.
+/// Wide backdrop artwork with a poster fallback (blurred off-TV, sharp on
+/// TV) and a layered gradient placeholder for titles without any artwork.
 class _BackdropArtwork extends StatelessWidget {
-  const _BackdropArtwork({required this.card});
+  const _BackdropArtwork({required this.card, required this.tvOptimized});
 
   final MediaCard card;
+
+  /// TV build: skip the full-screen blur pass.
+  final bool tvOptimized;
 
   @override
   Widget build(BuildContext context) {
     final palette = OmniTheme.paletteOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final screen = MediaQuery.sizeOf(context);
+    final backdropCacheWidth = (screen.width * dpr).round().clamp(320, 1280);
+    final posterCacheWidth = (screen.height * 0.6 * dpr).round().clamp(
+      320,
+      1280,
+    );
     final gradient = DecoratedBox(
       decoration: BoxDecoration(
         gradient: OmniTheme.posterPlaceholderGradient(palette),
@@ -163,33 +185,35 @@ class _BackdropArtwork extends StatelessWidget {
         ),
       ),
     );
-    final blurredPoster = card.hasPoster
-        ? ImageFiltered(
+    final posterImage = card.hasPoster
+        ? Image.network(
+            card.posterUrl,
+            fit: BoxFit.cover,
+            cacheWidth: posterCacheWidth,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) =>
+                ColoredBox(color: palette.posterPlaceholderEnd),
+          )
+        : null;
+    final poster = posterImage == null
+        ? null
+        : tvOptimized
+        ? posterImage
+        : ImageFiltered(
             imageFilter: ui.ImageFilter.blur(
               sigmaX: 26,
               sigmaY: 26,
               tileMode: ui.TileMode.decal,
             ),
-            child: Transform.scale(
-              scale: 1.22,
-              child: Image.network(
-                card.posterUrl,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) =>
-                    ColoredBox(color: palette.posterPlaceholderEnd),
-              ),
-            ),
-          )
-        : null;
-    Widget posterFallback() => Stack(
-      fit: StackFit.expand,
-      children: <Widget>[gradient, ?blurredPoster],
-    );
+            child: Transform.scale(scale: 1.22, child: posterImage),
+          );
+    Widget posterFallback() =>
+        Stack(fit: StackFit.expand, children: <Widget>[gradient, ?poster]);
     if (card.hasBackdrop) {
       return Image.network(
         card.backdropUrl,
         fit: BoxFit.cover,
+        cacheWidth: backdropCacheWidth,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => posterFallback(),
       );

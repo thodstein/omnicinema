@@ -1423,6 +1423,9 @@ class _LibraryProgressThumbnail extends StatelessWidget {
             posterUrl,
             fit: BoxFit.cover,
             gaplessPlayback: true,
+            cacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                .round()
+                .clamp(64, 640),
             errorBuilder: (_, _, _) => fallback,
           )
         : fallback;

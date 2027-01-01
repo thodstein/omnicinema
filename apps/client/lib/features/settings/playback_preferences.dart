@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/app_config.dart';
+
 /// How the video frame is fitted into the player surface.
 enum VideoFitMode {
   contain('contain', 'Вписать'),
@@ -462,6 +464,26 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
   static const int defaultStillWatchingMinutes = 120;
   static const int defaultStillWatchingEpisodes = 2;
 
+  /// Poster cache limit (MiB) used by the TV build before the user stores
+  /// their own value: low-RAM Android TV boxes keep far fewer decoded posters.
+  static const int tvPosterCacheLimitMb = 128;
+
+  /// Default low-memory mode for the current build when
+  /// `playback.low_memory_mode` was never stored: on for the TV variant
+  /// ([AppConfig.isTvVariant]), off elsewhere.
+  static bool defaultLowMemoryMode({bool? tvVariant}) =>
+      tvVariant ?? AppConfig.isTvVariant;
+
+  /// Default poster cache limit (MiB) for the current build when
+  /// `playback.poster_cache_limit_mb` was never stored: [tvPosterCacheLimitMb]
+  /// on the TV variant, [PlaybackPreferences.defaultPosterCacheLimitMb]
+  /// elsewhere. Combined with [defaultLowMemoryMode] the effective TV budget
+  /// is capped to 96 MiB by `effectivePosterCacheLimitMb`.
+  static int defaultPosterCacheLimitMb({bool? tvVariant}) =>
+      (tvVariant ?? AppConfig.isTvVariant)
+      ? tvPosterCacheLimitMb
+      : PlaybackPreferences.defaultPosterCacheLimitMb;
+
   SharedPreferences? preferences;
 
   Future<SharedPreferences?> _prefs() async {
@@ -518,7 +540,14 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
   @override
   Future<PlaybackPreferences> load() async {
     final prefs = await _prefs();
-    if (prefs == null) return const PlaybackPreferences();
+    if (prefs == null) {
+      // Without persisted storage the platform defaults apply (TV builds start
+      // in low-memory mode with the tighter poster cache).
+      return PlaybackPreferences(
+        lowMemoryMode: defaultLowMemoryMode(),
+        posterCacheLimitMb: defaultPosterCacheLimitMb(),
+      );
+    }
     final minutes =
         _readInt(prefs, stillWatchingMinutesKey) ?? defaultStillWatchingMinutes;
     final episodes =
@@ -565,9 +594,11 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       smartDownloadsEnabled: _readBool(prefs, smartDownloadsEnabledKey, false),
       miniPlayerEnabled: _readBool(prefs, miniPlayerEnabledKey, true),
       decoderMode: VideoDecoderMode.parse(_readString(prefs, decoderModeKey)),
-      lowMemoryMode: _readBool(prefs, lowMemoryModeKey, false),
+      // Stored user values always win; the TV low-memory defaults only fill
+      // in for keys the user never saved.
+      lowMemoryMode: _readBool(prefs, lowMemoryModeKey, defaultLowMemoryMode()),
       posterCacheLimitMb: rawPosterLimit == null
-          ? PlaybackPreferences.defaultPosterCacheLimitMb
+          ? defaultPosterCacheLimitMb()
           : PlaybackPreferences.clampPosterCacheLimitMb(rawPosterLimit),
     );
   }

@@ -662,6 +662,53 @@ void main() {
   );
 
   testWidgets(
+    'TV D-Pad: OK focuses play, arrows seek from root, system BACK hides controls first',
+    (tester) async {
+      final api = _ScreenHub();
+      final h = await _createController(api);
+      h.primary.emit(
+        playing: true,
+        position: const Duration(seconds: 30),
+        duration: const Duration(seconds: 120),
+      );
+      await _pumpPlayer(tester, h.controller);
+      expect(find.text('Источники'), findsOneWidget);
+      final popScope = find.byWidgetPredicate((widget) => widget is PopScope);
+      expect((tester.widget(popScope) as PopScope).canPop, isFalse);
+
+      // Arrows on the root seek instead of jumping into the overlay.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(h.primary.snapshot.position, const Duration(seconds: 40));
+
+      // D-Pad OK moves focus to the play/pause button; Enter pauses.
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byTooltip('Пауза'), findsOneWidget);
+      final playContext = FocusManager.instance.primaryFocus?.context;
+      expect(playContext, isNotNull);
+      expect(
+        playContext!.findAncestorWidgetOfExactType<IconButton>(),
+        isNotNull,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(h.primary.snapshot.playing, isFalse);
+
+      // System BACK (Android TV) hides the overlay before leaving the player.
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Источники'), findsNothing);
+      expect((tester.widget(popScope) as PopScope).canPop, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 20));
+      await h.db.close();
+      h.hub.dispose();
+    },
+  );
+
+  testWidgets(
     'brightness gesture uses native system brightness when available and falls back to overlay',
     (tester) async {
       final api = _ScreenHub();

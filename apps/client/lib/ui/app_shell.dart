@@ -143,7 +143,14 @@ class _AppShellState extends State<AppShell> with RouteAware {
   late PlayerOpener _playerOpener;
   TvPlatform? _tvPlatform;
   IptvController? _ownedIptv;
-  bool _iptvVisited = false;
+
+  /// Tabs mounted so far. Unvisited tabs are not built at all, so a cold start
+  /// on a low-end TV only builds Home (no hidden Search/Library/Settings
+  /// subtrees, no background Drift loads) while visited tabs stay alive in the
+  /// [IndexedStack] and keep their state.
+  final Set<_ShellDestination> _visited = <_ShellDestination>{
+    _ShellDestination.home,
+  };
   final StreamController<String> _searchRequests =
       StreamController<String>.broadcast();
 
@@ -293,10 +300,17 @@ class _AppShellState extends State<AppShell> with RouteAware {
     if (runes.length > 200) {
       query = String.fromCharCodes(runes.take(200));
     }
-    if (!_searchRequests.isClosed) {
-      _searchRequests.add(query);
-    }
+    final wasMounted = _visited.contains(_ShellDestination.search);
     _select(_ShellDestination.search);
+    if (wasMounted) {
+      if (!_searchRequests.isClosed) _searchRequests.add(query);
+      return;
+    }
+    // The search tab mounts lazily on the next frame and subscribes to
+    // [_searchRequests] in initState; deliver external queries after that.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_searchRequests.isClosed) _searchRequests.add(query);
+    });
   }
 
   Future<void> _openTvChannel(String channelId) async {
@@ -548,7 +562,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
     final kidsMode = widget.profileController?.isKids ?? false;
     final visible = _visibleDestinations(kidsMode);
     if (!visible.contains(destination)) return;
-    if (destination == _ShellDestination.iptv) _iptvVisited = true;
+    _visited.add(destination);
     if (_selected == destination) {
       if (mounted) setState(() {});
       return;
@@ -714,6 +728,9 @@ class _AppShellState extends State<AppShell> with RouteAware {
     _ShellDestination destination,
     bool kidsMode,
   ) {
+    // Lazily mount tabs on first visit: a cold start builds only Home, and
+    // hidden tabs never load data or animate until the user opens them.
+    if (!_visited.contains(destination)) return const SizedBox.shrink();
     switch (destination) {
       case _ShellDestination.home:
         return HomeScreen(
@@ -811,7 +828,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
   }
 
   Widget _buildIptvTab(BuildContext context) {
-    if (!_iptvVisited) return const SizedBox.shrink();
     final controller = _iptv;
     if (controller == null) {
       return const _ShellPlaceholder(
@@ -851,10 +867,16 @@ class _AppShellState extends State<AppShell> with RouteAware {
         final body = IndexedStack(
           index: selectedIndex,
           children: [
-            for (final destination in destinations)
-              KeyedSubtree(
-                key: ValueKey('shell-tab-${destination.name}'),
-                child: _buildTab(context, destination, kidsMode),
+            for (var i = 0; i < destinations.length; i++)
+              TickerMode(
+                // Hidden tabs keep their state but stop every animation ticker
+                // (shimmer, progress, carousels) so they do not burn CPU/GPU on
+                // low-end TV boxes.
+                enabled: i == selectedIndex,
+                child: KeyedSubtree(
+                  key: ValueKey('shell-tab-${destinations[i].name}'),
+                  child: _buildTab(context, destinations[i], kidsMode),
+                ),
               ),
           ],
         );

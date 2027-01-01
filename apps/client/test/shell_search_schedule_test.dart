@@ -26,6 +26,7 @@ import 'package:omnicinema/features/player/player_opener.dart';
 import 'package:omnicinema/features/player/player_screen.dart';
 import 'package:omnicinema/features/profiles/profile_controller.dart';
 import 'package:omnicinema/features/settings/playback_preferences.dart';
+import 'package:omnicinema/features/settings/settings_screen.dart';
 import 'package:omnicinema/features/tv/tv_models.dart';
 import 'package:omnicinema/features/tv/tv_platform.dart';
 import 'package:omnicinema/features/updates/update_controller.dart';
@@ -36,6 +37,7 @@ import 'package:omnicinema/features/vpn/vpn_controller.dart';
 import 'package:omnicinema/features/vpn/vpn_models.dart';
 import 'package:omnicinema/features/vpn/vpn_platform.dart';
 import 'package:omnicinema/ui/app_shell.dart';
+import 'package:omnicinema/ui/library_screen.dart';
 import 'package:omnicinema/ui/media_detail_screen.dart';
 import 'package:omnicinema/ui/schedule_screen.dart';
 import 'package:omnicinema/ui/search_screen.dart';
@@ -796,6 +798,85 @@ void main() {
 
       await _unmount(tester);
       profiles.dispose();
+    });
+
+    testWidgets('tabs mount lazily and hidden tabs have tickers disabled', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 800);
+      addTearDown(tester.view.reset);
+      final fixture = await _ShellFixture.create();
+      addTearDown(fixture.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: OmniTheme.dark(),
+          navigatorObservers: [omniRouteObserver],
+          home: AppShell(
+            updateController: fixture.updates,
+            vpnController: fixture.vpn,
+            accountController: fixture.account,
+            localizationController: fixture.hub,
+            catalogController: fixture.catalog,
+            libraryRepository: fixture.library,
+            isTvOverride: true,
+            iptvPrefsStore: MemoryIptvPrefsStore(),
+            tvPlatform: _FakeTvPlatform(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Cold start builds only Home: hidden tabs are not mounted at all, so
+      // they load no data and spawn no tickers on a low-end TV box.
+      expect(find.byType(SearchScreen, skipOffstage: false), findsNothing);
+      expect(find.byType(LibraryScreen, skipOffstage: false), findsNothing);
+      expect(find.byType(SettingsScreen, skipOffstage: false), findsNothing);
+
+      bool tickerEnabledFor(String name) {
+        final element = tester.element(
+          find.byKey(ValueKey('shell-tab-$name'), skipOffstage: false),
+        );
+        final ticker = element.findAncestorWidgetOfExactType<TickerMode>();
+        return ticker?.enabled ?? true;
+      }
+
+      // Opening Search mounts it and enables its tickers.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('Поиск'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchScreen, skipOffstage: false), findsOneWidget);
+      expect(tickerEnabledFor('search'), isTrue);
+      expect(tickerEnabledFor('home'), isFalse);
+
+      // Back to Home: Search stays mounted with paused tickers.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('Главная'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tickerEnabledFor('home'), isTrue);
+      expect(tickerEnabledFor('search'), isFalse);
+      expect(find.byType(LibraryScreen, skipOffstage: false), findsNothing);
+
+      // Library mounts on its first visit as well.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('Библиотека'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryScreen, skipOffstage: false), findsOneWidget);
+
+      await _unmount(tester);
     });
   });
 

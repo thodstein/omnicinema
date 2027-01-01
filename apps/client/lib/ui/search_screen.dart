@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/hub_models.dart';
 import '../api/omni_hub_client.dart' show HubApiException;
+import '../core/app_config.dart';
 import '../data/library_repository.dart';
 import '../features/catalog/catalog_controller.dart';
 import '../features/downloads/download_manager.dart';
@@ -43,6 +44,7 @@ class SearchScreen extends StatefulWidget {
     this.externalQueries,
     this.debounce = const Duration(milliseconds: 360),
     this.autofocus = false,
+    this.tvHints,
   });
 
   final CatalogController catalog;
@@ -67,6 +69,10 @@ class SearchScreen extends StatefulWidget {
   /// active (used by the shell when the Поиск tab is selected and by the
   /// standalone route opened from Home).
   final bool autofocus;
+
+  /// Overrides visibility of the TV D-Pad hint below the search field
+  /// (defaults to [AppConfig.isTvVariant]); injectable for tests.
+  final bool? tvHints;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -95,6 +101,40 @@ class _SearchScreenState extends State<SearchScreen> {
 
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode(debugLabel: 'search-field');
+
+  /// Root focus node of the screen: never focusable itself, tracks whether
+  /// any interactive element of the screen owns the focus (used to restore
+  /// focus when a focused result disappears after a content change).
+  final FocusNode _rootFocusNode = FocusNode(
+    debugLabel: 'search-root',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+
+  // Anchors of the first interactive element of each content region. D-Pad
+  // DOWN from the search field resolves the real [FocusNode] under the
+  // highest-priority anchor and moves focus there.
+  final GlobalKey _resultsAnchor = GlobalKey(
+    debugLabel: 'search-results-anchor',
+  );
+  final GlobalKey _peopleAnchor = GlobalKey(debugLabel: 'search-people-anchor');
+  final GlobalKey _categoriesAnchor = GlobalKey(
+    debugLabel: 'search-categories-anchor',
+  );
+  final GlobalKey _discoveryAnchor = GlobalKey(
+    debugLabel: 'search-discovery-anchor',
+  );
+  final GlobalKey _retryAnchor = GlobalKey(debugLabel: 'search-retry-anchor');
+  final GlobalKey _personBackAnchor = GlobalKey(
+    debugLabel: 'search-person-back-anchor',
+  );
+  final GlobalKey _personWorksAnchor = GlobalKey(
+    debugLabel: 'search-person-works-anchor',
+  );
+  final GlobalKey _personRetryAnchor = GlobalKey(
+    debugLabel: 'search-person-retry-anchor',
+  );
+
   Timer? _debounceTimer;
   StreamSubscription<String>? _externalSub;
 
@@ -189,6 +229,7 @@ class _SearchScreenState extends State<SearchScreen> {
     widget.profiles?.removeListener(_onCatalogChanged);
     _controller.dispose();
     _focusNode.dispose();
+    _rootFocusNode.dispose();
     super.dispose();
   }
 
@@ -320,6 +361,14 @@ class _SearchScreenState extends State<SearchScreen> {
     _controller.selection = TextSelection.collapsed(offset: query.length);
     _draft = query;
     unawaited(_runSearch(query, forceHistory: true));
+    _hideKeyboard();
+  }
+
+  /// On Android TV the on-screen keyboard owns the D-Pad while it is visible:
+  /// hide it after a submitted query so DOWN moves focus to the results and
+  /// Back returns to the field instead of being consumed by the IME.
+  void _hideKeyboard() {
+    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
   }
 
   void _clear() {
@@ -347,6 +396,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _runSearch(String raw, {bool forceHistory = false}) async {
     _debounceTimer?.cancel();
+    final hadFocus = _rootFocusNode.hasFocus;
     final query = raw.trim();
     final seq = ++_searchSeq;
     if (query.isEmpty) {
@@ -363,6 +413,7 @@ class _SearchScreenState extends State<SearchScreen> {
       if (widget.catalog.searchQuery.trim().isNotEmpty) {
         widget.catalog.clearSearch();
       }
+      _recoverFocusAfterContentChange(hadFocus);
       return;
     }
     final kids = _isKids;
@@ -378,6 +429,7 @@ class _SearchScreenState extends State<SearchScreen> {
       _personLoading = false;
       _personError = null;
     });
+    _recoverFocusAfterContentChange(hadFocus);
     if (fetchPeople) {
       final peopleSeq = ++_peopleSeq;
       unawaited(_loadPeople(query, peopleSeq));
@@ -389,9 +441,11 @@ class _SearchScreenState extends State<SearchScreen> {
     final error = widget.catalog.error;
     if (error != null && error.trim().isNotEmpty) {
       setState(() => _completedQuery = query);
+      _recoverFocusAfterContentChange(hadFocus);
       return;
     }
     setState(() => _completedQuery = query);
+    _recoverFocusAfterContentChange(hadFocus);
     if (forceHistory || widget.catalog.searchQuery.trim() == query) {
       await _rememberSearch(query);
     }
@@ -474,12 +528,14 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _openPerson(MediaPerson person) async {
     final seq = ++_personSeq;
+    final hadFocus = _rootFocusNode.hasFocus;
     setState(() {
       _selectedPerson = person;
       _personWorks = null;
       _personLoading = true;
       _personError = null;
     });
+    _recoverFocusAfterContentChange(hadFocus);
     try {
       final works = await widget.catalog.loadPersonWorks(person.id, limit: 18);
       if (!mounted || seq != _personSeq) return;
@@ -510,12 +566,14 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _closePerson() {
     _personSeq++;
+    final hadFocus = _rootFocusNode.hasFocus;
     setState(() {
       _selectedPerson = null;
       _personWorks = null;
       _personLoading = false;
       _personError = null;
     });
+    _recoverFocusAfterContentChange(hadFocus);
   }
 
   Future<void> _openCard(MediaCard card) async {
@@ -539,14 +597,154 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   KeyEventResult _onRootKey(FocusNode node, KeyEvent event) {
-    if (event is KeyDownEvent &&
-        (HardwareKeyboard.instance.isControlPressed ||
-            HardwareKeyboard.instance.isMetaPressed) &&
-        event.logicalKey == LogicalKeyboardKey.keyK) {
+    if (event is KeyDownEvent) {
+      final key = event.logicalKey;
+      if ((HardwareKeyboard.instance.isControlPressed ||
+              HardwareKeyboard.instance.isMetaPressed) &&
+          key == LogicalKeyboardKey.keyK) {
+        _focusNode.requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.escape ||
+          key == LogicalKeyboardKey.goBack ||
+          key == LogicalKeyboardKey.browserBack) {
+        return _handleBackKey();
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// BACK/escape on TV and keyboard: from a result it returns focus to the
+  /// search field, from a filled field it clears the query. When the field is
+  /// already focused and empty the event is ignored so the system can close
+  /// the IME or leave the screen.
+  KeyEventResult _handleBackKey() {
+    if (!_focusNode.hasFocus) {
       _focusNode.requestFocus();
       return KeyEventResult.handled;
     }
+    if (_controller.text.isNotEmpty || _draft.trim().isNotEmpty) {
+      _clear();
+      return KeyEventResult.handled;
+    }
     return KeyEventResult.ignored;
+  }
+
+  /// D-Pad/keyboard DOWN on the search field: moves focus to the first
+  /// interactive element of the results below (result grid → people → category
+  /// chips → discovery chips → retry). Returns ignored when nothing focusable
+  /// exists below so the platform handles the key.
+  KeyEventResult _onFieldKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey != LogicalKeyboardKey.arrowDown) {
+      return KeyEventResult.ignored;
+    }
+    if (!_focusNode.hasFocus) return KeyEventResult.ignored;
+    if (!_focusFirstBelow()) return KeyEventResult.ignored;
+    _hideKeyboard();
+    return KeyEventResult.handled;
+  }
+
+  List<GlobalKey> _downTargets() {
+    if (_selectedPerson != null) {
+      return <GlobalKey>[
+        _personWorksAnchor,
+        _personBackAnchor,
+        _personRetryAnchor,
+      ];
+    }
+    return <GlobalKey>[
+      _resultsAnchor,
+      _peopleAnchor,
+      _categoriesAnchor,
+      _discoveryAnchor,
+      _retryAnchor,
+    ];
+  }
+
+  bool _focusFirstBelow() {
+    for (final anchor in _downTargets()) {
+      final node = _firstFocusNodeIn(anchor);
+      if (node == null) continue;
+      FocusTraversalPolicy.defaultTraversalRequestFocusCallback(node);
+      return true;
+    }
+    if (_focusNode.context == null) return false;
+    return _focusNode.focusInDirection(TraversalDirection.down);
+  }
+
+  /// Focus node of the first focusable widget inside the subtree of [anchor].
+  ///
+  /// Result cards and chips own their internal [FocusNode]s (they don't accept
+  /// an external one), so the node is resolved from the element tree: the
+  /// first [Focus] widget (not a [FocusScope]) that can take focus.
+  FocusNode? _firstFocusNodeIn(GlobalKey anchor) {
+    final root = anchor.currentContext;
+    if (root is! Element) return null;
+    FocusNode? found;
+
+    void inspect(Element element) {
+      if (found != null) return;
+      final widget = element.widget;
+      if (widget is Focus && widget is! FocusScope) {
+        final node = _focusNodeOfFocusElement(element);
+        if (node != null &&
+            node.canRequestFocus &&
+            !node.skipTraversal &&
+            node.context != null) {
+          found = node;
+        }
+        if (found != null) return;
+      }
+      element.visitChildren(inspect);
+    }
+
+    root.visitChildren(inspect);
+    return found;
+  }
+
+  /// Resolves the node owned by a [Focus] widget: the widget inserts a
+  /// private inherited scope directly under itself, and `Focus.maybeOf` on its
+  /// child returns the node.
+  FocusNode? _focusNodeOfFocusElement(Element focusElement) {
+    final scopes = <Element>[];
+    focusElement.visitChildren(scopes.add);
+    for (final scope in scopes) {
+      final children = <Element>[];
+      scope.visitChildren(children.add);
+      for (final child in children) {
+        final node = Focus.maybeOf(child, createDependency: false);
+        if (node != null) return node;
+      }
+    }
+    return null;
+  }
+
+  /// Restores focus after a content change that may have removed the focused
+  /// widget (category filter, new query, person view). Prefers the first
+  /// result, then returns focus to the search field. Does nothing when the
+  /// screen didn't own the focus before the change or still owns it.
+  void _recoverFocusAfterContentChange(bool hadFocus) {
+    if (!hadFocus) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _rootFocusNode.hasFocus) return;
+      // Recover only when the focused widget disappeared and focus fell back
+      // to the enclosing scope; never steal focus from another screen.
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null && primary is! FocusScopeNode) return;
+      final targets = _selectedPerson != null
+          ? <GlobalKey>[_personWorksAnchor, _personBackAnchor]
+          : <GlobalKey>[_resultsAnchor, _peopleAnchor];
+      for (final anchor in targets) {
+        final node = _firstFocusNodeIn(anchor);
+        if (node == null) continue;
+        FocusTraversalPolicy.defaultTraversalRequestFocusCallback(node);
+        return;
+      }
+      _focusNode.requestFocus();
+    });
   }
 
   static String _cardMeta(MediaCard card) {
@@ -651,48 +849,77 @@ class _SearchScreenState extends State<SearchScreen> {
             ? (width - OmniTheme.contentMaxWidth) / 2
             : 0.0;
         final side = OmniBreakpoints.gridPadding(width) + extra;
-        return Focus(
-          canRequestFocus: false,
-          onKeyEvent: _onRootKey,
-          child: FocusTraversalGroup(
-            policy: ReadingOrderTraversalPolicy(),
-            child: OmniAmbientBackground(
-              child: AnimatedBuilder(
-                animation: widget.catalog,
-                builder: (context, _) {
-                  return CustomScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: [
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          side,
-                          OmniSpacing.lg,
-                          side,
-                          0,
+        return PopScope(
+          // Android's system BACK comes through the navigator, not as a key
+          // event: intercept it while a result owns focus (go back to the
+          // field) or the field has text (clear the query).
+          canPop: !_shouldInterceptSystemBack,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) _handleBackKey();
+          },
+          child: Focus(
+            focusNode: _rootFocusNode,
+            onKeyEvent: _onRootKey,
+            child: FocusTraversalGroup(
+              policy: ReadingOrderTraversalPolicy(),
+              child: OmniAmbientBackground(
+                child: AnimatedBuilder(
+                  animation: widget.catalog,
+                  builder: (context, _) {
+                    return CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            side,
+                            OmniSpacing.lg,
+                            side,
+                            0,
+                          ),
+                          sliver: SliverToBoxAdapter(
+                            child: _buildTitle(context),
+                          ),
                         ),
-                        sliver: SliverToBoxAdapter(child: _buildTitle(context)),
-                      ),
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          side,
-                          OmniSpacing.sm,
-                          side,
-                          0,
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            side,
+                            OmniSpacing.sm,
+                            side,
+                            0,
+                          ),
+                          sliver: SliverToBoxAdapter(
+                            child: _buildSearchField(context),
+                          ),
                         ),
-                        sliver: SliverToBoxAdapter(
-                          child: _buildSearchField(context),
-                        ),
-                      ),
-                      ..._buildContentSlivers(context, side, width),
-                    ],
-                  );
-                },
+                        if (widget.tvHints ?? AppConfig.isTvVariant)
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              side,
+                              OmniSpacing.xs,
+                              side,
+                              0,
+                            ),
+                            sliver: SliverToBoxAdapter(
+                              child: _buildTvHint(context),
+                            ),
+                          ),
+                        ..._buildContentSlivers(context, side, width),
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
           ),
         );
       },
     );
+  }
+
+  bool get _shouldInterceptSystemBack {
+    if (!_rootFocusNode.hasFocus) return false;
+    if (!_focusNode.hasFocus) return true;
+    return _controller.text.isNotEmpty || _draft.trim().isNotEmpty;
   }
 
   Widget _buildTitle(BuildContext context) {
@@ -734,25 +961,43 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _buildSearchField(BuildContext context) {
     final showClear = _draft.trim().isNotEmpty || _controller.text.isNotEmpty;
-    return TextField(
-      key: const ValueKey('search-field'),
-      controller: _controller,
-      focusNode: _focusNode,
-      textInputAction: TextInputAction.search,
-      onChanged: _onChanged,
-      onSubmitted: _onSubmitted,
-      decoration: InputDecoration(
-        hintText: 'Фильмы, сериалы, люди…',
-        prefixIcon: const Icon(Icons.search),
-        border: const OutlineInputBorder(),
-        suffixIcon: showClear
-            ? IconButton(
-                key: const ValueKey('search-clear-button'),
-                tooltip: 'Очистить',
-                icon: const Icon(Icons.close),
-                onPressed: _clear,
-              )
-            : null,
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onFieldKey,
+      child: TextField(
+        key: const ValueKey('search-field'),
+        controller: _controller,
+        focusNode: _focusNode,
+        textInputAction: TextInputAction.search,
+        onChanged: _onChanged,
+        onSubmitted: _onSubmitted,
+        decoration: InputDecoration(
+          hintText: 'Фильмы, сериалы, люди…',
+          prefixIcon: const Icon(Icons.search),
+          border: const OutlineInputBorder(),
+          suffixIcon: showClear
+              ? IconButton(
+                  key: const ValueKey('search-clear-button'),
+                  tooltip: 'Очистить',
+                  icon: const Icon(Icons.close),
+                  onPressed: _clear,
+                )
+              : null,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTvHint(BuildContext context) {
+    final theme = Theme.of(context);
+    return Text(
+      'Вниз — к результатам · OK — открыть · Назад — очистить/к поиску',
+      key: const ValueKey('search-tv-hint'),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: theme.textTheme.labelSmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
       ),
     );
   }
@@ -850,11 +1095,14 @@ class _SearchScreenState extends State<SearchScreen> {
                 const SizedBox(height: OmniSpacing.xs),
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    key: const ValueKey('search-retry-button'),
-                    onPressed: _retry,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Повторить'),
+                  child: KeyedSubtree(
+                    key: _retryAnchor,
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('search-retry-button'),
+                      onPressed: _retry,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Повторить'),
+                    ),
                   ),
                 ),
               ],
@@ -934,7 +1182,11 @@ class _SearchScreenState extends State<SearchScreen> {
                 'В выбранной категории нет результатов. Попробуйте другую '
                 'категорию или «Все».',
             actionLabel: 'Показать все',
-            onAction: () => setState(() => _category = ''),
+            onAction: () {
+              final hadFocus = _rootFocusNode.hasFocus;
+              setState(() => _category = '');
+              _recoverFocusAfterContentChange(hadFocus);
+            },
           ),
         ),
       );
@@ -953,19 +1205,24 @@ class _SearchScreenState extends State<SearchScreen> {
       spacing: 8,
       runSpacing: 6,
       children: [
-        for (final item in items)
-          ChoiceChip(
-            key: ValueKey(
-              'search-category-${item.value.isEmpty ? 'all' : item.value}',
+        for (var i = 0; i < items.length; i++)
+          KeyedSubtree(
+            key: i == 0 ? _categoriesAnchor : null,
+            child: ChoiceChip(
+              key: ValueKey(
+                'search-category-${items[i].value.isEmpty ? 'all' : items[i].value}',
+              ),
+              label: Text(items[i].label),
+              selected: selected == items[i].value,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onSelected: (_) {
+                if (_category == items[i].value) return;
+                final hadFocus = _rootFocusNode.hasFocus;
+                setState(() => _category = items[i].value);
+                _recoverFocusAfterContentChange(hadFocus);
+              },
             ),
-            label: Text(item.label),
-            selected: selected == item.value,
-            visualDensity: VisualDensity.compact,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            onSelected: (_) {
-              if (_category == item.value) return;
-              setState(() => _category = item.value);
-            },
           ),
       ],
     );
@@ -1008,12 +1265,15 @@ class _SearchScreenState extends State<SearchScreen> {
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    for (final item in _history)
-                      ActionChip(
-                        key: ValueKey('search-history-chip-$item'),
-                        avatar: const Icon(Icons.history, size: 16),
-                        label: Text(item),
-                        onPressed: () => _applyQuery(item),
+                    for (var i = 0; i < _history.length; i++)
+                      KeyedSubtree(
+                        key: i == 0 ? _discoveryAnchor : null,
+                        child: ActionChip(
+                          key: ValueKey('search-history-chip-${_history[i]}'),
+                          avatar: const Icon(Icons.history, size: 16),
+                          label: Text(_history[i]),
+                          onPressed: () => _applyQuery(_history[i]),
+                        ),
                       ),
                   ],
                 ),
@@ -1104,11 +1364,16 @@ class _SearchScreenState extends State<SearchScreen> {
                   runSpacing: 6,
                   children: [
                     for (var i = 0; i < suggestions.length; i++)
-                      ActionChip(
-                        key: ValueKey('search-suggestion-$i'),
-                        avatar: const Icon(Icons.trending_up, size: 16),
-                        label: Text(suggestions[i]),
-                        onPressed: () => _applyQuery(suggestions[i]),
+                      KeyedSubtree(
+                        key: i == 0 && _history.isEmpty
+                            ? _discoveryAnchor
+                            : null,
+                        child: ActionChip(
+                          key: ValueKey('search-suggestion-$i'),
+                          avatar: const Icon(Icons.trending_up, size: 16),
+                          label: Text(suggestions[i]),
+                          onPressed: () => _applyQuery(suggestions[i]),
+                        ),
                       ),
                   ],
                 ),
@@ -1140,11 +1405,15 @@ class _SearchScreenState extends State<SearchScreen> {
               separatorBuilder: (_, _) => const SizedBox(width: 10),
               itemBuilder: (context, index) {
                 final person = _people[index];
-                return _PersonCard(
+                final card = _PersonCard(
                   key: ValueKey('search-person-${person.id}'),
                   person: person,
                   onTap: () => unawaited(_openPerson(person)),
                 );
+                if (index == 0) {
+                  return KeyedSubtree(key: _peopleAnchor, child: card);
+                }
+                return card;
               },
             ),
           ),
@@ -1169,11 +1438,14 @@ class _SearchScreenState extends State<SearchScreen> {
             children: [
               Align(
                 alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  key: const ValueKey('person-works-back'),
-                  onPressed: _closePerson,
-                  icon: const Icon(Icons.arrow_back, size: 18),
-                  label: const Text('Назад к результатам'),
+                child: KeyedSubtree(
+                  key: _personBackAnchor,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('person-works-back'),
+                    onPressed: _closePerson,
+                    icon: const Icon(Icons.arrow_back, size: 18),
+                    label: const Text('Назад к результатам'),
+                  ),
                 ),
               ),
               const SizedBox(height: OmniSpacing.sm),
@@ -1251,11 +1523,14 @@ class _SearchScreenState extends State<SearchScreen> {
               const SizedBox(height: OmniSpacing.xs),
               Align(
                 alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  key: const ValueKey('person-works-retry'),
-                  onPressed: () => unawaited(_openPerson(person)),
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Повторить'),
+                child: KeyedSubtree(
+                  key: _personRetryAnchor,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('person-works-retry'),
+                    onPressed: () => unawaited(_openPerson(person)),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Повторить'),
+                  ),
                 ),
               ),
             ],
@@ -1324,7 +1599,7 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
               delegate: SliverChildBuilderDelegate((context, index) {
                 final card = unique[index];
-                return MediaPosterCard(
+                final tile = MediaPosterCard(
                   key: ValueKey('person-work-${card.id}'),
                   card: card,
                   width: cardWidth,
@@ -1332,6 +1607,10 @@ class _SearchScreenState extends State<SearchScreen> {
                   meta: _cardMeta(card),
                   onTap: () => unawaited(_openCard(card)),
                 );
+                if (index == 0) {
+                  return KeyedSubtree(key: _personWorksAnchor, child: tile);
+                }
+                return tile;
               }, childCount: unique.length),
             );
           },
@@ -1360,7 +1639,7 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
             delegate: SliverChildBuilderDelegate((context, index) {
               final card = cards[index];
-              return MediaPosterCard(
+              final tile = MediaPosterCard(
                 key: ValueKey('search-${card.id}-$index'),
                 card: card,
                 width: cardWidth,
@@ -1368,6 +1647,10 @@ class _SearchScreenState extends State<SearchScreen> {
                 meta: _cardMeta(card),
                 onTap: () => unawaited(_openCard(card)),
               );
+              if (index == 0) {
+                return KeyedSubtree(key: _resultsAnchor, child: tile);
+              }
+              return tile;
             }, childCount: cards.length),
           );
         },
@@ -1535,6 +1818,9 @@ class _PersonAvatar extends StatelessWidget {
         url,
         width: size,
         height: size,
+        cacheWidth: (size * MediaQuery.devicePixelRatioOf(context))
+            .round()
+            .clamp(64, 640),
         fit: BoxFit.cover,
         errorBuilder: (_, _, _) => fallback,
       ),
