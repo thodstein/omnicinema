@@ -1,0 +1,94 @@
+{
+  "format": 1,
+  "version": "0.4.3",
+  "build": 5072,
+  "build_number": 72,
+  "channel": "beta",
+  "release_tag": "build-72",
+  "released_at": "2027-01-01T16:24:26Z",
+  "notes": "OmniCinema 0.4.3 (сборка 72). Изменения: https://github.com/thodstein/omnicinema/commits/e0aa6aeb6a8d4cabbd18a8baeff99148cf94ab0c",
+  "assets": {
+    "android": {
+      "file_name": "OmniCinema-android-universal.apk",
+      "size": 300325759,
+      "sha256": "1e47347245fd7fdf42e3fdacb36650f790d4960237c7c9732e1b876ec91f5f43",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-universal.apk",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-universal.apk",
+        "https://ghproxy.net/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-universal.apk",
+        "https://ghfast.top/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-universal.apk"
+      ]
+    },
+    "android_arm64": {
+      "file_name": "OmniCinema-android-arm64-v8a.apk",
+      "size": 110495109,
+      "sha256": "c3d63ab150da3922c506c8a8757a1c9e57c40847196d160e43bcffece0cc433f",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-arm64-v8a.apk",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-arm64-v8a.apk",
+        "https://ghproxy.net/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-arm64-v8a.apk",
+        "https://ghfast.top/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-arm64-v8a.apk"
+      ]
+    },
+    "android_armv7": {
+      "file_name": "OmniCinema-android-armeabi-v7a.apk",
+      "size": 97413677,
+      "sha256": "6c8c2f03e32f68aebea0ca4094a1d78bb8fcd0e401bec94f94ef0b69ce0d728e",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-armeabi-v7a.apk",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-armeabi-v7a.apk",
+        "https://ghproxy.net/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-armeabi-v7a.apk",
+        "https://ghfast.top/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-armeabi-v7a.apk"
+      ]
+    },
+    "android_tv": {
+      "file_name": "OmniCinema-android-tv.apk",
+      "size": 300170738,
+      "sha256": "cab9b5dac07bd0d4efbb823cbe04f59f4e4881c247f599faab4a880e0ed8d741",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-tv.apk",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-tv.apk",
+        "https://ghproxy.net/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-tv.apk",
+        "https://ghfast.top/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-tv.apk"
+      ]
+    },
+    "android_tv_armv7": {
+      "file_name": "OmniCinema-android-tv-armeabi-v7a.apk",
+      "size": 97360717,
+      "sha256": "341c260e29c02141e9ea228efb6bd5def8fd62833d91662ff81d47569fb4b355",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-tv-armeabi-v7a.apk",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-tv-armeabi-v7a.apk",
+        "https://ghproxy.net/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-tv-armeabi-v7a.apk",
+        "https://ghfast.top/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-android-tv-armeabi-v7a.apk"
+      ]
+    },
+    "windows": {
+      "file_name": "OmniCinema-windows-x64.zip",
+      "size": 125503839,
+      "sha256": "75534ea81139308524b2adcbf70d83b9b2797ab29fe9f922486a1c3b7f756567",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-windows-x64.zip",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-windows-x64.zip",
+        "https://ghproxy.net/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-windows-x64.zip",
+        "https://ghfast.top/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-windows-x64.zip"
+      ]
+    },
+    "web": {
+      "file_name": "OmniCinema-web-pwa.zip",
+      "size": 16058465,
+      "sha256": "44b1a393f5339b49c942ae1cbc0aa3ec1ee4c8f169fd2a37cf3214277f6b2db0",
+      "url": "https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-web-pwa.zip",
+      "mirrors": [
+        "https://gh-proxy.com/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-web-pwa.zip",
+        "https://ghproxy.net/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-web-pwa.zip",
+        "https://ghfast.top/https://github.com/thodstein/omnicinema/releases/download/build-72/OmniCinema-web-pwa.zip"
+      ]
+    }
+  },
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "omnicinema-1",
+    "value": "XXlZsJPLu8hG7+pqzuFl85CCc4SIxFmSCTk4OtXjYrC4SRaFKur/oGaUu1cv+IX2c5wRwtnS0Dz/kNazR7t0BA=="
+  }
+}
