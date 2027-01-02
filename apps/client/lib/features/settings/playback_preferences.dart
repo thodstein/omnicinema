@@ -77,11 +77,47 @@ class PlaybackPreferences {
     this.decoderMode = VideoDecoderMode.auto,
     this.lowMemoryMode = false,
     this.posterCacheLimitMb = defaultPosterCacheLimitMb,
+    this.realtimeSyncEnabled = true,
+    this.killSwitchEnabled = true,
+    this.heroTrailerEnabled = true,
+    this.hdrToneMapping = true,
+    this.dualSubtitlesEnabled = false,
+    this.audioDevice = '',
+    this.speedMonitorEnabled = true,
+    this.networkSpeedThresholdKbps = defaultNetworkSpeedThresholdKbps,
+    this.autoSwitchOnSlow = false,
+    this.sponsorBlockCategories = defaultSponsorBlockCategories,
   });
 
   static const int defaultPosterCacheLimitMb = 256;
   static const int minPosterCacheLimitMb = 64;
   static const int maxPosterCacheLimitMb = 1024;
+
+  static const int defaultNetworkSpeedThresholdKbps = 1500;
+  static const int minNetworkSpeedThresholdKbps = 256;
+  static const int maxNetworkSpeedThresholdKbps = 20000;
+
+  /// Allowed SponsorBlock segment categories accepted by the player.
+  static const List<String> allowedSponsorBlockCategories = <String>[
+    'sponsor',
+    'selfpromo',
+    'interaction',
+    'intro',
+    'outro',
+    'preview',
+    'music_offtopic',
+    'filler',
+    'poi_highlight',
+  ];
+
+  /// Categories skipped by default (the classic SponsorBlock set).
+  static const List<String> defaultSponsorBlockCategories = <String>[
+    'sponsor',
+    'selfpromo',
+    'interaction',
+    'intro',
+    'outro',
+  ];
 
   static const double defaultSubtitleFontSize = 30;
   static const double minSubtitleFontSize = 16;
@@ -141,6 +177,38 @@ class PlaybackPreferences {
   /// Clamps the poster image cache limit into 64..1024 MiB.
   static int clampPosterCacheLimitMb(int value) =>
       value.clamp(minPosterCacheLimitMb, maxPosterCacheLimitMb).toInt();
+
+  /// Clamps the slow-network threshold into 256..20000 Kbit/s.
+  static int clampNetworkSpeedThresholdKbps(int value) => value
+      .clamp(minNetworkSpeedThresholdKbps, maxNetworkSpeedThresholdKbps)
+      .toInt();
+
+  /// Default realtime (PocketBase SSE) sync when the preference was never
+  /// stored: on for Mobile/Desktop, off for the TV variant
+  /// ([AppConfig.isTvVariant]).
+  static bool defaultRealtimeSyncEnabled({bool? tvVariant}) =>
+      !(tvVariant ?? AppConfig.isTvVariant);
+
+  /// Default hero background trailer: on for Mobile/Desktop, off for the TV
+  /// variant (weak TV boxes stay on the static hero).
+  static bool defaultHeroTrailerEnabled({bool? tvVariant}) =>
+      !(tvVariant ?? AppConfig.isTvVariant);
+
+  /// Normalizes SponsorBlock categories: lowercase, trimmed, unknown values
+  /// dropped, duplicates removed, original order kept. An empty list is valid
+  /// and means SponsorBlock is disabled.
+  static List<String> normalizeSponsorBlockCategories(Iterable<Object?> raw) {
+    final result = <String>[];
+    for (final item in raw) {
+      if (item is! String) continue;
+      final normalized = item.trim().toLowerCase();
+      if (normalized.isEmpty) continue;
+      if (!allowedSponsorBlockCategories.contains(normalized)) continue;
+      if (result.contains(normalized)) continue;
+      result.add(normalized);
+    }
+    return List<String>.unmodifiable(result);
+  }
 
   /// Preferred dubbing/fandub studio; sent to Hub as `preferred_studio`
   /// (adds Dub_Match +50 to the stream score).
@@ -213,6 +281,38 @@ class PlaybackPreferences {
   /// to 96 MiB while [lowMemoryMode] is on.
   final int posterCacheLimitMb;
 
+  /// Receive account/settings updates from PocketBase in real time (SSE)
+  /// instead of polling or manual refresh.
+  final bool realtimeSyncEnabled;
+
+  /// Block network traffic when the VPN tunnel drops (Android kill-switch).
+  final bool killSwitchEnabled;
+
+  /// Show a muted background trailer on the home hero (off on weak TV boxes).
+  final bool heroTrailerEnabled;
+
+  /// Apply HDR tone mapping for SDR displays.
+  final bool hdrToneMapping;
+
+  /// Render two subtitle tracks at once (dual subtitles).
+  final bool dualSubtitlesEnabled;
+
+  /// Preferred audio output device id/name (`''` = system default).
+  final String audioDevice;
+
+  /// Show the network speed HUD and watch the stream bitrate.
+  final bool speedMonitorEnabled;
+
+  /// Bitrate threshold in Kbit/s below which the stream counts as slow
+  /// (256..20000, default 1500).
+  final int networkSpeedThresholdKbps;
+
+  /// Switch to an HLS balancer automatically when the network is slow.
+  final bool autoSwitchOnSlow;
+
+  /// SponsorBlock segment categories to skip. Empty list = disabled.
+  final List<String> sponsorBlockCategories;
+
   PlaybackPreferences copyWith({
     String? preferredStudio,
     String? preferredQuality,
@@ -235,6 +335,16 @@ class PlaybackPreferences {
     VideoDecoderMode? decoderMode,
     bool? lowMemoryMode,
     int? posterCacheLimitMb,
+    bool? realtimeSyncEnabled,
+    bool? killSwitchEnabled,
+    bool? heroTrailerEnabled,
+    bool? hdrToneMapping,
+    bool? dualSubtitlesEnabled,
+    String? audioDevice,
+    bool? speedMonitorEnabled,
+    int? networkSpeedThresholdKbps,
+    bool? autoSwitchOnSlow,
+    List<String>? sponsorBlockCategories,
   }) {
     return PlaybackPreferences(
       preferredStudio: preferredStudio ?? this.preferredStudio,
@@ -261,6 +371,20 @@ class PlaybackPreferences {
       decoderMode: decoderMode ?? this.decoderMode,
       lowMemoryMode: lowMemoryMode ?? this.lowMemoryMode,
       posterCacheLimitMb: posterCacheLimitMb ?? this.posterCacheLimitMb,
+      realtimeSyncEnabled: realtimeSyncEnabled ?? this.realtimeSyncEnabled,
+      killSwitchEnabled: killSwitchEnabled ?? this.killSwitchEnabled,
+      heroTrailerEnabled: heroTrailerEnabled ?? this.heroTrailerEnabled,
+      hdrToneMapping: hdrToneMapping ?? this.hdrToneMapping,
+      dualSubtitlesEnabled: dualSubtitlesEnabled ?? this.dualSubtitlesEnabled,
+      audioDevice: (audioDevice ?? this.audioDevice).trim(),
+      speedMonitorEnabled: speedMonitorEnabled ?? this.speedMonitorEnabled,
+      networkSpeedThresholdKbps: clampNetworkSpeedThresholdKbps(
+        networkSpeedThresholdKbps ?? this.networkSpeedThresholdKbps,
+      ),
+      autoSwitchOnSlow: autoSwitchOnSlow ?? this.autoSwitchOnSlow,
+      sponsorBlockCategories: normalizeSponsorBlockCategories(
+        sponsorBlockCategories ?? this.sponsorBlockCategories,
+      ),
     );
   }
 
@@ -287,6 +411,18 @@ class PlaybackPreferences {
     'decoder_mode': decoderMode.value,
     'low_memory_mode': lowMemoryMode,
     'poster_cache_limit_mb': posterCacheLimitMb,
+    'realtime_sync_enabled': realtimeSyncEnabled,
+    'kill_switch_enabled': killSwitchEnabled,
+    'hero_trailer_enabled': heroTrailerEnabled,
+    'hdr_tone_mapping': hdrToneMapping,
+    'dual_subtitles_enabled': dualSubtitlesEnabled,
+    'audio_device': audioDevice.trim(),
+    'speed_monitor_enabled': speedMonitorEnabled,
+    'network_speed_threshold_kbps': networkSpeedThresholdKbps,
+    'auto_switch_on_slow': autoSwitchOnSlow,
+    'sponsor_block_categories': normalizeSponsorBlockCategories(
+      sponsorBlockCategories,
+    ),
   };
 
   static bool _jsonBool(Object? raw, bool fallback) =>
@@ -329,6 +465,13 @@ class PlaybackPreferences {
     final rawAudioDelay = _jsonInt(raw['audio_delay_ms']);
     final rawSubtitleDelay = _jsonInt(raw['subtitle_delay_ms']);
     final rawPosterLimit = _jsonInt(raw['poster_cache_limit_mb']);
+    final rawSpeedThreshold = _jsonInt(raw['network_speed_threshold_kbps']);
+    final rawSponsorCategories = raw['sponsor_block_categories'];
+    final sponsorCategories = rawSponsorCategories is List
+        ? normalizeSponsorBlockCategories(rawSponsorCategories)
+        : rawSponsorCategories is String
+        ? normalizeSponsorBlockCategories(rawSponsorCategories.split(','))
+        : defaultSponsorBlockCategories;
     return PlaybackPreferences(
       preferredStudio: _jsonString(raw['preferred_studio']),
       preferredQuality: _jsonString(raw['preferred_quality']),
@@ -369,6 +512,24 @@ class PlaybackPreferences {
       posterCacheLimitMb: rawPosterLimit == null
           ? defaultPosterCacheLimitMb
           : clampPosterCacheLimitMb(rawPosterLimit),
+      realtimeSyncEnabled: _jsonBool(
+        raw['realtime_sync_enabled'],
+        defaultRealtimeSyncEnabled(),
+      ),
+      killSwitchEnabled: _jsonBool(raw['kill_switch_enabled'], true),
+      heroTrailerEnabled: _jsonBool(
+        raw['hero_trailer_enabled'],
+        defaultHeroTrailerEnabled(),
+      ),
+      hdrToneMapping: _jsonBool(raw['hdr_tone_mapping'], true),
+      dualSubtitlesEnabled: _jsonBool(raw['dual_subtitles_enabled'], false),
+      audioDevice: _jsonString(raw['audio_device']),
+      speedMonitorEnabled: _jsonBool(raw['speed_monitor_enabled'], true),
+      networkSpeedThresholdKbps: rawSpeedThreshold == null
+          ? defaultNetworkSpeedThresholdKbps
+          : clampNetworkSpeedThresholdKbps(rawSpeedThreshold),
+      autoSwitchOnSlow: _jsonBool(raw['auto_switch_on_slow'], false),
+      sponsorBlockCategories: sponsorCategories,
     );
   }
 
@@ -395,7 +556,17 @@ class PlaybackPreferences {
       other.miniPlayerEnabled == miniPlayerEnabled &&
       other.decoderMode == decoderMode &&
       other.lowMemoryMode == lowMemoryMode &&
-      other.posterCacheLimitMb == posterCacheLimitMb;
+      other.posterCacheLimitMb == posterCacheLimitMb &&
+      other.realtimeSyncEnabled == realtimeSyncEnabled &&
+      other.killSwitchEnabled == killSwitchEnabled &&
+      other.heroTrailerEnabled == heroTrailerEnabled &&
+      other.hdrToneMapping == hdrToneMapping &&
+      other.dualSubtitlesEnabled == dualSubtitlesEnabled &&
+      other.audioDevice == audioDevice &&
+      other.speedMonitorEnabled == speedMonitorEnabled &&
+      other.networkSpeedThresholdKbps == networkSpeedThresholdKbps &&
+      other.autoSwitchOnSlow == autoSwitchOnSlow &&
+      listEquals(other.sponsorBlockCategories, sponsorBlockCategories);
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -420,6 +591,16 @@ class PlaybackPreferences {
     decoderMode,
     lowMemoryMode,
     posterCacheLimitMb,
+    realtimeSyncEnabled,
+    killSwitchEnabled,
+    heroTrailerEnabled,
+    hdrToneMapping,
+    dualSubtitlesEnabled,
+    audioDevice,
+    speedMonitorEnabled,
+    networkSpeedThresholdKbps,
+    autoSwitchOnSlow,
+    Object.hashAll(sponsorBlockCategories),
   ]);
 }
 
@@ -460,6 +641,19 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
   static const String decoderModeKey = 'playback.decoder_mode';
   static const String lowMemoryModeKey = 'playback.low_memory_mode';
   static const String posterCacheLimitMbKey = 'playback.poster_cache_limit_mb';
+  static const String realtimeSyncEnabledKey = 'playback.realtime_sync_enabled';
+  static const String killSwitchEnabledKey = 'playback.kill_switch_enabled';
+  static const String heroTrailerEnabledKey = 'playback.hero_trailer_enabled';
+  static const String hdrToneMappingKey = 'playback.hdr_tone_mapping';
+  static const String dualSubtitlesEnabledKey =
+      'playback.dual_subtitles_enabled';
+  static const String audioDeviceKey = 'playback.audio_device';
+  static const String speedMonitorEnabledKey = 'playback.speed_monitor_enabled';
+  static const String networkSpeedThresholdKbpsKey =
+      'playback.network_speed_threshold_kbps';
+  static const String autoSwitchOnSlowKey = 'playback.auto_switch_on_slow';
+  static const String sponsorBlockCategoriesKey =
+      'playback.sponsor_block_categories';
 
   static const int defaultStillWatchingMinutes = 120;
   static const int defaultStillWatchingEpisodes = 2;
@@ -483,6 +677,19 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       (tvVariant ?? AppConfig.isTvVariant)
       ? tvPosterCacheLimitMb
       : PlaybackPreferences.defaultPosterCacheLimitMb;
+
+  /// Convenience forwarder of [PlaybackPreferences.defaultRealtimeSyncEnabled].
+  static bool defaultRealtimeSyncEnabled({bool? tvVariant}) =>
+      PlaybackPreferences.defaultRealtimeSyncEnabled(tvVariant: tvVariant);
+
+  /// Convenience forwarder of [PlaybackPreferences.defaultHeroTrailerEnabled].
+  static bool defaultHeroTrailerEnabled({bool? tvVariant}) =>
+      PlaybackPreferences.defaultHeroTrailerEnabled(tvVariant: tvVariant);
+
+  /// Convenience forwarder of
+  /// [PlaybackPreferences.clampNetworkSpeedThresholdKbps].
+  static int clampNetworkSpeedThresholdKbps(int value) =>
+      PlaybackPreferences.clampNetworkSpeedThresholdKbps(value);
 
   SharedPreferences? preferences;
 
@@ -546,6 +753,8 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       return PlaybackPreferences(
         lowMemoryMode: defaultLowMemoryMode(),
         posterCacheLimitMb: defaultPosterCacheLimitMb(),
+        realtimeSyncEnabled: defaultRealtimeSyncEnabled(),
+        heroTrailerEnabled: defaultHeroTrailerEnabled(),
       );
     }
     final minutes =
@@ -560,6 +769,9 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
     final rawAudioDelay = _readInt(prefs, audioDelayMsKey);
     final rawSubtitleDelay = _readInt(prefs, subtitleDelayMsKey);
     final rawPosterLimit = _readInt(prefs, posterCacheLimitMbKey);
+    final rawSpeedThreshold = _readInt(prefs, networkSpeedThresholdKbpsKey);
+    final rawAudioDevice = _readString(prefs, audioDeviceKey);
+    final rawSponsorCategories = _readString(prefs, sponsorBlockCategoriesKey);
     return PlaybackPreferences(
       preferredStudio: (prefs.getString(studioKey) ?? '').trim(),
       preferredQuality: (prefs.getString(qualityKey) ?? '').trim(),
@@ -600,6 +812,32 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       posterCacheLimitMb: rawPosterLimit == null
           ? defaultPosterCacheLimitMb()
           : PlaybackPreferences.clampPosterCacheLimitMb(rawPosterLimit),
+      realtimeSyncEnabled: _readBool(
+        prefs,
+        realtimeSyncEnabledKey,
+        defaultRealtimeSyncEnabled(),
+      ),
+      killSwitchEnabled: _readBool(prefs, killSwitchEnabledKey, true),
+      heroTrailerEnabled: _readBool(
+        prefs,
+        heroTrailerEnabledKey,
+        defaultHeroTrailerEnabled(),
+      ),
+      hdrToneMapping: _readBool(prefs, hdrToneMappingKey, true),
+      dualSubtitlesEnabled: _readBool(prefs, dualSubtitlesEnabledKey, false),
+      audioDevice: (rawAudioDevice ?? '').trim(),
+      speedMonitorEnabled: _readBool(prefs, speedMonitorEnabledKey, true),
+      networkSpeedThresholdKbps: rawSpeedThreshold == null
+          ? PlaybackPreferences.defaultNetworkSpeedThresholdKbps
+          : PlaybackPreferences.clampNetworkSpeedThresholdKbps(
+              rawSpeedThreshold,
+            ),
+      autoSwitchOnSlow: _readBool(prefs, autoSwitchOnSlowKey, false),
+      sponsorBlockCategories: rawSponsorCategories == null
+          ? PlaybackPreferences.defaultSponsorBlockCategories
+          : PlaybackPreferences.normalizeSponsorBlockCategories(
+              rawSponsorCategories.split(','),
+            ),
     );
   }
 
@@ -668,6 +906,35 @@ class SharedPlaybackPreferencesStore implements PlaybackPreferencesStore {
       PlaybackPreferences.clampPosterCacheLimitMb(
         preferences.posterCacheLimitMb,
       ),
+    );
+    await prefs.setBool(
+      realtimeSyncEnabledKey,
+      preferences.realtimeSyncEnabled,
+    );
+    await prefs.setBool(killSwitchEnabledKey, preferences.killSwitchEnabled);
+    await prefs.setBool(heroTrailerEnabledKey, preferences.heroTrailerEnabled);
+    await prefs.setBool(hdrToneMappingKey, preferences.hdrToneMapping);
+    await prefs.setBool(
+      dualSubtitlesEnabledKey,
+      preferences.dualSubtitlesEnabled,
+    );
+    await prefs.setString(audioDeviceKey, preferences.audioDevice.trim());
+    await prefs.setBool(
+      speedMonitorEnabledKey,
+      preferences.speedMonitorEnabled,
+    );
+    await prefs.setInt(
+      networkSpeedThresholdKbpsKey,
+      PlaybackPreferences.clampNetworkSpeedThresholdKbps(
+        preferences.networkSpeedThresholdKbps,
+      ),
+    );
+    await prefs.setBool(autoSwitchOnSlowKey, preferences.autoSwitchOnSlow);
+    await prefs.setString(
+      sponsorBlockCategoriesKey,
+      PlaybackPreferences.normalizeSponsorBlockCategories(
+        preferences.sponsorBlockCategories,
+      ).join(','),
     );
   }
 }

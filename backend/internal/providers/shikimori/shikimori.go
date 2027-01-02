@@ -15,7 +15,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 )
 
-const defaultBaseURL = "https://shikimori.one/api"
+const defaultBaseURL = "https://shikimori.io/api"
 
 // Client is a Shikimori API client (public API, requires a descriptive User-Agent).
 type Client struct {

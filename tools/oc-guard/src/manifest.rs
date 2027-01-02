@@ -26,9 +26,24 @@ const TYPED_PROVIDERS: &[&str] = &[
     "peertube",
     "rutube",
     "youtube",
+    "animevost",
+    "wikimedia",
+    "nasa",
+    "vimeo",
+    "anime365",
 ];
 
-const TYPED_AGGREGATORS: &[&str] = &["jacred", "prowlarr", "knaben", "apibay", "torrents_csv"];
+const TYPED_AGGREGATORS: &[&str] = &[
+    "jacred",
+    "prowlarr",
+    "knaben",
+    "apibay",
+    "torrents_csv",
+    "bt4g",
+    "eztv",
+    "animegarden",
+    "bitmagnet",
+];
 
 fn as_obj<'a>(value: &'a Value) -> Option<&'a Map<String, Value>> {
     value.as_object()
@@ -148,8 +163,8 @@ fn is_reserved_env_name(name: &str) -> bool {
 
 fn env_allowed_for_field(field: &str, name: &str) -> bool {
     match field {
-        "login_env" => name == "REZKA_LOGIN",
-        "password_env" => name == "REZKA_PASSWORD",
+        "login_env" => matches!(name, "REZKA_LOGIN" | "FILMIX_USER"),
+        "password_env" => matches!(name, "REZKA_PASSWORD" | "FILMIX_PASS" | "XTREAM_PASSWORD"),
         "token_env" => matches!(
             name,
             "KODIK_TOKEN" | "COLLAPS_TOKEN" | "ALLOHA_TOKEN" | "HDVB_TOKEN"
@@ -157,6 +172,8 @@ fn env_allowed_for_field(field: &str, name: &str) -> bool {
         "token_fallbacks_env" => name == "ALLOHA_TOKEN_FALLBACKS",
         "secret_token_env" => name == "ALLOHA_SECRET_TOKEN",
         "cookie_env" => name == "REZKA_COOKIE",
+        "username_env" => name == "XTREAM_USERNAME",
+        "mac_env" => name == "STALKER_MAC",
         _ => false,
     }
 }
@@ -490,10 +507,22 @@ pub fn run(root: &Path) -> i32 {
                 check_categories(&mut report, &who, obj);
                 let enabled = obj.get("enabled").and_then(Value::as_bool) == Some(true);
                 if let Some(kind) = str_field(obj, "type") {
-                    if !TYPED_AGGREGATORS.contains(&kind) && enabled {
+                    let direct_tracker = kind.starts_with("direct_");
+                    if !TYPED_AGGREGATORS.contains(&kind) && !direct_tracker && enabled {
                         report.warn(format!("{who}: неизвестный type `{kind}` будет пропущен"));
                     }
-                    if matches!(kind, "knaben" | "apibay" | "torrents_csv") && enabled {
+                    if (matches!(
+                        kind,
+                        "knaben"
+                            | "apibay"
+                            | "torrents_csv"
+                            | "bt4g"
+                            | "eztv"
+                            | "animegarden"
+                            | "bitmagnet"
+                    ) || direct_tracker)
+                        && enabled
+                    {
                         match str_field(obj, "base_url") {
                             Some(url) if is_placeholder(url) => report.warn(format!(
                                 "{who}: включён с заглушкой `{url}` — загрузчик должен пропускать"
@@ -772,6 +801,76 @@ pub fn run(root: &Path) -> i32 {
     } else {
         report.err("iptv_sources.playlists: нет массива");
     }
+    if let Some(acestream) = iptv.get("acestream_engine").and_then(as_obj) {
+        if acestream.get("enabled").and_then(Value::as_bool) == Some(true) {
+            match str_field(acestream, "endpoint") {
+                Some(url)
+                    if (url.starts_with("http://") || url.starts_with("https://"))
+                        && !is_placeholder(url) => {}
+                _ => report.err("iptv_sources.acestream_engine.endpoint должен быть http(s) URL"),
+            }
+            if let Some(timeout) = acestream.get("timeout_ms").and_then(Value::as_i64) {
+                if !(0..=60000).contains(&timeout) {
+                    report.err("iptv_sources.acestream_engine.timeout_ms должен быть 0..60000");
+                }
+            }
+            if let Some(prefix) = acestream.get("hls_prefix").and_then(Value::as_str) {
+                if prefix.len() > 512 || prefix.chars().any(|c| c.is_whitespace()) {
+                    report.err(
+                        "iptv_sources.acestream_engine.hls_prefix: не длиннее 512 символов без пробелов",
+                    );
+                }
+            }
+        }
+    }
+    for (section, env_fields) in [
+        ("xtream_sources", &["username_env", "password_env"][..]),
+        ("stalker_sources", &["mac_env"][..]),
+    ] {
+        let Some(sources) = iptv.get(section).and_then(Value::as_array) else {
+            continue;
+        };
+        let mut seen_sources = BTreeSet::new();
+        for item in sources {
+            let Some(obj) = as_obj(item) else {
+                report.err(format!(
+                    "iptv_sources.{section}: элемент должен быть объектом"
+                ));
+                continue;
+            };
+            let Some(id) = check_unique_id(
+                &mut report,
+                &mut seen_sources,
+                &format!("iptv_sources.{section}"),
+                obj,
+            ) else {
+                continue;
+            };
+            let who = format!("iptv_sources.{section}.{id}");
+            let enabled = obj.get("enabled").and_then(Value::as_bool) == Some(true);
+            if enabled {
+                match str_field(obj, "base_url") {
+                    Some(url)
+                        if (url.starts_with("http://") || url.starts_with("https://"))
+                            && !is_placeholder(url) => {}
+                    _ => report.err(format!("{who}: base_url должен быть http(s) URL")),
+                }
+            }
+            for field in env_fields {
+                match str_field(obj, field) {
+                    Some(name)
+                        if is_env_name(name)
+                            && !is_reserved_env_name(name)
+                            && env_allowed_for_field(field, name) => {}
+                    Some(name) => report.err(format!(
+                        "{who}: {field} `{name}` не входит в allowlist переменных окружения"
+                    )),
+                    None if enabled => report.err(format!("{who}: {field} обязателен")),
+                    None => {}
+                }
+            }
+        }
+    }
 
     // --- media_feeds ---
     if let Some(media_feeds) = root_obj.get("media_feeds").and_then(as_obj) {
@@ -833,9 +932,16 @@ pub fn run(root: &Path) -> i32 {
                 continue;
             }
             match str_field(obj, "type") {
-                Some("stremio_addons") | Some("opensubtitles_v3") | Some("opensubtitles_rest") | None => {}
+                Some("stremio_addons")
+                | Some("opensubtitles_v3")
+                | Some("opensubtitles_rest")
+                | Some("subf2m")
+                | Some("fansubs")
+                | Some("subvault")
+                | Some("bsplayer")
+                | None => {}
                 Some(other) => report.err(format!(
-                    "{who}: неизвестный type `{other}` (ожидается stremio_addons или opensubtitles_rest)"
+                    "{who}: неизвестный type `{other}` (ожидается stremio_addons, opensubtitles_rest, subf2m, fansubs, subvault или bsplayer)"
                 )),
             }
             match str_field(obj, "base_url") {
@@ -1203,6 +1309,66 @@ pub fn run(root: &Path) -> i32 {
             if let Some(ttl) = intro.get("cache_ttl_minutes").and_then(Value::as_i64) {
                 if ttl < 0 {
                     report.err("intro_markers.cache_ttl_minutes не может быть отрицательным");
+                }
+            }
+            for (name, allow_categories) in [("aniskip", false), ("sponsorblock", true)] {
+                let Some(sub) = intro.get(name).and_then(as_obj) else {
+                    continue;
+                };
+                if sub.get("enabled").and_then(Value::as_bool) != Some(true) {
+                    continue;
+                }
+                match str_field(sub, "base_url") {
+                    Some(url)
+                        if (url.starts_with("http://") || url.starts_with("https://"))
+                            && !is_placeholder(url) => {}
+                    _ => report.err(format!(
+                        "intro_markers.{name}.base_url должен быть абсолютным http(s) URL"
+                    )),
+                }
+                if let Some(timeout) = sub.get("timeout_ms").and_then(Value::as_i64) {
+                    if !(0..=30000).contains(&timeout) {
+                        report.err(format!(
+                            "intro_markers.{name}.timeout_ms должен быть в диапазоне 0..30000"
+                        ));
+                    }
+                }
+                if let Some(categories) = sub.get("categories").and_then(Value::as_array) {
+                    if !allow_categories {
+                        report.err(format!(
+                            "intro_markers.{name}.categories не поддерживается этим провайдером"
+                        ));
+                    }
+                    let mut seen_categories = BTreeSet::new();
+                    for item in categories {
+                        let Some(category) = item.as_str() else {
+                            report.err(format!(
+                                "intro_markers.{name}.categories: элементы должны быть строками"
+                            ));
+                            continue;
+                        };
+                        if !matches!(
+                            category,
+                            "sponsor"
+                                | "selfpromo"
+                                | "interaction"
+                                | "intro"
+                                | "outro"
+                                | "preview"
+                                | "music_offtopic"
+                                | "filler"
+                                | "poi_highlight"
+                        ) {
+                            report.err(format!(
+                                "intro_markers.{name}.categories: неизвестная категория `{category}`"
+                            ));
+                        }
+                        if !seen_categories.insert(category.to_string()) {
+                            report.err(format!(
+                                "intro_markers.{name}.categories: дублирующаяся категория `{category}`"
+                            ));
+                        }
+                    }
                 }
             }
         }

@@ -22,6 +22,7 @@ Future<IptvProgramSheetAction?> showIptvProgramSheet(
   required IptvProgram program,
   required DateTime now,
   required Future<void> Function() onToggleReminder,
+  String playLabel = 'Смотреть',
 }) {
   return showModalBottomSheet<IptvProgramSheetAction>(
     context: context,
@@ -33,6 +34,7 @@ Future<IptvProgramSheetAction?> showIptvProgramSheet(
       program: program,
       now: now,
       onToggleReminder: onToggleReminder,
+      playLabel: playLabel,
     ),
   );
 }
@@ -44,6 +46,7 @@ class _IptvProgramSheetContent extends StatelessWidget {
     required this.program,
     required this.now,
     required this.onToggleReminder,
+    this.playLabel = 'Смотреть',
   });
 
   final IptvController controller;
@@ -51,6 +54,7 @@ class _IptvProgramSheetContent extends StatelessWidget {
   final IptvProgram program;
   final DateTime now;
   final Future<void> Function() onToggleReminder;
+  final String playLabel;
 
   static String _hm(DateTime value) =>
       '${value.hour.toString().padLeft(2, '0')}:'
@@ -155,7 +159,7 @@ class _IptvProgramSheetContent extends StatelessWidget {
                     onPressed: () =>
                         Navigator.of(context).pop(IptvProgramSheetAction.play),
                     icon: const Icon(Icons.play_arrow_rounded),
-                    label: const Text('Смотреть'),
+                    label: Text(playLabel),
                   ),
                   OutlinedButton.icon(
                     key: const ValueKey('program-go-live-button'),

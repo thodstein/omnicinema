@@ -62,10 +62,18 @@ type Options struct {
 	TraktClientID    string
 	TraktAccessToken string
 	ShikimoriToken   string
-	Timeout          time.Duration
-	HTTPClient       *http.Client
-	Logger           *zap.Logger
-	Now              func() time.Time
+	// ShikimoriRefreshToken, ShikimoriClientID and ShikimoriClientSecret enable
+	// OAuth access-token refresh (Shikimori access tokens expire via expires_in).
+	ShikimoriRefreshToken string
+	ShikimoriClientID     string
+	ShikimoriClientSecret string
+	// ShikimoriTokenFile is the JSON file where the rotated access/refresh
+	// pair is persisted so restarts continue with the freshest token.
+	ShikimoriTokenFile string
+	Timeout            time.Duration
+	HTTPClient         *http.Client
+	Logger             *zap.Logger
+	Now                func() time.Time
 }
 
 // Request is a single scrobble event produced by the player.
@@ -106,11 +114,11 @@ type Service struct {
 	shikimoriBaseURL string
 	traktClientID    string
 	traktAccessToken string
-	shikimoriToken   string
 	timeout          time.Duration
 	client           *http.Client
 	logger           *zap.Logger
 	now              func() time.Time
+	shikimori        *shikimoriAuth
 }
 
 // New builds a scrobbling service. Base URLs are trimmed of trailing slashes
@@ -135,17 +143,19 @@ func New(opts Options) *Service {
 	if now == nil {
 		now = time.Now
 	}
+	client := transport.NewRedirectGuardedClient(base)
+	shikimori := newShikimoriAuth(opts, client, timeout, logger, now)
 	return &Service{
 		enabled:          opts.Enabled,
 		traktBaseURL:     strings.TrimRight(strings.TrimSpace(opts.TraktBaseURL), "/"),
 		shikimoriBaseURL: strings.TrimRight(strings.TrimSpace(opts.ShikimoriBaseURL), "/"),
 		traktClientID:    strings.TrimSpace(opts.TraktClientID),
 		traktAccessToken: strings.TrimSpace(opts.TraktAccessToken),
-		shikimoriToken:   strings.TrimSpace(opts.ShikimoriToken),
 		timeout:          timeout,
-		client:           transport.NewRedirectGuardedClient(base),
+		client:           client,
 		logger:           logger,
 		now:              now,
+		shikimori:        shikimori,
 	}
 }
 
@@ -154,7 +164,7 @@ func (s *Service) traktConfigured() bool {
 }
 
 func (s *Service) shikimoriConfigured() bool {
-	return s.shikimoriBaseURL != "" && s.shikimoriToken != ""
+	return s.shikimori.configured()
 }
 
 // Status reports whether scrobbling is enabled and which providers are
@@ -401,7 +411,7 @@ type shikimoriUserRate struct {
 	TargetType string `json:"target_type"`
 	Status     int    `json:"status"`
 	Episodes   int    `json:"episodes"`
-	UserID     int    `json:"user_id,omitempty"`
+	UserID     int    `json:"user_id"`
 }
 
 type shikimoriPayload struct {
@@ -416,36 +426,79 @@ func (s *Service) scrobbleShikimori(ctx context.Context, req Request) (Result, e
 	if req.ShikimoriID <= 0 {
 		return s.skipped(req, "missing_ids"), nil
 	}
-	base, err := validateBaseURL(s.shikimoriBaseURL)
-	if err != nil {
+	if _, err := validateBaseURL(s.shikimoriBaseURL); err != nil {
 		return res, errors.New("Shikimori: некорректный адрес API в манифесте")
+	}
+	token, err := s.shikimori.token(ctx)
+	if err != nil {
+		return res, err
+	}
+	result, err := s.sendShikimoriUserRate(ctx, token, req)
+	if !errors.Is(err, errShikimoriUnauthorized) {
+		return result, err
+	}
+	// The API rejected the access token: refresh once and retry the whole
+	// operation (whoami + user_rates) with the rotated token.
+	fresh, refreshErr := s.shikimori.refreshAfter(ctx, token)
+	if refreshErr != nil {
+		s.logger.Warn("scrobble token rejected",
+			zap.String("provider", providerShikimori),
+			zap.String("action", req.Action),
+			zap.Int("status", shikimoriRejectedStatus(err)),
+		)
+		return res, err
+	}
+	result, err = s.sendShikimoriUserRate(ctx, fresh, req)
+	if errors.Is(err, errShikimoriUnauthorized) {
+		s.logger.Warn("scrobble token rejected",
+			zap.String("provider", providerShikimori),
+			zap.String("action", req.Action),
+			zap.Int("status", shikimoriRejectedStatus(err)),
+		)
+		return res, err
+	}
+	return result, err
+}
+
+// sendShikimoriUserRate posts the user_rate update with the given access token.
+// Shikimori requires user_id in the payload; when the request does not carry
+// one it is resolved once from GET /api/users/whoami and cached.
+func (s *Service) sendShikimoriUserRate(ctx context.Context, token string, req Request) (Result, error) {
+	res := Result{Provider: providerShikimori}
+	userID := req.ShikimoriUserID
+	if userID <= 0 {
+		resolved, err := s.shikimori.userIDFor(ctx, token)
+		if err != nil {
+			return res, err
+		}
+		userID = resolved
 	}
 	payload := shikimoriPayload{UserRate: shikimoriUserRate{
 		TargetID:   req.ShikimoriID,
 		TargetType: "Anime",
 		Status:     shikimoriStatusWatching,
 		Episodes:   req.Episode,
-		UserID:     req.ShikimoriUserID,
+		UserID:     userID,
 	}}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return res, fmt.Errorf("Shikimori: не удалось сформировать запрос: %w", transport.SafeNetworkError(err, s.shikimoriToken))
+		return res, fmt.Errorf("Shikimori: не удалось сформировать запрос: %w", transport.SafeNetworkError(err, token))
 	}
-	endpoint := base + "/api/v2/user_rates"
+	endpoint := strings.TrimRight(s.shikimoriBaseURL, "/") + "/api/v2/user_rates"
 	reqCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return res, fmt.Errorf("Shikimori: некорректный запрос: %w", transport.SafeNetworkError(err, s.shikimoriToken))
+		return res, fmt.Errorf("Shikimori: некорректный запрос: %w", transport.SafeNetworkError(err, token))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+s.shikimoriToken)
+	httpReq.Header.Set("Authorization", "Bearer "+token)
 	httpReq.Header.Set("User-Agent", userAgent)
 
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
-		safe := transport.SafeNetworkError(err, s.shikimoriToken)
+		safe := transport.SafeNetworkError(err, token)
 		s.logger.Warn("scrobble request failed",
 			zap.String("provider", providerShikimori),
 			zap.String("action", req.Action),
@@ -465,12 +518,7 @@ func (s *Service) scrobbleShikimori(ctx context.Context, req Request) (Result, e
 		)
 		return Result{Provider: providerShikimori, Sent: true}, nil
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		s.logger.Warn("scrobble token rejected",
-			zap.String("provider", providerShikimori),
-			zap.String("action", req.Action),
-			zap.Int("status", status),
-		)
-		return res, fmt.Errorf("Shikimori отклонил токен (HTTP %d)", status)
+		return res, &shikimoriRejectedError{status: status}
 	default:
 		s.logger.Warn("scrobble upstream error",
 			zap.String("provider", providerShikimori),

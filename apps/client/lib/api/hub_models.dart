@@ -14,6 +14,29 @@ double _asDouble(dynamic value) {
 
 String _asString(dynamic value) => value == null ? '' : value.toString();
 
+DateTime? _asDateTime(dynamic value) {
+  if (value == null) return null;
+  if (value is DateTime) return value;
+  if (value is num) {
+    final raw = value.toInt();
+    if (raw <= 0) return null;
+    // Epoch values above 1e12 are already milliseconds, otherwise seconds.
+    return DateTime.fromMillisecondsSinceEpoch(
+      raw > 1000000000000 ? raw : raw * 1000,
+    );
+  }
+  final text = value.toString().trim();
+  if (text.isEmpty) return null;
+  final epoch = int.tryParse(text);
+  if (epoch != null) {
+    if (epoch <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(
+      epoch > 1000000000000 ? epoch : epoch * 1000,
+    );
+  }
+  return DateTime.tryParse(text);
+}
+
 bool _asBool(dynamic value) {
   if (value is bool) return value;
   if (value is num) return value != 0;
@@ -363,10 +386,14 @@ Map<String, String> _asStringMap(dynamic value) {
 }
 
 class SkipSegment {
-  const SkipSegment({required this.start, this.end});
+  const SkipSegment({required this.start, this.end, this.category = ''});
 
   final Duration start;
   final Duration? end;
+
+  /// Marker category reported by the provider (`intro`, `credits`, `recap`,
+  /// `outro`, ...). Empty when the provider does not tag segments.
+  final String category;
 
   bool contains(Duration position) {
     if (position < start) return false;
@@ -382,6 +409,7 @@ class SkipSegment {
       end: endMs == null || endMs <= startMs
           ? null
           : Duration(milliseconds: endMs),
+      category: _asString(json['category']).trim(),
     );
   }
 }
@@ -391,13 +419,17 @@ class SkipMarkers {
     this.type = '',
     this.intro = const [],
     this.credits = const [],
+    this.segments = const [],
   });
 
   final String type;
   final List<SkipSegment> intro;
   final List<SkipSegment> credits;
 
-  bool get isEmpty => intro.isEmpty && credits.isEmpty;
+  /// Category-tagged markers from extended providers (recap, preview, etc.).
+  final List<SkipSegment> segments;
+
+  bool get isEmpty => intro.isEmpty && credits.isEmpty && segments.isEmpty;
   bool get isNotEmpty => !isEmpty;
 
   factory SkipMarkers.fromJson(Map<String, dynamic> json) {
@@ -413,6 +445,7 @@ class SkipMarkers {
       type: _asString(json['type']),
       intro: parse(json['intro']),
       credits: parse(json['credits']),
+      segments: parse(json['segments']),
     );
   }
 }
@@ -965,6 +998,60 @@ class SyncPlayJoinResult {
       room: rawRoom == null
           ? const SyncPlayRoom(roomId: '')
           : SyncPlayRoom.fromJson(rawRoom),
+    );
+  }
+}
+
+/// Profile scope token (`POST /api/v1/profiles/session`).
+///
+/// Sent as the `X-Omni-Profile` header so the Hub can enforce the active
+/// profile scope (for example the Kids rating white-list) server-side.
+class ProfileSession {
+  const ProfileSession({
+    required this.token,
+    required this.profileType,
+    this.expiresAt,
+  });
+
+  final String token;
+  final String profileType;
+  final DateTime? expiresAt;
+
+  factory ProfileSession.fromJson(Map<String, dynamic> json) {
+    return ProfileSession(
+      token: _asString(json['token']).trim(),
+      profileType: _asString(json['profile_type']).trim(),
+      expiresAt: _asDateTime(json['expires_at']),
+    );
+  }
+}
+
+/// EPG search hit (`GET /api/v1/iptv/programs/search`).
+class ProgramHit {
+  const ProgramHit({
+    required this.channelId,
+    this.channelName = '',
+    this.title = '',
+    this.description = '',
+    this.start,
+    this.stop,
+  });
+
+  final String channelId;
+  final String channelName;
+  final String title;
+  final String description;
+  final DateTime? start;
+  final DateTime? stop;
+
+  factory ProgramHit.fromJson(Map<String, dynamic> json) {
+    return ProgramHit(
+      channelId: _asString(json['channel_id']).trim(),
+      channelName: _asString(json['channel_name']),
+      title: _asString(json['title']),
+      description: _asString(json['description']),
+      start: _asDateTime(json['start']),
+      stop: _asDateTime(json['stop']),
     );
   }
 }

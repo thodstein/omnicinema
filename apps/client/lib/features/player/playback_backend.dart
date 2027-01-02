@@ -76,6 +76,19 @@ class PlaybackChapter {
   final String title;
 }
 
+/// Audio output device exposed by a playback backend (mpv
+/// `audio-device-list` entry).
+class AudioDeviceOption {
+  const AudioDeviceOption({required this.name, this.description = ''});
+
+  /// Backend-specific device identifier passed to
+  /// [PlaybackBackend.setAudioDevice] (mpv `audio-device` value).
+  final String name;
+
+  /// Human-readable device description.
+  final String description;
+}
+
 /// Immutable snapshot of a playback engine state.
 class PlaybackSnapshot {
   const PlaybackSnapshot({
@@ -232,6 +245,26 @@ abstract class PlaybackBackend extends ChangeNotifier {
   /// `http://127.0.0.1:<port>`), or clears the proxy when `null`. Backends
   /// without support keep the default no-op behavior.
   Future<void> setHttpProxy(String? proxyUrl) async {}
+
+  /// Enables/disables HDR tone mapping, the HDR colorspace hint and debanding
+  /// (`tone-mapping`, `target-colorspace-hint`, `deband` in mpv). Backends
+  /// without support keep the default no-op behavior.
+  Future<void> setToneMapping(bool enabled) async {}
+
+  /// Selects the secondary (dual) subtitle track by mpv track [trackId], or
+  /// disables it when `null` (`secondary-sid`). Backends without support keep
+  /// the default no-op behavior.
+  Future<void> setSecondarySubtitle(int? trackId) async {}
+
+  /// Routes audio output to the device named [deviceName] (`auto` when `null`
+  /// or blank, mpv `audio-device`). Backends without support keep the default
+  /// no-op behavior.
+  Future<void> setAudioDevice(String? deviceName) async {}
+
+  /// Lists available audio output devices. Backends without support return an
+  /// empty list.
+  Future<List<AudioDeviceOption>> audioDevices() async =>
+      const <AudioDeviceOption>[];
 
   Future<void> close();
 }

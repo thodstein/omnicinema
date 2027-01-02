@@ -1448,7 +1448,7 @@ class _FocusGlassCardState extends State<_FocusGlassCard> {
           )
         : base;
     return AnimatedContainer(
-      duration: OmniMotion.fast,
+      duration: OmniTheme.lowPower() ? Duration.zero : OmniMotion.fast,
       curve: OmniMotion.standard,
       decoration: decoration,
       child: ClipRRect(

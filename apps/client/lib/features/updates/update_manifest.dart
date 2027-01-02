@@ -97,6 +97,10 @@ class UpdateAsset {
 /// Parsed omnicinema_update.json published by CI on the `updates` branch and
 /// in GitHub Releases.
 class UpdateManifest {
+  /// Manifest asset key of the optional Windows Inno Setup installer
+  /// (`OmniCinemaSetup-<version>.exe`); `windows` stays the portable zip.
+  static const String windowsInstallerKey = 'windows_installer';
+
   const UpdateManifest({
     required this.format,
     required this.version,
@@ -185,6 +189,9 @@ class UpdateManifest {
   }
 
   UpdateAsset? assetFor(String platformKey) => assets[platformKey];
+
+  /// Windows setup installer asset when the release publishes one.
+  UpdateAsset? get windowsInstaller => assets[windowsInstallerKey];
 
   AppVersion get appVersion => AppVersion.parse(version, build: build);
 

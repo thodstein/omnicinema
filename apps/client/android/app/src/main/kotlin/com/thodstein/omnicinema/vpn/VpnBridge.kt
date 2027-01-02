@@ -12,7 +12,9 @@ import io.flutter.plugin.common.MethodChannel
  * Flutter <-> Android bridge of the built-in VPN engine (sing-box libbox ported from NahemVPN).
  *
  * Channel: `com.thodstein.omnicinema/vpn`.
- * Methods: capabilities, status, lastError, prepare, connect (sing-box JSON config), disconnect.
+ * Methods: capabilities, status, lastError, prepare, connect (sing-box JSON config), disconnect,
+ * getKillSwitch, setKillSwitch (persisted in SharedPreferences `vpn_kill_switch`, default true;
+ * forwarded to OmniVpnService as an Intent extra so a dropped tunnel keeps traffic blocked).
  */
 object VpnBridge {
     const val CONSENT_REQUEST_CODE = 4107
@@ -34,6 +36,13 @@ object VpnBridge {
             "Встроенный VPN поддерживается только на arm64-v8a"
         }
 
+    private fun boolArgument(arguments: Any?): Boolean? =
+        when (arguments) {
+            is Boolean -> arguments
+            is Map<*, *> -> (arguments["enabled"] ?: arguments["value"]) as? Boolean
+            else -> null
+        }
+
     fun attach(
         context: Context,
         messenger: BinaryMessenger,
@@ -43,6 +52,23 @@ object VpnBridge {
         val channel = MethodChannel(messenger, CHANNEL)
         channel.setMethodCallHandler { call, result ->
             val supported = engineSupported()
+            // Kill-switch preference only touches SharedPreferences; it is exposed on all
+            // devices so the UI toggle stays readable even where the engine is unsupported.
+            if (call.method == "getKillSwitch") {
+                result.success(OmniVpnService.isKillSwitchEnabled(appContext))
+                return@setMethodCallHandler
+            }
+            if (call.method == "setKillSwitch") {
+                val enabled = boolArgument(call.arguments)
+                if (enabled == null) {
+                    result.error("BAD_ARGS", "Не передан параметр enabled для kill-switch", null)
+                } else {
+                    OmniVpnService.setKillSwitchEnabled(appContext, enabled)
+                    // Returns whether the platform can enforce the toggle (engine bundled).
+                    result.success(supported)
+                }
+                return@setMethodCallHandler
+            }
             if (!supported && call.method != "capabilities") {
                 when (call.method) {
                     "status" -> result.success(OmniVpnService.STATE_DISCONNECTED)
@@ -87,6 +113,10 @@ object VpnBridge {
                             Intent(appContext, OmniVpnService::class.java)
                                 .setAction(OmniVpnService.ACTION_CONNECT)
                                 .putExtra(OmniVpnService.EXTRA_CONFIG_JSON, config)
+                                .putExtra(
+                                    OmniVpnService.EXTRA_KILL_SWITCH,
+                                    OmniVpnService.isKillSwitchEnabled(appContext),
+                                )
                         ContextCompat.startForegroundService(appContext, intent)
                         OmniVpnService.setState(OmniVpnService.STATE_CONNECTING)
                         result.success(null)

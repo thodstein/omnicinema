@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../settings/playback_preferences.dart';
+import 'hdr_properties.dart';
 import 'mpv_chapters.dart';
 import 'mpv_chapters_observer.dart';
 import 'media_proxy_policy.dart';
@@ -14,11 +15,15 @@ import 'playback_backend.dart';
 
 /// Real playback engine backed by media_kit (libmpv on native, `<video>` on web).
 class MediaKitBackend extends PlaybackBackend {
-  MediaKitBackend({bool video = true})
+  /// [player] is an optional pre-built media_kit player used by tests (a
+  /// platform double without libmpv); production callers omit it.
+  MediaKitBackend({bool video = true, Player? player})
     : _videoEnabled = video,
-      _player = Player(
-        configuration: const PlayerConfiguration(title: 'OmniCinema'),
-      ) {
+      _player =
+          player ??
+          Player(
+            configuration: const PlayerConfiguration(title: 'OmniCinema'),
+          ) {
     if (_videoEnabled) {
       _videoController = VideoController(_player);
     }
@@ -51,6 +56,9 @@ class MediaKitBackend extends PlaybackBackend {
   double _subtitlePosition = PlaybackPreferences.defaultSubtitlePosition;
   double _subtitleOutline = PlaybackPreferences.defaultSubtitleOutline;
   VideoDecoderMode _decoderMode = VideoDecoderMode.auto;
+  bool _toneMappingEnabled = true;
+  int? _secondarySubtitleId;
+  String? _audioDevice;
 
   /// mpv `hwdec` value for [mode].
   ///
@@ -356,6 +364,60 @@ class MediaKitBackend extends PlaybackBackend {
     await _applyAudioDelayProperty();
     await _applySubtitleDelayProperty();
     await _applySubtitleLayoutProperties();
+    await _applyToneMapping();
+  }
+
+  @override
+  Future<void> setToneMapping(bool enabled) async {
+    _toneMappingEnabled = enabled;
+    await _applyToneMapping();
+  }
+
+  /// Applies the HDR tone-mapping / deband defaults from
+  /// [mpvToneMappingProperties] (no-op on web/without mpv properties).
+  Future<void> _applyToneMapping() async {
+    if (_closed) return;
+    final properties = mpvToneMappingProperties(_toneMappingEnabled);
+    for (final entry in properties.entries) {
+      await setMpvProperty(_player, entry.key, entry.value);
+    }
+  }
+
+  @override
+  Future<void> setSecondarySubtitle(int? trackId) async {
+    _secondarySubtitleId = trackId;
+    await _applySecondarySubtitle();
+  }
+
+  /// Applies `secondary-sid` from [mpvSecondarySubtitleProperties].
+  Future<void> _applySecondarySubtitle() async {
+    if (_closed) return;
+    final properties = mpvSecondarySubtitleProperties(_secondarySubtitleId);
+    for (final entry in properties.entries) {
+      await setMpvProperty(_player, entry.key, entry.value);
+    }
+  }
+
+  @override
+  Future<void> setAudioDevice(String? deviceName) async {
+    _audioDevice = deviceName;
+    await _applyAudioDevice();
+  }
+
+  /// Applies `audio-device` from [mpvAudioDeviceProperties].
+  Future<void> _applyAudioDevice() async {
+    if (_closed) return;
+    final properties = mpvAudioDeviceProperties(_audioDevice);
+    for (final entry in properties.entries) {
+      await setMpvProperty(_player, entry.key, entry.value);
+    }
+  }
+
+  @override
+  Future<List<AudioDeviceOption>> audioDevices() async {
+    if (_closed) return const <AudioDeviceOption>[];
+    final raw = await getMpvProperty(_player, 'audio-device-list');
+    return parseMpvAudioDeviceList(raw);
   }
 
   @override
@@ -411,6 +473,8 @@ class MediaKitBackend extends PlaybackBackend {
     }
     await _applyHttpProxyForUrl(url);
     await _applyVideoDecoderMode();
+    await _applyToneMapping();
+    await _applyAudioDevice();
     final media = Media(
       url,
       httpHeaders: headers,
@@ -419,10 +483,12 @@ class MediaKitBackend extends PlaybackBackend {
           : null,
     );
     await _player.open(media, play: autoPlay);
-    // Re-apply user sync offsets and subtitle layout: mpv keeps runtime
-    // properties across items in most builds, but a fresh backend/open must
-    // always start with the values persisted in playback preferences.
+    // Re-apply user sync offsets, subtitle layout, HDR settings and the
+    // pending secondary subtitle track: mpv keeps runtime properties across
+    // items in most builds, but a fresh backend/open must always start with
+    // the values persisted in playback preferences.
     await _applyStoredMpvProperties();
+    await _applySecondarySubtitle();
     _emit();
     unawaited(_observeChapters());
     unawaited(_observeFps());

@@ -194,6 +194,9 @@ class IptvChannel {
     this.programs = const [],
     this.currentProgram,
     this.nextProgram,
+    this.source = '',
+    this.aceStreamId = '',
+    this.hasAceStream = false,
   });
 
   final String id;
@@ -207,12 +210,69 @@ class IptvChannel {
   final IptvProgram? currentProgram;
   final IptvProgram? nextProgram;
 
+  /// Playlist/source tag reported by the Hub (`source`).
+  final String source;
+
+  /// AceStream content id reported by the Hub (`ace_stream_id`).
+  final String aceStreamId;
+
+  /// Whether the Hub's AceStream engine currently advertises this channel
+  /// (`has_acestream`). The engine may be disabled on the Hub — the actual
+  /// start request then fails honestly with a Russian error message.
+  final bool hasAceStream;
+
   bool get hasEpg =>
       programs.isNotEmpty || currentProgram != null || nextProgram != null;
 
   bool get hasCatchup => catchup?.enabled == true;
 
-  bool get hasPlayableMirror => streams.any((s) => _isPlayableUrl(s.url));
+  int get playableMirrorCount =>
+      streams.where((s) => _isPlayableUrl(s.url)).length;
+
+  bool get hasPlayableMirror => playableMirrorCount > 0;
+
+  /// True when the channel has an AceStream identifier either in the dedicated
+  /// `ace_stream_id` field or as an `acestream://` mirror URL.
+  bool get isAceStream =>
+      aceStreamId.trim().isNotEmpty ||
+      streams.any((s) => s.url.trim().toLowerCase().startsWith('acestream://'));
+
+  /// Content id passed to the Hub AceStream start endpoint. Parses both
+  /// `acestream://<id>` and `acestream://?id=<id>` mirror URLs (the same
+  /// shapes the Hub accepts) when the explicit id field is empty.
+  String get aceStreamContentId {
+    final direct = aceStreamId.trim();
+    if (direct.isNotEmpty) return direct;
+    for (final mirror in streams) {
+      final url = mirror.url.trim();
+      if (!url.toLowerCase().startsWith('acestream://')) continue;
+      final id = _aceStreamIdFromUrl(url);
+      if (id.isNotEmpty) return id;
+    }
+    return '';
+  }
+
+  /// Whether the channel can be played either through an HTTP/UDP/RTP mirror
+  /// or through the Hub AceStream start endpoint.
+  bool get canPlay => hasPlayableMirror || isAceStream;
+
+  static const String _aceStreamScheme = 'acestream://';
+
+  static String _aceStreamIdFromUrl(String raw) {
+    if (!raw.toLowerCase().startsWith(_aceStreamScheme)) return '';
+    final rest = raw.substring(_aceStreamScheme.length);
+    if (rest.startsWith('?')) {
+      final query = Uri.splitQueryString(rest.substring(1));
+      return (query['id'] ?? '').trim();
+    }
+    var id = rest;
+    final cut = id.indexOf(RegExp(r'[?#]'));
+    if (cut >= 0) id = id.substring(0, cut);
+    id = id.replaceFirst(RegExp(r'^/+'), '');
+    final slash = id.indexOf('/');
+    if (slash >= 0) id = id.substring(0, slash);
+    return id.trim();
+  }
 
   static bool _isPlayableUrl(String url) {
     final lower = url.trim().toLowerCase();
@@ -221,6 +281,10 @@ class IptvChannel {
         lower.startsWith('udp://') ||
         lower.startsWith('rtp://');
   }
+
+  /// True for mirror URLs directly playable by the player (HTTP/UDP/RTP).
+  /// AceStream URLs are resolved through the Hub start endpoint instead.
+  static bool isPlayableMirrorUrl(String url) => _isPlayableUrl(url);
 
   /// Builds a catch-up URL from the playlist `catchup-source` template
   /// (`{start}`/`{end}`/`{utc}`/`${start}`/`${end}` placeholders) when the
@@ -285,6 +349,19 @@ class IptvChannel {
       programs: programs,
       currentProgram: parseProgram(json['current_program']),
       nextProgram: parseProgram(json['next_program']),
+      source: (json['source'] ?? '').toString(),
+      aceStreamId: (json['ace_stream_id'] ?? '').toString(),
+      hasAceStream: _parseBool(json['has_acestream']),
     );
+  }
+
+  static bool _parseBool(Object? value) {
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    if (value is String) {
+      final lower = value.trim().toLowerCase();
+      return lower == 'true' || lower == '1' || lower == 'yes';
+    }
+    return false;
   }
 }

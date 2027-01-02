@@ -13,8 +13,11 @@ import '../localization/localization_controller.dart';
 import '../localization/localization_models.dart';
 import '../settings/playback_preferences.dart';
 import 'display_mode.dart';
+import 'media_session.dart';
+import 'network_monitor.dart';
 import 'playback_backend.dart';
 import 'subtitle_format.dart';
+import 'subtitle_sync.dart';
 import 'voice_clip_loader.dart';
 import 'voice_cue_scheduler.dart';
 import 'voice_track_resolver.dart';
@@ -102,6 +105,68 @@ class PlayableSource {
       healthScore: option.healthScore,
     );
   }
+}
+
+/// Russian labels for SponsorBlock / AniSkip segment categories.
+const Map<String, String> sponsorBlockCategoryLabels = <String, String>{
+  'sponsor': 'Спонсор',
+  'selfpromo': 'Самореклама',
+  'interaction': 'Взаимодействие',
+  'intro': 'Интро',
+  'outro': 'Титры',
+  'preview': 'Превью',
+  'music_offtopic': 'Музыка',
+  'filler': 'Заполнитель',
+  'poi_highlight': 'Ключевые моменты',
+};
+
+/// Localized label for a skip-segment category; unknown categories are shown
+/// as-is.
+String sponsorBlockCategoryLabel(String category) {
+  final normalized = category.trim().toLowerCase();
+  if (normalized.isEmpty) return '';
+  return sponsorBlockCategoryLabels[normalized] ?? category.trim();
+}
+
+/// Online (non-torrent) alternatives offered when the network is too slow for
+/// the active torrent stream.
+class SlowNetworkSuggestion {
+  const SlowNetworkSuggestion({
+    required this.kbps,
+    required this.options,
+    required this.sourceIndexes,
+  });
+
+  /// Measured throughput in Kbit/s that triggered the suggestion.
+  final int kbps;
+
+  /// Candidate online sources, best first (1080p → 720p → others).
+  final List<PlayableSource> options;
+
+  /// Indexes of [options] inside `PlayerController.sources`.
+  final List<int> sourceIndexes;
+
+  PlayableSource? get best => options.isEmpty ? null : options.first;
+
+  /// Human-readable target label, for example `HLS 1080p`.
+  String get qualityLabel {
+    final raw = best?.quality.trim() ?? '';
+    if (raw.isEmpty) return 'HLS';
+    if (raw.toLowerCase().contains('hls')) return raw;
+    return 'HLS $raw';
+  }
+}
+
+class _SubtitleTrackPayload {
+  const _SubtitleTrackPayload({
+    required this.data,
+    this.title = '',
+    this.language = '',
+  });
+
+  final String data;
+  final String title;
+  final String language;
 }
 
 /// Everything needed to start a playback session.
@@ -219,6 +284,7 @@ class PlayerController extends ChangeNotifier {
     this.cueTickInterval = const Duration(milliseconds: 100),
     this.deviceClass,
     this.statsPollInterval = const Duration(seconds: 3),
+    this.speedSampleInterval = const Duration(seconds: 5),
     this.startupTimeout = const Duration(seconds: 12),
     this.watchTickInterval = const Duration(seconds: 1),
     DateTime Function()? clock,
@@ -254,6 +320,10 @@ class PlayerController extends ChangeNotifier {
   final VoiceTrackResolver? voiceResolver;
   final String? deviceClass;
   final Duration statsPollInterval;
+
+  /// How often the active torrent throughput is sampled for the slow-network
+  /// monitor (FR-TOR-03).
+  final Duration speedSampleInterval;
   final ScrobbleSender? scrobbleSender;
   final ScrobbleStatusProvider? scrobbleStatusProvider;
 
@@ -279,6 +349,15 @@ class PlayerController extends ChangeNotifier {
         'anime',
         'ai_series',
       }.contains(request!.card.mediaType);
+
+  final MediaSessionBridge _mediaSession = MediaSessionBridge();
+  bool _mediaSessionHandlerBound = false;
+  bool _mediaSessionActive = false;
+  String _mediaSessionTitle = '';
+  String _mediaSessionArtist = '';
+  Duration _mediaSessionDuration = Duration.zero;
+  Duration _mediaSessionPosition = Duration.zero;
+  bool _mediaSessionPlaying = false;
 
   int activeIndex = 0;
   PlayableSource? activeSource;
@@ -318,6 +397,19 @@ class PlayerController extends ChangeNotifier {
   Timer? _statsTimer;
   bool _statsPollInFlight = false;
 
+  // Network speed monitor (FR-TOR-03): slow-network HLS suggestion.
+  Timer? _speedTimer;
+  NetworkSpeedMonitor? _speedMonitor;
+  int? _speedMonitorThreshold;
+  bool _autoSwitchOnSlowUsed = false;
+
+  /// Last measured torrent download speed in Kbit/s, or `null` when the
+  /// monitor is not active / has no stats yet.
+  int? currentNetworkSpeedKbps;
+
+  /// Active slow-network offer shown by the player overlay, or `null`.
+  SlowNetworkSuggestion? slowNetworkSuggestion;
+
   /// URL currently handed to the player engine (direct, TorrServer or local
   /// file) — used by the external desktop player launcher.
   String get activePlaybackUrl => _activePlaybackUrl;
@@ -343,6 +435,17 @@ class PlayerController extends ChangeNotifier {
       (sleepTimerRemaining != null && sleepTimerRemaining! > Duration.zero);
 
   String? _autoSkippedIntroKey;
+
+  // SponsorBlock / AniSkip category segments already auto-skipped.
+  final Set<String> _autoSkippedSegmentKeys = <String>{};
+
+  /// Russian label of the last category segment skipped automatically
+  /// (for example «Спонсор»). Empty when nothing was skipped.
+  String lastSkippedCategoryLabel = '';
+
+  /// Incremented on every automatic category skip so the UI can show a fresh
+  /// toast even when the same category repeats.
+  int skippedCategoryRevision = 0;
 
   // Skip markers (TheIntroDB via Hub + MKV chapters from the engine + local).
   SkipMarkers markers = const SkipMarkers();
@@ -397,6 +500,18 @@ class PlayerController extends ChangeNotifier {
   String? _ruSubtitleData;
   String _ruSubtitleTitle = 'Русские (перевод)';
 
+  // External subtitle payloads registered with the controller (RU localization
+  // and any other externally loaded track) for auto-sync.
+  final Map<String, _SubtitleTrackPayload> _externalSubtitleData =
+      <String, _SubtitleTrackPayload>{};
+
+  /// True while [autoSyncSubtitles] is estimating/applying a correction.
+  bool syncingSubtitles = false;
+
+  // Engine preference hooks deduplication (dual subtitles).
+  bool _secondarySubtitleApplied = false;
+  int? _appliedSecondarySubtitleId;
+
   /// HTTP proxy currently applied to media backends (desktop VPN sidecar).
   String? _httpProxy;
 
@@ -439,6 +554,7 @@ class PlayerController extends ChangeNotifier {
     // Apply the loaded preferences before the first open; hooks run
     // synchronously up to their first await and must never block playback.
     unawaited(_applyPlaybackAppearance(backend));
+    unawaited(_applyEnginePreferences(backend));
     unawaited(_applyHttpProxyTo(backend));
     backend.addListener(_onPrimaryChanged);
     return backend;
@@ -531,6 +647,212 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  /// Pushes engine-level preferences (HDR tone mapping, audio output device
+  /// and dual subtitles) to [backend]. Failures never block playback.
+  Future<void> _applyEnginePreferences(
+    PlaybackBackend backend, {
+    bool forceDual = false,
+  }) async {
+    final prefs = playbackPreferences;
+    final futures = <Future<void>>[];
+    void invoke(Future<void> Function() hook) {
+      try {
+        futures.add(hook());
+      } catch (_) {
+        // Engine property failures must never break playback.
+      }
+    }
+
+    invoke(() => backend.setToneMapping(prefs.hdrToneMapping));
+    final device = prefs.audioDevice.trim();
+    invoke(() => backend.setAudioDevice(device.isEmpty ? null : device));
+    futures.add(_applyDualSubtitles(backend, force: forceDual));
+    for (final future in futures) {
+      try {
+        await future;
+      } catch (_) {
+        // Engine property failures must never break playback.
+      }
+    }
+  }
+
+  /// Applies the dual-subtitle secondary track (`secondary-sid`) or clears it.
+  ///
+  /// The secondary track id must be an mpv track id (integer); external
+  /// tracks loaded through [PlaybackBackend.loadSubtitleData] are identified by
+  /// controller keys instead of mpv ids, so they cannot be selected as the
+  /// secondary track and are skipped.
+  Future<void> _applyDualSubtitles(
+    PlaybackBackend backend, {
+    bool force = false,
+  }) async {
+    if (!playbackPreferences.dualSubtitlesEnabled) {
+      if (force ||
+          !_secondarySubtitleApplied ||
+          _appliedSecondarySubtitleId != null) {
+        _secondarySubtitleApplied = true;
+        _appliedSecondarySubtitleId = null;
+        try {
+          await backend.setSecondarySubtitle(null);
+        } catch (_) {}
+      }
+      return;
+    }
+    if (subtitleTracks.isEmpty && !force) return;
+    final desired = _pickSecondarySubtitleTrackId();
+    if (!force &&
+        _secondarySubtitleApplied &&
+        desired == _appliedSecondarySubtitleId) {
+      return;
+    }
+    _secondarySubtitleApplied = true;
+    _appliedSecondarySubtitleId = desired;
+    try {
+      await backend.setSecondarySubtitle(desired);
+    } catch (_) {}
+  }
+
+  String _activePrimarySubtitleTrackId() {
+    final selected = selectedSubtitleTrackId.trim();
+    final lowerSelected = selected.toLowerCase();
+    if (selected.isNotEmpty &&
+        lowerSelected != 'auto' &&
+        lowerSelected != 'no') {
+      return selected;
+    }
+    final snapId = _primary?.snapshot.subtitleTrackId.trim() ?? '';
+    final lowerSnap = snapId.toLowerCase();
+    if (snapId.isNotEmpty && lowerSnap != 'auto' && lowerSnap != 'no') {
+      return snapId;
+    }
+    return '';
+  }
+
+  static String _languageGroup(String language) {
+    final lower = language.trim().toLowerCase();
+    if (lower.startsWith('ru')) return 'ru';
+    if (lower.startsWith('en')) return 'en';
+    return lower;
+  }
+
+  /// Chooses the secondary subtitle track (mpv track id) that differs from the
+  /// selected primary track, preferring Russian/English or a language
+  /// different from the primary one. Returns `null` when no embedded numeric
+  /// track is available.
+  int? _pickSecondarySubtitleTrackId() {
+    final primaryId = _activePrimarySubtitleTrackId();
+    var primaryLang = '';
+    if (primaryId.isNotEmpty) {
+      for (final track in subtitleTracks) {
+        if (track.id == primaryId) {
+          primaryLang = track.language;
+          break;
+        }
+      }
+    }
+    final primaryGroup = _languageGroup(primaryLang);
+    final candidates = <(MediaTrackInfo, int)>[];
+    for (final track in subtitleTracks) {
+      if (track.kind != 'subtitle' || track.isExternal) continue;
+      final id = track.id.trim();
+      if (id.isEmpty || id == primaryId || id == 'auto' || id == 'no') {
+        continue;
+      }
+      final numeric = int.tryParse(id);
+      if (numeric == null) continue;
+      candidates.add((track, numeric));
+    }
+    if (candidates.isEmpty) return null;
+    int rank(MediaTrackInfo track) {
+      final group = _languageGroup(track.language);
+      final isRu = group == 'ru';
+      final isEn = group == 'en';
+      final differs =
+          primaryGroup.isNotEmpty && group.isNotEmpty && group != primaryGroup;
+      if (differs && (isRu || isEn)) return 0;
+      if (isRu) return 1;
+      if (isEn) return 2;
+      return 3;
+    }
+
+    candidates.sort((a, b) {
+      final byRank = rank(a.$1).compareTo(rank(b.$1));
+      if (byRank != 0) return byRank;
+      return a.$2.compareTo(b.$2);
+    });
+    return candidates.first.$2;
+  }
+
+  static bool _sameTracks(List<MediaTrackInfo> a, List<MediaTrackInfo> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final left = a[i];
+      final right = b[i];
+      if (left.id != right.id ||
+          left.kind != right.kind ||
+          left.title != right.title ||
+          left.language != right.language ||
+          left.isExternal != right.isExternal ||
+          left.isDefault != right.isDefault) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Applies updated playback preferences (for example after the settings
+  /// screen saved them) to the active engine and controller state.
+  Future<void> applyPlaybackPreferences(PlaybackPreferences prefs) async {
+    playbackPreferences = prefs;
+    if (_disposed) return;
+    final backend = _primary;
+    if (backend != null) {
+      await _applyPlaybackAppearance(backend);
+      await _applyEnginePreferences(backend, forceDual: true);
+      try {
+        await backend.setAudioPassthrough(prefs.audioPassthrough);
+      } catch (_) {}
+    }
+    _rebuildMarkers();
+    _maybeAutoSkipIntro();
+    _updateSpeedMonitorForActiveSource();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Lists audio output devices from the active engine; empty when no backend
+  /// exists or the engine does not expose device enumeration.
+  Future<List<AudioDeviceOption>> loadAudioDevices() async {
+    final backend = _primary;
+    if (backend == null) return const <AudioDeviceOption>[];
+    try {
+      return await backend.audioDevices();
+    } catch (_) {
+      return const <AudioDeviceOption>[];
+    }
+  }
+
+  /// Selects the audio output device (or system default when `null`/blank),
+  /// persists the choice in [PlaybackPreferences] and pushes it to the engine.
+  Future<void> selectAudioDevice(String? name) async {
+    final normalized = (name ?? '').trim();
+    PlaybackPreferences latest;
+    try {
+      latest = await _playbackPreferences.load();
+    } catch (_) {
+      latest = playbackPreferences;
+    }
+    final next = latest.copyWith(audioDevice: normalized);
+    playbackPreferences = next;
+    try {
+      await _playbackPreferences.save(next);
+    } catch (_) {}
+    try {
+      await _primary?.setAudioDevice(normalized.isEmpty ? null : normalized);
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
   /// Applies the chosen decoder mode to [backend] before a stream is opened
   /// (also re-applied on source switches and re-opens). Failures never block
   /// playback.
@@ -577,6 +899,13 @@ class PlayerController extends ChangeNotifier {
     _releaseActiveTorrent();
     _activePlaybackUrl = '';
     _autoSkippedIntroKey = null;
+    _autoSkippedSegmentKeys.clear();
+    lastSkippedCategoryLabel = '';
+    _stopSpeedMonitor(clearSuggestion: true);
+    _autoSwitchOnSlowUsed = false;
+    syncingSubtitles = false;
+    _secondarySubtitleApplied = false;
+    _appliedSecondarySubtitleId = null;
     await _stopVoice();
     _autoNextTimer?.cancel();
     _autoNextTimer = null;
@@ -623,6 +952,7 @@ class PlayerController extends ChangeNotifier {
     _skipLocalizationCacheOnce = false;
     _ruSubtitleData = null;
     _ruSubtitleTitle = 'Русские (перевод)';
+    _externalSubtitleData.clear();
     ruSubtitleAttached = false;
     ruVoiceAttached = false;
     ruSubtitleWanted = false;
@@ -710,6 +1040,7 @@ class PlayerController extends ChangeNotifier {
         existingBackend,
         playbackPreferences.decoderMode,
       );
+      await _applyEnginePreferences(existingBackend, forceDual: true);
     }
     if (gen != _openGeneration) return;
     try {
@@ -754,6 +1085,7 @@ class PlayerController extends ChangeNotifier {
       );
       if (gen != _openGeneration) return;
       await _applyPlaybackAppearance(backend);
+      await _applyEnginePreferences(backend, forceDual: true);
       try {
         await backend.setAudioPassthrough(playbackPreferences.audioPassthrough);
       } catch (_) {}
@@ -786,6 +1118,8 @@ class PlayerController extends ChangeNotifier {
     fatalError = null;
     _lastBackendError = '';
     _autoSkippedIntroKey = null;
+    _autoSkippedSegmentKeys.clear();
+    _stopSpeedMonitor(clearSuggestion: true);
     final previousTorrent = activeTorrentHash;
     activeTorrentHash = null;
     _activePlaybackUrl = '';
@@ -874,6 +1208,7 @@ class PlayerController extends ChangeNotifier {
     if (seq != _sourceSeq || gen != _openGeneration) return;
     preparing = false;
     await _applyPlaybackAppearance(backend);
+    await _applyEnginePreferences(backend, forceDual: true);
     try {
       await backend.setAudioPassthrough(playbackPreferences.audioPassthrough);
       await backend.setVolume(_effectivePrimaryVolume());
@@ -883,6 +1218,11 @@ class PlayerController extends ChangeNotifier {
     // Re-attach RU subtitles after (re)open — MediaKitBackend clears external
     // tracks on open.
     if (ruSubtitleAttached && _ruSubtitleData != null) {
+      _externalSubtitleData['ru-localization'] = _SubtitleTrackPayload(
+        data: _ruSubtitleData!,
+        title: _ruSubtitleTitle,
+        language: 'ru',
+      );
       try {
         await backend.loadSubtitleData(
           _ruSubtitleData!,
@@ -906,6 +1246,7 @@ class PlayerController extends ChangeNotifier {
     if (req.saveHistory) {
       unawaited(_loadSkipMarkers(gen));
     }
+    _updateSpeedMonitorForActiveSource();
     notifyListeners();
 
     if (req.autoLocalize &&
@@ -980,6 +1321,7 @@ class PlayerController extends ChangeNotifier {
     playing = false;
     buffering = false;
     _activePlaybackUrl = '';
+    _stopSpeedMonitor(clearSuggestion: true);
     _releaseActiveTorrent();
     final detail = reason.trim();
     fatalError =
@@ -1067,6 +1409,8 @@ class PlayerController extends ChangeNotifier {
     final backend = _primary;
     if (backend == null) return;
     final snap = backend.snapshot;
+    final previousSubtitleTracks = subtitleTracks;
+    final previousSubtitleTrackId = selectedSubtitleTrackId;
     position = snap.position;
     duration = snap.duration;
     playing = snap.playing;
@@ -1076,6 +1420,10 @@ class PlayerController extends ChangeNotifier {
     subtitleTracks = snap.subtitleTracks;
     selectedAudioTrackId = snap.audioTrackId;
     selectedSubtitleTrackId = snap.subtitleTrackId;
+    if (!_sameTracks(previousSubtitleTracks, snap.subtitleTracks) ||
+        previousSubtitleTrackId != snap.subtitleTrackId) {
+      unawaited(_applyDualSubtitles(backend, force: true));
+    }
     if (_hasPlaybackStarted(snap)) {
       _cancelStartupWatchdog();
     }
@@ -1117,7 +1465,84 @@ class PlayerController extends ChangeNotifier {
     } else {
       _maybeScrobbleStart();
     }
+    _syncMediaSession();
     notifyListeners();
+  }
+
+  /// Publishes the current title and transport state to the Android
+  /// MediaSession (notification/lock screen/TV remote). Position updates are
+  /// throttled to whole seconds to avoid flooding the platform channel.
+  void _syncMediaSession() {
+    if (_disposed) return;
+    final req = request;
+    if (req == null) return;
+    if (!_mediaSessionHandlerBound) {
+      _mediaSessionHandlerBound = true;
+      _mediaSession.setActionHandler(_handleMediaSessionAction);
+    }
+    final title = req.card.title.trim().isEmpty
+        ? 'OmniCinema'
+        : req.card.title.trim();
+    final parts = <String>[];
+    if (req.season > 0 && req.episode > 0) {
+      parts.add('Сезон ${req.season}, серия ${req.episode}');
+    }
+    final source = activeSource;
+    if (source != null &&
+        source.voiceStudio != null &&
+        source.voiceStudio!.trim().isNotEmpty) {
+      parts.add(source.voiceStudio!.trim());
+    }
+    final artist = parts.join(' • ');
+    // Snap the position to seconds: MediaSession only needs coarse progress.
+    final snapped = Duration(seconds: position.inSeconds);
+    final changed =
+        !_mediaSessionActive ||
+        title != _mediaSessionTitle ||
+        artist != _mediaSessionArtist ||
+        duration != _mediaSessionDuration ||
+        playing != _mediaSessionPlaying ||
+        snapped != _mediaSessionPosition;
+    if (!changed) return;
+    _mediaSessionActive = true;
+    _mediaSessionTitle = title;
+    _mediaSessionArtist = artist;
+    _mediaSessionDuration = duration;
+    _mediaSessionPosition = snapped;
+    _mediaSessionPlaying = playing;
+    unawaited(
+      _mediaSession.update(
+        title: title,
+        artist: artist,
+        duration: duration > Duration.zero ? duration : null,
+        position: position,
+        playing: playing,
+      ),
+    );
+  }
+
+  void _handleMediaSessionAction(
+    MediaSessionAction action,
+    Duration? actionPosition,
+  ) {
+    if (_disposed) return;
+    switch (action) {
+      case MediaSessionAction.play:
+        unawaited(play());
+      case MediaSessionAction.pause:
+        unawaited(pause());
+      case MediaSessionAction.stop:
+        unawaited(pause());
+      case MediaSessionAction.seek:
+        if (actionPosition != null) {
+          unawaited(seek(actionPosition));
+        }
+      case MediaSessionAction.next:
+      case MediaSessionAction.previous:
+        // Episode navigation from the system session is not exposed by the
+        // controller yet; the UI handles auto-next inside the player.
+        break;
+    }
   }
 
   void _onVoiceChanged() {
@@ -1189,6 +1614,7 @@ class PlayerController extends ChangeNotifier {
     } else {
       _syncVoicePlayback();
     }
+    _syncMediaSession();
   }
 
   Future<void> pause() async {
@@ -1199,6 +1625,7 @@ class PlayerController extends ChangeNotifier {
     } else {
       await _voice?.pause();
     }
+    _syncMediaSession();
     await _saveProgress(force: true);
     _maybeScrobblePause(wasPlaying: wasPlaying);
   }
@@ -1328,9 +1755,11 @@ class PlayerController extends ChangeNotifier {
     _savedSubtitlePreference = id;
     notifyListeners();
     try {
-      if (id == 'ru-localization' && _ruSubtitleData != null) {
+      final ruData =
+          _ruSubtitleData ?? _externalSubtitleData['ru-localization']?.data;
+      if (id == 'ru-localization' && ruData != null) {
         await _primary?.loadSubtitleData(
-          _ruSubtitleData!,
+          ruData,
           id: 'ru-localization',
           title: _ruSubtitleTitle,
           language: 'ru',
@@ -1346,7 +1775,183 @@ class PlayerController extends ChangeNotifier {
       notice = 'Не удалось переключить субтитры: $e';
       notifyListeners();
     }
+    if (playbackPreferences.dualSubtitlesEnabled) {
+      final backend = _primary;
+      if (backend != null) {
+        unawaited(_applyDualSubtitles(backend, force: true));
+      }
+    }
     await _saveProgress(force: true);
+  }
+
+  // ------------------------------------------------------- subtitle auto-sync
+
+  /// Registers an external subtitle payload (WebVTT/SRT/ASS) with the engine
+  /// and remembers its cues so [autoSyncSubtitles] can align it against the
+  /// video duration or another loaded subtitle track.
+  Future<void> loadSubtitleTrackData(
+    String data, {
+    required String id,
+    String title = '',
+    String language = '',
+    bool select = true,
+  }) async {
+    final cleanId = id.trim();
+    if (cleanId.isEmpty || _disposed) return;
+    final normalized = ensureWebVtt(data);
+    final cleanTitle = title.trim();
+    final cleanLanguage = language.trim();
+    _externalSubtitleData[cleanId] = _SubtitleTrackPayload(
+      data: normalized,
+      title: cleanTitle,
+      language: cleanLanguage,
+    );
+    if (cleanId == 'ru-localization') {
+      _ruSubtitleData = normalized;
+      if (cleanTitle.isNotEmpty) _ruSubtitleTitle = cleanTitle;
+    }
+    if (select) {
+      selectedSubtitleTrackId = cleanId;
+      _pendingSubtitleSelect = cleanId;
+    }
+    try {
+      await _primary?.loadSubtitleData(
+        normalized,
+        id: cleanId,
+        title: cleanTitle,
+        language: cleanLanguage,
+        select: select,
+      );
+    } catch (_) {}
+    if (!_disposed) notifyListeners();
+  }
+
+  String? _resolveSyncSubtitleTrackId() {
+    String? pick(String raw) {
+      final id = raw.trim();
+      if (id.isEmpty || id == 'auto' || id == 'no') return null;
+      if (!_externalSubtitleData.containsKey(id)) return null;
+      return id;
+    }
+
+    final selected = pick(selectedSubtitleTrackId);
+    if (selected != null) return selected;
+    final pending = pick(_pendingSubtitleSelect ?? '');
+    if (pending != null) return pending;
+    if (ruSubtitleAttached &&
+        _externalSubtitleData.containsKey('ru-localization')) {
+      return 'ru-localization';
+    }
+    if (_externalSubtitleData.length == 1) {
+      return _externalSubtitleData.keys.first;
+    }
+    return null;
+  }
+
+  /// Estimates and applies subtitle timeline correction for the active
+  /// external subtitle track.
+  ///
+  /// The reference is another loaded subtitle track (preferring a different
+  /// language) when available, otherwise the known video duration. Small
+  /// offsets are applied through the subtitle-delay mechanism; a stretch
+  /// (> 3 % scale deviation) with a reference rewrites the cues and re-registers
+  /// them with the engine. Returns a ready-to-show Russian status message.
+  Future<String> autoSyncSubtitles() async {
+    if (_disposed) return 'Не удалось синхронизировать: плеер закрыт';
+    if (syncingSubtitles) return 'Синхронизация субтитров уже выполняется';
+    final activeId = _resolveSyncSubtitleTrackId();
+    if (activeId == null) {
+      return 'Не удалось синхронизировать: нет данных субтитров';
+    }
+    final activePayload = _externalSubtitleData[activeId]!;
+    final cues = parseSubtitleCues(activePayload.data);
+    if (cues.isEmpty) {
+      return 'Не удалось синхронизировать: нет данных субтитров';
+    }
+    syncingSubtitles = true;
+    if (!_disposed) notifyListeners();
+    try {
+      final activeGroup = _languageGroup(activePayload.language);
+      List<SubtitleCue>? referenceCues;
+      for (final entry in _externalSubtitleData.entries) {
+        if (entry.key == activeId) continue;
+        final parsed = parseSubtitleCues(entry.value.data);
+        if (parsed.length < 2) continue;
+        final differentLanguage =
+            activeGroup.isNotEmpty &&
+            _languageGroup(entry.value.language) != activeGroup;
+        if (referenceCues == null || differentLanguage) {
+          referenceCues = parsed;
+        }
+        if (differentLanguage) break;
+      }
+
+      final result = estimateSubtitleSync(
+        cues: cues,
+        reference: referenceCues,
+        videoDuration: duration > Duration.zero ? duration : null,
+      );
+      if (result.confidence < 0.15) {
+        return 'Не удалось синхронизировать: не найдено соответствие субтитров';
+      }
+      final scaleDeviates = (result.scale - 1.0).abs() > 0.03;
+      if (scaleDeviates) {
+        if (referenceCues == null) {
+          await setSubtitleDelay(result.offsetMs);
+          return 'Субтитры подстроены по сдвигу; растяжение недоступно '
+              '(сдвиг ${formatSubtitleSyncOffset(subtitleDelayMs)})';
+        }
+        final transformed = transformCues(
+          cues,
+          offsetMs: result.offsetMs,
+          scale: result.scale,
+        );
+        if (transformed.isEmpty) {
+          return 'Не удалось синхронизировать: не удалось применить растяжение';
+        }
+        final newData = buildWebVttCues(transformed);
+        final title = activePayload.title.isNotEmpty
+            ? activePayload.title
+            : (activeId == 'ru-localization' ? _ruSubtitleTitle : '');
+        final language = activePayload.language.isNotEmpty
+            ? activePayload.language
+            : (activeId == 'ru-localization' ? 'ru' : '');
+        _externalSubtitleData[activeId] = _SubtitleTrackPayload(
+          data: newData,
+          title: title,
+          language: language,
+        );
+        if (activeId == 'ru-localization') {
+          _ruSubtitleData = newData;
+        }
+        await setSubtitleDelay(0);
+        final backend = _primary;
+        if (backend != null) {
+          try {
+            await backend.loadSubtitleData(
+              newData,
+              id: activeId,
+              title: title,
+              language: language,
+              select: true,
+            );
+          } catch (_) {
+            return 'Не удалось синхронизировать: движок не принял '
+                'исправленные субтитры';
+          }
+        }
+        final offsetText = formatSubtitleSyncOffset(result.offsetMs);
+        final scaleText = result.scale.toStringAsFixed(2);
+        return 'Субтитры синхронизированы (сдвиг $offsetText, '
+            'растяжение ×$scaleText)';
+      }
+      await setSubtitleDelay(result.offsetMs);
+      final offsetText = formatSubtitleSyncOffset(subtitleDelayMs);
+      return 'Субтитры синхронизированы (сдвиг $offsetText)';
+    } finally {
+      syncingSubtitles = false;
+      if (!_disposed) notifyListeners();
+    }
   }
 
   // --------------------------------------------------------------- voice sync
@@ -1430,6 +2035,150 @@ class PlayerController extends ChangeNotifier {
     } finally {
       _statsPollInFlight = false;
     }
+  }
+
+  // ------------------------------------------------------- network monitor
+
+  void _updateSpeedMonitorForActiveSource() {
+    final source = activeSource;
+    final torrentHash = activeTorrentHash?.trim() ?? '';
+    final wants =
+        !_disposed &&
+        source != null &&
+        source.isTorrent &&
+        torrentHash.isNotEmpty &&
+        playbackPreferences.speedMonitorEnabled;
+    if (!wants) {
+      _stopSpeedMonitor(clearSuggestion: true);
+      return;
+    }
+    final threshold = PlaybackPreferences.clampNetworkSpeedThresholdKbps(
+      playbackPreferences.networkSpeedThresholdKbps,
+    );
+    if (_speedMonitor == null || _speedMonitorThreshold != threshold) {
+      _speedMonitorThreshold = threshold;
+      _speedMonitor = NetworkSpeedMonitor(thresholdKbps: threshold);
+    }
+    _speedTimer?.cancel();
+    final interval = speedSampleInterval <= Duration.zero
+        ? const Duration(seconds: 5)
+        : speedSampleInterval;
+    _speedTimer = Timer.periodic(interval, (_) => _onSpeedSampleTick());
+  }
+
+  void _stopSpeedMonitor({required bool clearSuggestion}) {
+    _speedTimer?.cancel();
+    _speedTimer = null;
+    _speedMonitor?.reset();
+    _speedMonitor = null;
+    _speedMonitorThreshold = null;
+    currentNetworkSpeedKbps = null;
+    if (clearSuggestion) slowNetworkSuggestion = null;
+  }
+
+  void _onSpeedSampleTick() {
+    if (_disposed) return;
+    final source = activeSource;
+    if (source == null ||
+        !source.isTorrent ||
+        !playbackPreferences.speedMonitorEnabled) {
+      _stopSpeedMonitor(clearSuggestion: true);
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    final stats = cacheStats;
+    if (stats == null) return;
+    final kbps = NetworkSpeedMonitor.kbpsFromBytesPerSecond(
+      stats.downloadSpeed,
+    );
+    currentNetworkSpeedKbps = kbps;
+    unawaited(_handleSpeedSample(kbps));
+  }
+
+  Future<void> _handleSpeedSample(int kbps) async {
+    final monitor = _speedMonitor;
+    if (monitor == null || _disposed) return;
+    final torrentActive = activeSource?.isTorrent == true;
+    final advice = monitor.addSample(kbps: kbps, torrentActive: torrentActive);
+    if (advice == SpeedAdvice.slow) {
+      final suggestion = _buildSlowNetworkSuggestion(kbps);
+      if (suggestion == null) return;
+      slowNetworkSuggestion = suggestion;
+      if (!_disposed) notifyListeners();
+      if (playbackPreferences.autoSwitchOnSlow && !_autoSwitchOnSlowUsed) {
+        _autoSwitchOnSlowUsed = true;
+        await switchToSuggestedOnlineSource();
+      }
+    } else if (advice == SpeedAdvice.recovered) {
+      if (slowNetworkSuggestion != null) {
+        slowNetworkSuggestion = null;
+        if (!_disposed) notifyListeners();
+      }
+    }
+  }
+
+  SlowNetworkSuggestion? _buildSlowNetworkSuggestion(int kbps) {
+    final req = request;
+    if (req == null) return null;
+    final candidates = <(int, PlayableSource)>[];
+    for (var i = 0; i < req.sources.length; i++) {
+      final source = req.sources[i];
+      if (i == activeIndex) continue;
+      if (source.isTorrent || !source.canPlay) continue;
+      candidates.add((i, source));
+    }
+    if (candidates.isEmpty) return null;
+    int rank(String quality) {
+      final q = quality.trim().toLowerCase();
+      if (q.contains('1080')) return 0;
+      if (q.contains('720')) return 1;
+      if (q.contains('4k') || q.contains('2160')) return 3;
+      return 2;
+    }
+
+    candidates.sort((a, b) {
+      final byRank = rank(a.$2.quality).compareTo(rank(b.$2.quality));
+      if (byRank != 0) return byRank;
+      final byHealth = b.$2.healthScore.compareTo(a.$2.healthScore);
+      if (byHealth != 0) return byHealth;
+      return a.$1.compareTo(b.$1);
+    });
+    return SlowNetworkSuggestion(
+      kbps: kbps,
+      options: candidates.map((entry) => entry.$2).toList(growable: false),
+      sourceIndexes: candidates
+          .map((entry) => entry.$1)
+          .toList(growable: false),
+    );
+  }
+
+  /// Hides the current slow-network offer; the monitor keeps watching until
+  /// the network recovers or the source changes.
+  void dismissSlowNetworkSuggestion() {
+    if (slowNetworkSuggestion == null) return;
+    slowNetworkSuggestion = null;
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Switches to the best online (HLS) alternative from the active slow-network
+  /// suggestion while preserving the playback position.
+  Future<void> switchToSuggestedOnlineSource() async {
+    if (_disposed) return;
+    final suggestion = slowNetworkSuggestion;
+    int? target;
+    if (suggestion != null) {
+      for (final index in suggestion.sourceIndexes) {
+        if (index >= 0 && index < sources.length && index != activeIndex) {
+          target = index;
+          break;
+        }
+      }
+    }
+    slowNetworkSuggestion = null;
+    _stopSpeedMonitor(clearSuggestion: false);
+    if (!_disposed) notifyListeners();
+    if (target == null) return;
+    await switchSource(target);
   }
 
   void _startProgressTimer() {
@@ -1807,6 +2556,11 @@ class PlayerController extends ChangeNotifier {
           _ruSubtitleTitle = degraded
               ? 'Субтитры (оригинал)'
               : 'Русские (перевод)';
+          _externalSubtitleData['ru-localization'] = _SubtitleTrackPayload(
+            data: vtt,
+            title: _ruSubtitleTitle,
+            language: 'ru',
+          );
           ruSubtitleWanted = true;
           await _primary?.loadSubtitleData(
             vtt,
@@ -2647,14 +3401,22 @@ class PlayerController extends ChangeNotifier {
     final card = req.card;
     final imdb = card.localizationImdbId;
     final tmdb = card.tmdbId ?? 0;
-    if (imdb.isEmpty && tmdb <= 0) return;
+    final malId = _shikimoriIdFromCard(card);
+    final youtubeId = _youtubeIdForMarkers(card, activeSource);
+    if (imdb.isEmpty && tmdb <= 0 && malId <= 0 && youtubeId.isEmpty) return;
+    final knownDurationSeconds = duration.inSeconds;
+    final episodeLength = knownDurationSeconds > 60 ? knownDurationSeconds : 0;
     try {
       final result = await api.introMarkers(
         hub.settings,
         imdbId: imdb,
         tmdbId: tmdb,
+        malId: malId,
         season: req.season,
         episode: req.episode,
+        episodeLength: episodeLength,
+        youtubeId: youtubeId,
+        categories: playbackPreferences.sponsorBlockCategories,
       );
       if (gen != _openGeneration || _disposed) return;
       _providerMarkers = result;
@@ -2664,6 +3426,62 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {
       // Marker provider is optional; playback continues without skip buttons.
     }
+  }
+
+  static final RegExp _youtubeVideoIdPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
+
+  /// Extracts an 11-character YouTube video id when the active source (or a
+  /// YouTube card) identifies one; returns `''` otherwise.
+  static String _youtubeIdForMarkers(MediaCard card, PlayableSource? source) {
+    String? matchCandidate(String raw) {
+      var candidate = raw.trim();
+      if (candidate.isEmpty) return null;
+      final lower = candidate.toLowerCase();
+      if (lower.startsWith('youtube:')) {
+        candidate = candidate.substring('youtube:'.length);
+      }
+      candidate = candidate.split(RegExp(r'[:/?#&]')).first.trim();
+      return _youtubeVideoIdPattern.hasMatch(candidate) ? candidate : null;
+    }
+
+    String? fromUrl(String raw) {
+      final value = raw.trim();
+      if (value.isEmpty) return null;
+      final lower = value.toLowerCase();
+      if (!lower.contains('youtube.com') && !lower.contains('youtu.be')) {
+        return null;
+      }
+      final uri = Uri.tryParse(value);
+      if (uri == null) return null;
+      final queryId = (uri.queryParameters['v'] ?? '').trim();
+      if (_youtubeVideoIdPattern.hasMatch(queryId)) return queryId;
+      for (final segment in uri.pathSegments.reversed) {
+        if (_youtubeVideoIdPattern.hasMatch(segment)) return segment;
+      }
+      return null;
+    }
+
+    if (source != null) {
+      final provider = source.providerName.toLowerCase();
+      final sourceId = source.sourceId;
+      final lowerSourceId = sourceId.toLowerCase();
+      if (provider.contains('youtube') || lowerSourceId.contains('youtube')) {
+        final direct = matchCandidate(sourceId);
+        if (direct != null) return direct;
+        final fromQuery = fromUrl(source.playUrl);
+        if (fromQuery != null) return fromQuery;
+      }
+    }
+    for (final raw in <String>[card.id, card.sourceUrl]) {
+      final lower = raw.trim().toLowerCase();
+      if (lower.startsWith('youtube:')) {
+        final direct = matchCandidate(raw);
+        if (direct != null) return direct;
+      }
+      final fromQuery = fromUrl(raw);
+      if (fromQuery != null) return fromQuery;
+    }
+    return '';
   }
 
   static final RegExp _introChapterPattern = RegExp(
@@ -2746,10 +3564,33 @@ class PlayerController extends ChangeNotifier {
         break;
       }
     }
+    final segments = <SkipSegment>[];
+    final allowedCategories = playbackPreferences.sponsorBlockCategories;
+    if (allowedCategories.isNotEmpty) {
+      final allowed = allowedCategories.toSet();
+      final seen = <String>{};
+      for (final segment in _providerMarkers.segments) {
+        final category = segment.category.trim().toLowerCase();
+        if (category.isEmpty || !allowed.contains(category)) continue;
+        if (segment.end != null && segment.end! <= segment.start) continue;
+        final key =
+            '$category:${segment.start.inMilliseconds}:'
+            '${segment.end?.inMilliseconds ?? 0}';
+        if (!seen.add(key)) continue;
+        segments.add(
+          SkipSegment(
+            start: segment.start,
+            end: segment.end,
+            category: category,
+          ),
+        );
+      }
+    }
     markers = SkipMarkers(
       type: _providerMarkers.type,
       intro: intro,
       credits: credits,
+      segments: segments,
     );
   }
 
@@ -2782,15 +3623,59 @@ class PlayerController extends ChangeNotifier {
     return null;
   }
 
+  String _categorySegmentKey(SkipSegment segment) =>
+      '${segment.category}:${segment.start.inMilliseconds}:'
+      '${segment.end?.inMilliseconds ?? 0}';
+
+  SkipSegment? _activeAutoSkipCategorySegment() {
+    if (markers.segments.isEmpty) return null;
+    final allowed = playbackPreferences.sponsorBlockCategories;
+    SkipSegment? match;
+    for (final segment in markers.segments) {
+      if (!allowed.contains(segment.category)) continue;
+      if (!segment.contains(position)) continue;
+      if (match == null ||
+          segment.start < match.start ||
+          (segment.start == match.start &&
+              (segment.end ?? const Duration(days: 1)) <
+                  (match.end ?? const Duration(days: 1)))) {
+        match = segment;
+      }
+    }
+    return match;
+  }
+
+  Future<void> _performCategorySegmentSkip(SkipSegment segment) async {
+    final target = segment.end ?? position + const Duration(seconds: 60);
+    if (target <= position) return;
+    await seek(target);
+  }
+
   void _maybeAutoSkipIntro() {
     if (_disposed || !playbackPreferences.autoSkipIntro) return;
-    final segment = activeIntro;
+    final intro = activeIntro;
+    if (intro != null) {
+      final key =
+          '${intro.start.inMilliseconds}:${intro.end?.inMilliseconds ?? 0}';
+      if (_autoSkippedIntroKey != key) {
+        _autoSkippedIntroKey = key;
+        // Mark overlapping intro-category segments so the category skip below
+        // does not seek twice for the same intro.
+        for (final segment in markers.segments) {
+          if (segment.category == 'intro' && segment.contains(position)) {
+            _autoSkippedSegmentKeys.add(_categorySegmentKey(segment));
+          }
+        }
+        unawaited(skipIntro());
+        return;
+      }
+    }
+    final segment = _activeAutoSkipCategorySegment();
     if (segment == null) return;
-    final key =
-        '${segment.start.inMilliseconds}:${segment.end?.inMilliseconds ?? 0}';
-    if (_autoSkippedIntroKey == key) return;
-    _autoSkippedIntroKey = key;
-    unawaited(skipIntro());
+    if (!_autoSkippedSegmentKeys.add(_categorySegmentKey(segment))) return;
+    lastSkippedCategoryLabel = sponsorBlockCategoryLabel(segment.category);
+    skippedCategoryRevision++;
+    unawaited(_performCategorySegmentSkip(segment));
   }
 
   /// Sets (or clears with `null`) the sleep timer. On expiry playback pauses
@@ -3020,7 +3905,7 @@ class PlayerController extends ChangeNotifier {
   // --------------------------------------------------------------- scrobbling
 
   /// Whether the request is eligible for scrobbling: never for Kids or
-  /// trailers, and only when the card has an IMDb or TMDB identifier.
+  /// trailers, and only when the card has an IMDb, TMDB or Shikimori id.
   bool _scrobbleEligible(PlaybackRequest req) {
     if (req.profileType == 'kids' || req.profileType == 'vault') return false;
     final card = req.card;
@@ -3029,7 +3914,9 @@ class PlayerController extends ChangeNotifier {
         card.category == 'vault') {
       return false;
     }
-    return card.imdbId.trim().isNotEmpty || (card.tmdbId ?? 0) > 0;
+    return card.imdbId.trim().isNotEmpty ||
+        (card.tmdbId ?? 0) > 0 ||
+        _shikimoriIdFromCard(card) > 0;
   }
 
   Future<ScrobbleStatus> _defaultScrobbleStatus() async {
@@ -3228,6 +4115,12 @@ class PlayerController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _finishScrobbleSession();
+    if (_mediaSessionActive || _mediaSessionHandlerBound) {
+      _mediaSessionActive = false;
+      _mediaSessionHandlerBound = false;
+      _mediaSession.setActionHandler(null);
+      unawaited(_mediaSession.clear());
+    }
     _disposed = true;
     _locGeneration++;
     _openGeneration++;
@@ -3265,6 +4158,7 @@ class PlayerController extends ChangeNotifier {
       unawaited(cueLoader.dispose());
     }
     _stopTorrentStats();
+    _stopSpeedMonitor(clearSuggestion: true);
     unawaited(_saveProgress(force: true));
     final primary = _primary;
     if (primary != null) {

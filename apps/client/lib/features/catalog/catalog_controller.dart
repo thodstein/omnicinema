@@ -49,6 +49,18 @@ class CatalogController extends ChangeNotifier {
   bool resolving = false;
   String? streamError;
 
+  /// True when the Hub hit its 4.5 s resolve deadline and slow sources are
+  /// still warming up: [streams] holds the partial list and a silent top-up
+  /// request runs shortly after to merge the late options in.
+  bool streamsPartial = false;
+
+  static const int _maxStreamsTopUpAttempts = 3;
+  static const Duration _streamsTopUpDelay = Duration(milliseconds: 2500);
+  Timer? _streamsTopUpTimer;
+  int _streamsTopUpAttempts = 0;
+  String _lastPreferredQuality = '';
+  bool _lastTorrentServerReady = true;
+
   /// Recommendations from `/catalog/similar` for the opened card.
   List<MediaCard> related = const [];
   bool relatedLoading = false;
@@ -109,6 +121,9 @@ class CatalogController extends ChangeNotifier {
     } else {
       _homeSeq++;
       _searchSeq++;
+      _resolveSeq++;
+      _cancelStreamsTopUp();
+      streamsPartial = false;
       shelves = const [];
       searchResults = const [];
       loading = false;
@@ -253,6 +268,8 @@ class CatalogController extends ChangeNotifier {
     selectedEpisode = episode;
     streams = const [];
     streamError = null;
+    streamsPartial = false;
+    _cancelStreamsTopUp();
     related = const [];
     relatedError = null;
     relatedLoading = connected;
@@ -292,22 +309,25 @@ class CatalogController extends ChangeNotifier {
       sourceUrl: card.sourceUrl,
       kpId: card.kpId ?? 0,
     );
+    final preferred = prefs.preferredQuality.trim().isNotEmpty
+        ? prefs.preferredQuality
+        : defaultPreferredQuality(defaultTargetPlatform, isWeb: kIsWeb);
+    _lastPreferredQuality = preferred;
     try {
       final results = await Future.wait<Object>([
-        api.resolveStreams(_hub.settings, request),
+        api.resolveStreamsResult(_hub.settings, request),
         api.isTorrentServerAvailable(_hub.settings),
       ], eagerError: true);
       if (seq != _resolveSeq) return;
-      final resolved = results[0] as List<StreamOption>;
+      final resolved = results[0] as StreamsResolveResult;
       final torrentServerReady = results[1] as bool;
-      final preferred = prefs.preferredQuality.trim().isNotEmpty
-          ? prefs.preferredQuality
-          : defaultPreferredQuality(defaultTargetPlatform, isWeb: kIsWeb);
-      var ordered = prioritizeStreamsByQuality(resolved, preferred);
+      _lastTorrentServerReady = torrentServerReady;
+      var ordered = prioritizeStreamsByQuality(resolved.options, preferred);
       if (!torrentServerReady) {
         ordered = prioritizeOnlineStreams(ordered);
       }
       streams = ordered;
+      streamsPartial = resolved.partial;
     } on HubApiException catch (e) {
       if (seq == _resolveSeq) streamError = e.message;
     } catch (e) {
@@ -318,7 +338,83 @@ class CatalogController extends ChangeNotifier {
         notifyListeners();
       }
     }
+    if (seq == _resolveSeq && streamsPartial && !_disposed) {
+      _scheduleStreamsTopUp(seq, request);
+    }
   }
+
+  /// Schedules a silent top-up of a partial resolve: the Hub keeps slow
+  /// sources (Rezka's community proxy) warming in the background, so a repeat
+  /// request a few seconds later returns them merged in without blocking the
+  /// first response on the 4.5 s deadline.
+  void _scheduleStreamsTopUp(int seq, ResolveRequest request) {
+    if (_disposed || seq != _resolveSeq) return;
+    _streamsTopUpTimer?.cancel();
+    if (_streamsTopUpAttempts >= _maxStreamsTopUpAttempts) {
+      if (streamsPartial) {
+        streamsPartial = false;
+        notifyListeners();
+      }
+      return;
+    }
+    _streamsTopUpTimer = Timer(_streamsTopUpDelay, () {
+      unawaited(_topUpStreams(seq, request));
+    });
+  }
+
+  Future<void> _topUpStreams(int seq, ResolveRequest request) async {
+    if (_disposed || seq != _resolveSeq || !connected) return;
+    // The user already picked a stream (or left the detail state): no need to
+    // keep polling in the background.
+    if (activeStreamUrl != null || streaming || selectedCard == null) {
+      streamsPartial = false;
+      return;
+    }
+    _streamsTopUpAttempts++;
+    try {
+      final result = await api.resolveStreamsResult(_hub.settings, request);
+      if (_disposed || seq != _resolveSeq) return;
+      final partialChanged = streamsPartial != result.partial;
+      streamsPartial = result.partial;
+      if (result.options.isNotEmpty) {
+        var ordered = prioritizeStreamsByQuality(
+          result.options,
+          _lastPreferredQuality,
+        );
+        if (!_lastTorrentServerReady) {
+          ordered = prioritizeOnlineStreams(ordered);
+        }
+        // Only rebuild the list when the top-up actually changed it: identical
+        // options must not churn the detail screen widgets.
+        if (_streamsSignature(ordered) != _streamsSignature(streams)) {
+          streams = ordered;
+          notifyListeners();
+        } else if (partialChanged) {
+          notifyListeners();
+        }
+      } else if (partialChanged) {
+        notifyListeners();
+      }
+    } on HubApiException {
+      // The top-up is best-effort: keep the current list and retry while
+      // attempts remain, without surfacing an error.
+    } catch (_) {
+      // Best-effort silent top-up; never surfaces as a resolve error.
+    }
+    if (_disposed || seq != _resolveSeq) return;
+    if (streamsPartial) {
+      _scheduleStreamsTopUp(seq, request);
+    }
+  }
+
+  void _cancelStreamsTopUp() {
+    _streamsTopUpTimer?.cancel();
+    _streamsTopUpTimer = null;
+    _streamsTopUpAttempts = 0;
+  }
+
+  static String _streamsSignature(List<StreamOption> options) =>
+      options.map((option) => option.sourceId).join('\u0000');
 
   void _invalidateSimilarCache() {
     _similarCache.clear();
@@ -722,10 +818,12 @@ class CatalogController extends ChangeNotifier {
     if (_disposed) return;
     _resolveSeq++;
     _similarSeq++;
+    _cancelStreamsTopUp();
     selectedCard = null;
     selectedSeason = 0;
     selectedEpisode = 0;
     streams = const [];
+    streamsPartial = false;
     resolving = false;
     streamError = null;
     related = const [];
@@ -807,6 +905,7 @@ class CatalogController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelStreamsTopUp();
     _hub.removeListener(_onHubChanged);
     super.dispose();
   }

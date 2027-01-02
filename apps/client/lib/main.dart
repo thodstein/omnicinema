@@ -131,6 +131,14 @@ Future<void> main() async {
   }
   // Poster cache limit and low-memory mode apply from the first frame.
   applyImageCachePolicy(startupPlaybackPreferences);
+  // Runtime flags derived from persisted playback preferences: realtime sync
+  // engine and Android VPN kill-switch start with the user's last choice.
+  accountController.setRealtimeEnabled(
+    startupPlaybackPreferences.realtimeSyncEnabled,
+  );
+  unawaited(
+    vpnController.setKillSwitch(startupPlaybackPreferences.killSwitchEnabled),
+  );
   final translationPreferencesStore = SharedTranslationPreferencesStore(
     preferences: preferences,
   );
@@ -143,6 +151,27 @@ Future<void> main() async {
     playbackPreferences: playbackPreferencesStore,
   );
   unawaited(catalogController.init());
+  // Profile-scope token (X-Omni-Profile): the Hub enforces kids filtering
+  // server-side whenever the active profile is kids; tokens are re-issued on
+  // profile switches and when the Hub connection settings change.
+  var profileScopeHubKey = '';
+  Future<void> refreshProfileScope() async {
+    final settings = localizationController.settings;
+    final hubKey = '${settings.baseUrl}|${settings.token}';
+    if (hubKey != profileScopeHubKey) {
+      profileScopeHubKey = hubKey;
+      profileController.clearHubScopeToken();
+    }
+    final token = await profileController.ensureHubScopeToken(
+      issue: (profileType) =>
+          catalogController.api.createProfileSession(settings, profileType),
+    );
+    catalogController.api.setProfileToken(token);
+  }
+
+  unawaited(refreshProfileScope());
+  profileController.addListener(() => unawaited(refreshProfileScope()));
+  localizationController.addListener(() => unawaited(refreshProfileScope()));
   // Smart downloads: when an episode download finishes (and the setting is
   // on), resolve streams for the next episode and enqueue it automatically.
   final smartDownloads = SmartDownloadService(

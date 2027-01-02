@@ -11,6 +11,7 @@ volumes:
   prowlarr_config:
   jacred_data:
   pocketbase_data:
+  bitmagnet_postgres:
   hub_cache:
 
 services:
@@ -37,6 +38,10 @@ services:
       - TRAKT_CLIENT_ID=${TRAKT_CLIENT_ID:-}
       - TRAKT_ACCESS_TOKEN=${TRAKT_ACCESS_TOKEN:-}
       - SHIKIMORI_TOKEN=${SHIKIMORI_TOKEN:-}
+      - SHIKIMORI_REFRESH_TOKEN=${SHIKIMORI_REFRESH_TOKEN:-}
+      - SHIKIMORI_CLIENT_ID=${SHIKIMORI_CLIENT_ID:-}
+      - SHIKIMORI_CLIENT_SECRET=${SHIKIMORI_CLIENT_SECRET:-}
+      - SHIKIMORI_TOKEN_FILE=${SHIKIMORI_TOKEN_FILE:-}
       - KODIK_TOKEN=${KODIK_TOKEN:-}
       - COLLAPS_TOKEN=${COLLAPS_TOKEN:-}
       - ALLOHA_TOKEN=${ALLOHA_TOKEN:-}
@@ -134,5 +139,44 @@ services:
       - "127.0.0.1:8095:8090"
     volumes:
       - pocketbase_data:/pb_data
+    networks:
+      - omnicinema_net
+
+  # 7. bitmagnet (DHT indexer + GraphQL) - optional torrent aggregator (manifest: bitmagnet_local)
+  bitmagnet_postgres:
+    image: postgres:16-alpine
+    container_name: omnicinema-bitmagnet-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=bitmagnet
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${BITMAGNET_POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - bitmagnet_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d bitmagnet"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - omnicinema_net
+
+  bitmagnet:
+    image: ghcr.io/bitmagnet-io/bitmagnet:latest
+    container_name: omnicinema-bitmagnet
+    restart: unless-stopped
+    depends_on:
+      bitmagnet_postgres:
+        condition: service_healthy
+    command: ["worker", "run", "--healthcheck-server-address=:3333"]
+    ports:
+      - "127.0.0.1:3333:3333"
+      - "127.0.0.1:3334:3334"
+    environment:
+      - POSTGRES_HOST=bitmagnet_postgres
+      - POSTGRES_HOST_PORT=5432
+      - POSTGRES_DB=bitmagnet
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${BITMAGNET_POSTGRES_PASSWORD:-postgres}
     networks:
       - omnicinema_net

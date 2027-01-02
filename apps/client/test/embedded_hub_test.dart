@@ -34,7 +34,15 @@ void main() {
   });
 
   test('embedded provider environment is type-safe and launcher exists', () {
-    expect(embeddedProviderEnvironment(), isA<Map<String, String>>());
+    final env = embeddedProviderEnvironment();
+    expect(env, isA<Map<String, String>>());
+    for (final entry in env.entries) {
+      expect(
+        entry.value.trim(),
+        isNotEmpty,
+        reason: 'Пустое значение переменной окружения ${entry.key}',
+      );
+    }
     expect(createEmbeddedHubLauncher(), isNotNull);
   });
 }

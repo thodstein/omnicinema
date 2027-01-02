@@ -39,7 +39,10 @@ func normalizeQuality(raw string) string {
 	if strings.Contains(value, "4k") || strings.Contains(value, "uhd") || strings.Contains(value, "2160") {
 		return "4K"
 	}
-	if strings.Contains(value, "1080") || strings.Contains(value, "fhd") || strings.Contains(value, "fullhd") {
+	if strings.Contains(value, "1080") || strings.Contains(value, "fhd") || strings.Contains(value, "fullhd") ||
+		strings.HasPrefix(value, "2k") {
+		// "2K" (1440p) quality labels (Rezka premium tiers) map to the closest
+		// explicit bucket until 4K.
 		return "1080p"
 	}
 	if strings.Contains(value, "720") || strings.Contains(value, "hd") {

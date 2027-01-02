@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestFromLookupDefaults(t *testing.T) {
 	cfg := FromLookup(func(string) string { return "" })
@@ -145,5 +149,43 @@ func TestJacRedURLDefaultsForEmbeddedAndDocker(t *testing.T) {
 				t.Fatalf("JacRedURL = %q, want %q", cfg.JacRedURL, tc.expected)
 			}
 		})
+	}
+}
+
+func TestShikimoriAuthConfigAndTokenPath(t *testing.T) {
+	env := map[string]string{
+		"SHIKIMORI_TOKEN":         " access ",
+		"SHIKIMORI_REFRESH_TOKEN": " refresh ",
+		"SHIKIMORI_CLIENT_ID":     " client-id ",
+		"SHIKIMORI_CLIENT_SECRET": " client-secret ",
+		"CACHE_DB_PATH":           "/app/data/cache.db",
+	}
+	cfg := FromLookup(func(key string) string { return env[key] })
+	if cfg.ShikimoriToken != "access" || cfg.ShikimoriRefreshToken != "refresh" ||
+		cfg.ShikimoriClientID != "client-id" || cfg.ShikimoriClientSecret != "client-secret" {
+		t.Fatalf("shikimori config = %+v", cfg)
+	}
+	if got := filepath.ToSlash(cfg.ShikimoriTokenPath()); got != "/app/data/shikimori_token.json" {
+		t.Fatalf("ShikimoriTokenPath = %q, want next to CACHE_DB_PATH", cfg.ShikimoriTokenPath())
+	}
+
+	env["SHIKIMORI_TOKEN_FILE"] = " /custom/tokens.json "
+	explicit := FromLookup(func(key string) string { return env[key] })
+	if got := explicit.ShikimoriTokenPath(); got != "/custom/tokens.json" {
+		t.Fatalf("explicit ShikimoriTokenPath = %q", got)
+	}
+
+	noCache := FromLookup(func(key string) string { return "" })
+	if got := noCache.ShikimoriTokenPath(); !strings.HasSuffix(filepath.ToSlash(got), "data/shikimori_token.json") {
+		t.Fatalf("default ShikimoriTokenPath = %q, want data/shikimori_token.json", got)
+	}
+	memory := FromLookup(func(key string) string {
+		if key == "CACHE_DB_PATH" {
+			return ":memory:"
+		}
+		return ""
+	})
+	if got := memory.ShikimoriTokenPath(); got != "" {
+		t.Fatalf("memory ShikimoriTokenPath = %q, want empty", got)
 	}
 }

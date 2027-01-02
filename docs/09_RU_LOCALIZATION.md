@@ -329,3 +329,15 @@ imdb_id=tt0133093` — 80 кандидатов (4 русских первыми,
   деградирует до оригинальных субтитров (режим `both`/`subtitles`) или ошибки (`voice`).
 - OpenSubtitles v3 может отвечать медленно (секунды–десятки секунд на субтитр); используются таймауты,
   split-tunnel прокси и деградация при недоступности.
+
+## 8. Дополнение волны 14 (2027-01-02): новые провайдеры субтитров и ранжирование
+
+- `subtitle_sources` (манифест 1.6.0): добавлены `subf2m` (HTML-поиск → `/russian` → ZIP с Referer), `subvault`
+  (JSON API), `bsplayer` (SOAP; работает при переданных `video_hash`+`file_size`) и `fansubs` (RU-IP; поиск
+  работает, скачивание отдаёт RAR v4 solid → в манифесте выключен до появления внешнего распаковщика).
+- `/api/v1/subtitles/search` принимает опциональные `video_hash`, `file_size`, `language`, `release_name`,
+  `original_title`, `tvdb_id`; кандидаты ранжируются `RankCandidates` (hash → совпадение релиз-имени ≥ 85 % →
+  приоритет языка ru/en; дедуп по URL/ID/hash) и скачиваются через `DownloadCandidate` (ZIP с лимитами
+  `max_subtitle_bytes`, защита от traversal/zip-bomb, CP1251→UTF-8).
+- `internal/subtitles/convert.go` содержит готовые конвертеры `ASS/SSA → SRT/VTT` и `SRT → VTT` (BOM/CRLF,
+  override-теги, `\N`, drawing-режим) — для серверной выдачи и тестов; HTTP-маршрут конвертации не добавлялся.

@@ -1,20 +1,27 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import '../../core/secret_store.dart';
+import '../../data/vault_store.dart';
+import '../../data/vault_store_factory.dart';
 import '../localization/localization_controller.dart';
 import '../profiles/profile_controller.dart';
 import 'vault_api.dart';
 import 'vault_models.dart';
 
-/// RAM-only Vault controller.
+/// Hidden 18+ Vault controller.
 ///
 /// * Hidden from navigation, search, history, downloads and sync — never writes
-///   to Drift, SharedPreferences or PocketBase.
+///   to the main Drift database, SharedPreferences or PocketBase.
 /// * Requires the profile PIN before accepting `X-Vault-Token`.
-/// * Items and poster bytes live in memory only and are wiped on [lock]
-///   (called on app pause/background, closing the screen or before playback).
+/// * Items and poster bytes live in memory only; additionally the catalog and
+///   small posters (≤ [maxPersistedPosterBytes]) are cached in the dedicated
+///   encrypted [VaultStore] (`vault_separate.db` on IO, RAM on Web).
+/// * On [lock] (app pause/background, closing the screen, before playback) the
+///   RAM maps are cleared and [VaultStore.wipe] deletes the key and encrypted
+///   file; the next unlock creates a fresh key.
 /// * The Vault token itself is stored only in the OS secure storage.
 class VaultController extends ChangeNotifier {
   VaultController({
@@ -22,14 +29,28 @@ class VaultController extends ChangeNotifier {
     required this.hub,
     required this.secrets,
     required this.profiles,
-  });
+    VaultStore? store,
+  }) : store = store ?? createDefaultVaultStore(secrets: secrets);
 
   static const String tokenSecretKey = 'vault.token';
+
+  /// Entry identifiers/kinds of the encrypted Vault cache.
+  static const String catalogKind = 'catalog';
+  static const String catalogEntryId = 'catalog:default';
+  static const String posterKind = 'poster';
+
+  /// Poster cache limits: larger posters stay RAM-only; the store evicts the
+  /// oldest records above [maxPersistedPosterEntries].
+  static const int maxPersistedPosterBytes = 512 * 1024;
+  static const int maxPersistedPosterEntries = 200;
+
+  static String posterEntryId(String itemId) => 'poster:$itemId';
 
   final VaultApi api;
   final LocalizationController hub;
   final SecretStore secrets;
   final ProfileController profiles;
+  final VaultStore store;
 
   bool pinVerified = false;
   bool tokenRequired = false;
@@ -44,8 +65,112 @@ class VaultController extends ChangeNotifier {
   int _generation = 0;
   bool _disposed = false;
 
+  /// Serializes encrypted-store work so writes and wipes keep their order.
+  Future<void> _storeChain = Future<void>.value();
+
   Uint8List? posterFor(String itemId) => _posterBytes[itemId];
   int get posterCount => _posterBytes.length;
+
+  Future<void> _enqueueStore(Future<void> Function() action) async {
+    final previous = _storeChain;
+    final gate = Completer<void>();
+    _storeChain = gate.future;
+    try {
+      await previous;
+      try {
+        await action();
+      } catch (_) {
+        // Encrypted store is a best-effort cache: RAM state is authoritative
+        // and storage failures must never crash or leak Vault content.
+      }
+    } finally {
+      gate.complete();
+    }
+  }
+
+  Future<T> _readStore<T>(Future<T> Function() action, T fallback) async {
+    final previous = _storeChain;
+    final gate = Completer<void>();
+    _storeChain = gate.future;
+    try {
+      await previous;
+      return await action();
+    } catch (_) {
+      return fallback;
+    } finally {
+      gate.complete();
+    }
+  }
+
+  /// Completes when all queued encrypted-store writes/wipes have finished.
+  Future<void> flushStore() => _storeChain;
+
+  /// Persists the catalog snapshot into the encrypted Vault store. Storage
+  /// errors are swallowed: the cache must never break an unlocked session.
+  Future<void> persistCatalog(List<VaultItem> source) async {
+    final payload = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode(<String, dynamic>{
+          'version': 1,
+          'items': source.map((item) => item.toJson()).toList(growable: false),
+        }),
+      ),
+    );
+    await _enqueueStore(
+      () => store.putEntry(catalogKind, catalogEntryId, payload),
+    );
+  }
+
+  /// Reads the catalog snapshot from the encrypted Vault store. Returns `null`
+  /// when absent, wiped or unreadable (wrong key / corrupt payload).
+  Future<List<VaultItem>?> loadCachedCatalog() async {
+    final bytes = await _readStore<Uint8List?>(
+      () => store.readEntry(catalogEntryId),
+      null,
+    );
+    if (bytes == null || bytes.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes));
+      if (decoded is! Map<String, dynamic>) return null;
+      final raw = decoded['items'];
+      if (raw is! List) return null;
+      final cached = raw
+          .whereType<Map<String, dynamic>>()
+          .map(VaultItem.fromJson)
+          .where((item) => item.id.isNotEmpty)
+          .toList(growable: false);
+      return cached.isEmpty ? null : cached;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Persists a poster into the encrypted Vault store when it fits the limit.
+  Future<void> persistPoster(String itemId, Uint8List bytes) async {
+    final id = itemId.trim();
+    if (id.isEmpty || bytes.isEmpty) return;
+    if (bytes.length > maxPersistedPosterBytes) return;
+    await _enqueueStore(
+      () => store.putEntry(
+        posterKind,
+        posterEntryId(id),
+        bytes,
+        maxEntriesPerKind: maxPersistedPosterEntries,
+      ),
+    );
+  }
+
+  /// Reads a cached poster from the encrypted Vault store (`null` if absent).
+  Future<Uint8List?> loadCachedPoster(String itemId) async {
+    final id = itemId.trim();
+    if (id.isEmpty) return null;
+    final bytes = await _readStore<Uint8List?>(
+      () => store.readEntry(posterEntryId(id)),
+      null,
+    );
+    if (bytes == null || bytes.isEmpty) return null;
+    return bytes;
+  }
 
   /// First step: verify the profile PIN. If a token is already stored it is
   /// validated immediately against the Hub.
@@ -154,9 +279,18 @@ class VaultController extends ChangeNotifier {
       }
       loading = false;
       notifyListeners();
+      unawaited(persistCatalog(result));
       unawaited(_loadPosters(gen, result));
       return null;
     } on VaultApiException catch (e) {
+      if (gen != _generation || _disposed) return null;
+      // A previously trusted token may open the encrypted offline cache while
+      // the Hub is unreachable; auth failures never fall back.
+      if (!persistToken &&
+          !e.isAuthError &&
+          await _restoreCachedCatalog(gen, token)) {
+        return null;
+      }
       if (gen != _generation || _disposed) return null;
       loading = false;
       error = e.isAuthError
@@ -167,11 +301,30 @@ class VaultController extends ChangeNotifier {
       return error;
     } catch (e) {
       if (gen != _generation || _disposed) return null;
+      if (!persistToken && await _restoreCachedCatalog(gen, token)) {
+        return null;
+      }
+      if (gen != _generation || _disposed) return null;
       loading = false;
       error = 'Vault-каталог недоступен: $e';
       notifyListeners();
       return error;
     }
+  }
+
+  Future<bool> _restoreCachedCatalog(int gen, String token) async {
+    final cached = await loadCachedCatalog();
+    if (gen != _generation || _disposed) return false;
+    if (cached == null || cached.isEmpty) return false;
+    _token = token;
+    unlocked = true;
+    tokenRequired = false;
+    loading = false;
+    error = null;
+    items = cached;
+    if (!_disposed) notifyListeners();
+    unawaited(_loadPosters(gen, cached));
+    return true;
   }
 
   /// Reloads the catalog (search/filter) while unlocked.
@@ -189,6 +342,7 @@ class VaultController extends ChangeNotifier {
       _posterBytes.clear();
       loading = false;
       notifyListeners();
+      unawaited(persistCatalog(result));
       unawaited(_loadPosters(gen, result));
     } on VaultApiException catch (e) {
       if (gen != _generation || _disposed) return;
@@ -226,7 +380,10 @@ class VaultController extends ChangeNotifier {
             final bytes = await api.fetchPosterBytes(item.posterUrl);
             return MapEntry(item.id, bytes);
           } catch (_) {
-            return null;
+            // Fall back to the encrypted cache when the network fails.
+            final cached = await loadCachedPoster(item.id);
+            if (cached == null || cached.isEmpty) return null;
+            return MapEntry(item.id, cached);
           }
         }),
       );
@@ -236,14 +393,16 @@ class VaultController extends ChangeNotifier {
         if (entry != null) {
           _posterBytes[entry.key] = entry.value;
           changed = true;
+          unawaited(persistPoster(entry.key, entry.value));
         }
       }
       if (changed) notifyListeners();
     }
   }
 
-  /// Clears every RAM trace of Vault content. On background/pause the stored
-  /// token stays in OS secure storage; [forgetToken] also removes it.
+  /// Clears every RAM trace of Vault content and wipes the encrypted cache.
+  /// On background/pause the stored token stays in OS secure storage;
+  /// [forgetToken] also removes it.
   void lock({bool forgetToken = false}) {
     _generation++;
     pinVerified = false;
@@ -258,8 +417,11 @@ class VaultController extends ChangeNotifier {
     if (forgetToken) {
       unawaited(secrets.delete(tokenSecretKey));
     }
+    unawaited(_wipeStore());
     if (!_disposed) notifyListeners();
   }
+
+  Future<void> _wipeStore() => _enqueueStore(() => store.wipe());
 
   Future<void> _handlePause() async {
     if (unlocked ||
@@ -277,6 +439,7 @@ class VaultController extends ChangeNotifier {
     _posterBytes.clear();
     items = const [];
     _token = '';
+    unawaited(_wipeStore());
     super.dispose();
   }
 }

@@ -766,6 +766,30 @@ void main() {
       expect(result.statusCalls, 0);
       expect(result.requests, isEmpty);
 
+      // Shikimori metadata cards have no IMDb/TMDB id but carry
+      // `shikimori:<id>` and are scrobbled as episodes via Shikimori.
+      result = await probe(
+        card: const MediaCard(
+          id: 'shikimori:16498',
+          mediaType: 'dorama',
+          category: 'doramas',
+          title: 'Атака титанов',
+        ),
+        status: const ScrobbleStatus(
+          enabled: true,
+          providers: [
+            ScrobbleProviderStatus(id: 'trakt', configured: false),
+            ScrobbleProviderStatus(id: 'shikimori', configured: true),
+          ],
+        ),
+      );
+      expect(result.statusCalls, 1);
+      expect(result.requests, isNotEmpty);
+      expect(result.requests.first.provider, 'shikimori');
+      expect(result.requests.first.shikimoriId, 16498);
+      expect(result.requests.first.mediaType, 'episode');
+      expect(result.requests.first.action, 'start');
+
       result = await probe(
         status: const ScrobbleStatus(
           enabled: true,

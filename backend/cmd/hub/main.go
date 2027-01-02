@@ -34,6 +34,8 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
 	"github.com/thodstein/omnicinema/backend/internal/providers/anilibria"
 	"github.com/thodstein/omnicinema/backend/internal/providers/anilist"
+	"github.com/thodstein/omnicinema/backend/internal/providers/anime365"
+	"github.com/thodstein/omnicinema/backend/internal/providers/animevost"
 	"github.com/thodstein/omnicinema/backend/internal/providers/dailymotion"
 	"github.com/thodstein/omnicinema/backend/internal/providers/internetarchive"
 	"github.com/thodstein/omnicinema/backend/internal/providers/itunes"
@@ -43,6 +45,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/providers/kitsu"
 	"github.com/thodstein/omnicinema/backend/internal/providers/mediafeeds"
 	"github.com/thodstein/omnicinema/backend/internal/providers/mydramalist"
+	"github.com/thodstein/omnicinema/backend/internal/providers/nasa"
 	"github.com/thodstein/omnicinema/backend/internal/providers/okru"
 	"github.com/thodstein/omnicinema/backend/internal/providers/omdb"
 	"github.com/thodstein/omnicinema/backend/internal/providers/peertube"
@@ -52,7 +55,9 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/providers/tmdb"
 	"github.com/thodstein/omnicinema/backend/internal/providers/trakt"
 	"github.com/thodstein/omnicinema/backend/internal/providers/tvmaze"
+	"github.com/thodstein/omnicinema/backend/internal/providers/vimeo"
 	"github.com/thodstein/omnicinema/backend/internal/providers/vkvideo"
+	"github.com/thodstein/omnicinema/backend/internal/providers/wikimedia"
 	"github.com/thodstein/omnicinema/backend/internal/providers/wikipedia"
 	"github.com/thodstein/omnicinema/backend/internal/providers/youtube"
 	"github.com/thodstein/omnicinema/backend/internal/providers/yts"
@@ -233,6 +238,9 @@ func run() error {
 		},
 		time.Duration(snap.Manifest.IPTVSources.AutoRefreshHours)*time.Hour,
 	).WithEPGURLs(snap.Manifest.IPTVSources.EPGXMLTVURLs)
+	iptvService.SetAceStream(iptv.AceStreamConfigFromManifest(snap.Manifest.IPTVSources.AceStreamEngine))
+	iptvService.SetXtreamSources(snap.Manifest.IPTVSources.XtreamSources, manifestEnvLookup)
+	iptvService.SetStalkerSources(snap.Manifest.IPTVSources.StalkerSources, manifestEnvLookup)
 	if cacheStore != nil {
 		iptvService.WithCacheStore(cacheStore)
 	}
@@ -312,15 +320,19 @@ func run() error {
 	buildScrobble := func(m *manifest.Manifest) *scrobble.Service {
 		sc := m.Scrobbling
 		return scrobble.New(scrobble.Options{
-			Enabled:          sc.Enabled,
-			TraktBaseURL:     sc.TraktBaseURL,
-			ShikimoriBaseURL: sc.ShikimoriBaseURL,
-			TraktClientID:    cfg.TraktClientID,
-			TraktAccessToken: cfg.TraktAccessToken,
-			ShikimoriToken:   cfg.ShikimoriToken,
-			Timeout:          time.Duration(sc.TimeoutMS) * time.Millisecond,
-			HTTPClient:       transport.NewRedirectGuardedClient(split.Proxied()),
-			Logger:           logger,
+			Enabled:               sc.Enabled,
+			TraktBaseURL:          sc.TraktBaseURL,
+			ShikimoriBaseURL:      sc.ShikimoriBaseURL,
+			TraktClientID:         cfg.TraktClientID,
+			TraktAccessToken:      cfg.TraktAccessToken,
+			ShikimoriToken:        cfg.ShikimoriToken,
+			ShikimoriRefreshToken: cfg.ShikimoriRefreshToken,
+			ShikimoriClientID:     cfg.ShikimoriClientID,
+			ShikimoriClientSecret: cfg.ShikimoriClientSecret,
+			ShikimoriTokenFile:    cfg.ShikimoriTokenPath(),
+			Timeout:               time.Duration(sc.TimeoutMS) * time.Millisecond,
+			HTTPClient:            transport.NewRedirectGuardedClient(split.Proxied()),
+			Logger:                logger,
 		})
 	}
 	scrobbleHolder := api.NewScrobbleHolder(buildScrobble(snap.Manifest))
@@ -346,6 +358,9 @@ func run() error {
 			m.IPTVSources.EPGXMLTVURLs,
 			time.Duration(m.IPTVSources.AutoRefreshHours)*time.Hour,
 		)
+		iptvService.SetAceStream(iptv.AceStreamConfigFromManifest(m.IPTVSources.AceStreamEngine))
+		iptvService.SetXtreamSources(m.IPTVSources.XtreamSources, manifestEnvLookup)
+		iptvService.SetStalkerSources(m.IPTVSources.StalkerSources, manifestEnvLookup)
 		introService.SetConfig(introConfigFromManifest(m.IntroMarkers))
 		if localizationService != nil {
 			localizationService.SetComponents(buildLocalizationComponents(cfg, m, split, logger))
@@ -517,6 +532,11 @@ func buildBalancers(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			adapter = balancers.NewRezkaWithOptions(balancers.RezkaOptions{
 				BaseURL:         b.BaseURL,
 				Mirrors:         b.Mirrors,
+				WorkerBaseURL:   b.WorkerBaseURL,
+				WorkerMirrors:   b.WorkerMirrors,
+				WorkerKPBaseURL: b.WorkerKPBaseURL,
+				WorkerKPMirrors: b.WorkerKPMirrors,
+				WorkerReferer:   b.WorkerReferer,
 				Cookie:          envValue(logger, b.CookieEnv, cfg.RezkaCookie),
 				Login:           envValue(logger, b.LoginEnv, cfg.RezkaLogin),
 				Password:        envValue(logger, b.PasswordEnv, cfg.RezkaPassword),
@@ -575,6 +595,61 @@ func buildBalancers(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			if adapter == nil {
 				continue
 			}
+		case "animevost_adapter":
+			if strings.TrimSpace(b.BaseURL) == "" {
+				logger.Warn("балансер animevost_adapter не зарегистрирован: не задан base_url", zap.String("id", b.ID))
+				continue
+			}
+			av := balancers.NewAnimeVost(b.BaseURL, b.ID, guardedProxied())
+			if host := strings.TrimSpace(b.PlayerHost); host != "" {
+				av.SetPlayerHost(host)
+			}
+			adapter = av
+		case "wikimedia_adapter":
+			if strings.TrimSpace(b.BaseURL) == "" {
+				logger.Warn("балансер wikimedia_adapter не зарегистрирован: не задан base_url", zap.String("id", b.ID))
+				continue
+			}
+			adapter = balancers.NewWikimedia(b.BaseURL, b.ID, guardedProxied())
+		case "nasa_adapter":
+			if strings.TrimSpace(b.BaseURL) == "" {
+				logger.Warn("балансер nasa_adapter не зарегистрирован: не задан base_url", zap.String("id", b.ID))
+				continue
+			}
+			adapter = balancers.NewNASA(b.BaseURL, b.ID, guardedProxied())
+		case "vimeo_adapter":
+			if strings.TrimSpace(b.BaseURL) == "" {
+				logger.Warn("балансер vimeo_adapter не зарегистрирован: не задан base_url", zap.String("id", b.ID))
+				continue
+			}
+			adapter = balancers.NewVimeo(b.BaseURL, b.ID, guardedProxied())
+		case "filmix_adapter":
+			login := envValue(logger, b.LoginEnv, "")
+			password := envValue(logger, b.PasswordEnv, "")
+			if login == "" || password == "" {
+				logger.Info("балансер filmix_adapter не зарегистрирован: не заданы FILMIX_USER/FILMIX_PASS",
+					zap.String("id", b.ID))
+				continue
+			}
+			adapter = balancers.NewFilmix(balancers.FilmixOptions{
+				BaseURL:  b.BaseURL,
+				Mirrors:  b.Mirrors,
+				Login:    login,
+				Password: password,
+				ID:       b.ID,
+				HTTP:     guardedProxied(),
+			})
+		case "rhs_adapter":
+			if strings.TrimSpace(b.BaseURL) == "" {
+				logger.Warn("балансер rhs_adapter не зарегистрирован: не задан base_url", zap.String("id", b.ID))
+				continue
+			}
+			adapter = balancers.NewRHS(balancers.RHSOptions{
+				BaseURL: b.BaseURL,
+				Mirrors: b.Mirrors,
+				ID:      b.ID,
+				HTTP:    guardedProxied(),
+			})
 		default:
 			logger.Warn("неизвестный балансер в манифесте", zap.String("id", b.ID))
 		}
@@ -681,7 +756,54 @@ func buildSearchers(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			}
 			searchers = append(searchers, torrents.NewTorrentsCSV(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
 			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
+		case "bt4g":
+			if strings.TrimSpace(agg.BaseURL) == "" || manifest.IsPlaceholder(agg.BaseURL) {
+				logger.Warn("агрегатор bt4g не зарегистрирован: не задан base_url", zap.String("id", agg.ID))
+				continue
+			}
+			searchers = append(searchers, torrents.NewBT4G(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
+		case "eztv":
+			if strings.TrimSpace(agg.BaseURL) == "" || manifest.IsPlaceholder(agg.BaseURL) {
+				logger.Warn("агрегатор eztv не зарегистрирован: не задан base_url", zap.String("id", agg.ID))
+				continue
+			}
+			searchers = append(searchers, torrents.NewEZTV(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
+		case "animegarden":
+			if strings.TrimSpace(agg.BaseURL) == "" || manifest.IsPlaceholder(agg.BaseURL) {
+				logger.Warn("агрегатор animegarden не зарегистрирован: не задан base_url", zap.String("id", agg.ID))
+				continue
+			}
+			searchers = append(searchers, torrents.NewAnimeGarden(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied())))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
+		case "bitmagnet":
+			if strings.TrimSpace(agg.BaseURL) == "" || manifest.IsPlaceholder(agg.BaseURL) {
+				logger.Info("агрегатор bitmagnet не зарегистрирован: не задан base_url", zap.String("id", agg.ID))
+				continue
+			}
+			bitmagnetClient, clientErr := split.ClientForURL(agg.BaseURL)
+			if clientErr != nil {
+				bitmagnetClient = split.Direct()
+			}
+			searchers = append(searchers, torrents.NewBitmagnet(agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(bitmagnetClient)))
+			logger.Info("торрент-агрегатор зарегистрирован", zap.String("id", agg.ID))
 		default:
+			if strings.HasPrefix(agg.Type, "direct_") {
+				if strings.TrimSpace(agg.BaseURL) == "" || manifest.IsPlaceholder(agg.BaseURL) {
+					logger.Warn("прямой трекер не зарегистрирован: не задан base_url", zap.String("id", agg.ID), zap.String("type", agg.Type))
+					continue
+				}
+				name := strings.TrimPrefix(agg.Type, "direct_")
+				searcher, ok := torrents.NewDirectTracker(name, agg.BaseURL, agg.ID, transport.NewRedirectGuardedClient(split.Proxied()))
+				if !ok {
+					logger.Warn("неизвестный прямой трекер в манифесте", zap.String("id", agg.ID), zap.String("type", agg.Type))
+					continue
+				}
+				searchers = append(searchers, searcher)
+				logger.Info("прямой трекер зарегистрирован", zap.String("id", agg.ID), zap.String("type", agg.Type))
+				continue
+			}
 			logger.Warn("неизвестный торрент-агрегатор в манифесте",
 				zap.String("id", agg.ID), zap.String("type", agg.Type))
 		}
@@ -948,6 +1070,55 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 				ID: p.ID, Category: "movies", MediaType: "movie",
 				ShelfTitle: p.ShelfTitle, Collections: p.Collections,
 			}, transport.NewRedirectGuardedClient(split.Proxied())))
+		case "animevost":
+			if strings.TrimSpace(p.BaseURL) == "" {
+				logger.Warn("провайдер animevost не зарегистрирован: не задан base_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, animevost.New(animevost.Options{
+				ID: p.ID, BaseURL: p.BaseURL, Query: p.Query, ShelfTitle: p.ShelfTitle,
+				SourceURLTemplate: p.SourceURLTemplate,
+				HTTPClient:        transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		case "wikimedia":
+			if strings.TrimSpace(p.BaseURL) == "" {
+				logger.Warn("провайдер wikimedia не зарегистрирован: не задан base_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, wikimedia.New(wikimedia.Options{
+				ID: p.ID, BaseURL: p.BaseURL, Query: p.Query, ShelfTitle: p.ShelfTitle,
+				SourceURLTemplate: p.SourceURLTemplate, Collections: p.Collections,
+				HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		case "nasa":
+			if strings.TrimSpace(p.BaseURL) == "" {
+				logger.Warn("провайдер nasa не зарегистрирован: не задан base_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, nasa.New(nasa.Options{
+				ID: p.ID, BaseURL: p.BaseURL, Query: p.Query, ShelfTitle: p.ShelfTitle,
+				SourceURLTemplate: p.SourceURLTemplate,
+				HTTPClient:        transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		case "vimeo":
+			if strings.TrimSpace(p.BaseURL) == "" {
+				logger.Warn("провайдер vimeo не зарегистрирован: не задан base_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, vimeo.New(vimeo.Options{
+				ID: p.ID, BaseURL: p.BaseURL, PlayerBaseURL: p.PlayerBaseURL,
+				Query: p.Query, ShelfTitle: p.ShelfTitle, SourceURLTemplate: p.SourceURLTemplate,
+				HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
+		case "anime365":
+			if strings.TrimSpace(p.BaseURL) == "" {
+				logger.Warn("провайдер anime365 не зарегистрирован: не задан base_url", zap.String("id", p.ID))
+				continue
+			}
+			providers = append(providers, anime365.New(anime365.Options{
+				ID: p.ID, BaseURL: p.BaseURL, ShelfTitle: p.ShelfTitle,
+				HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+			}))
 		case "vkvideo":
 			if strings.TrimSpace(p.BaseURL) == "" || strings.TrimSpace(p.AuthURL) == "" {
 				logger.Warn("провайдер vkvideo не зарегистрирован: не заданы base_url/auth_url", zap.String("id", p.ID))
@@ -993,11 +1164,43 @@ func buildProviders(cfg config.Config, m *manifest.Manifest, split *transport.Sp
 			providers = append(providers, youtube.New(youtube.Options{
 				ID: p.ID, BaseURL: p.BaseURL, Instances: p.Instances, Query: p.Query,
 				ShelfTitle: p.ShelfTitle, SourceURLTemplate: p.SourceURLTemplate,
-				ThumbnailURLTemplate: p.ThumbnailURLTemplate, HTTPClient: transport.NewRedirectGuardedClient(split.Proxied()),
+				ThumbnailURLTemplate: p.ThumbnailURLTemplate,
+				HTTPClient:           transport.NewRedirectGuardedClient(split.Proxied()),
+				InnerTubeClient:      youtubeProviderInnerTubeClient(m, split, logger),
 			}))
 		}
 	}
 	return providers
+}
+
+// youtubeProviderInnerTubeClient returns the client for the YouTube metadata
+// provider's InnerTube search fallback (www.youtube.com/youtubei): when the
+// manifest declares front_sni (youtube_adapter) the provider uses the same
+// SNI-fronted chain-verified client as the balancer; otherwise the guarded
+// split-tunnel client. The Piped instance requests keep the split-tunnel
+// HTTPClient and never go through SNI fronting.
+func youtubeProviderInnerTubeClient(m *manifest.Manifest, split *transport.SplitTunnel, logger *zap.Logger) *http.Client {
+	client := transport.NewRedirectGuardedClient(split.Proxied())
+	if m == nil {
+		return client
+	}
+	for _, b := range m.HTTPBalancers {
+		if !strings.EqualFold(strings.TrimSpace(b.ID), "youtube_adapter") {
+			continue
+		}
+		sni := strings.TrimSpace(b.FrontSNI)
+		if sni == "" {
+			break
+		}
+		fronted, frontErr := transport.NewSNIFrontedChainClient(sni, 30*time.Second)
+		if frontErr != nil {
+			logger.Warn("YouTube: SNI-фронтинг провайдера недоступен", zap.Error(frontErr))
+			break
+		}
+		logger.Info("YouTube: SNI-фронтинг провайдера включён", zap.String("sni", sni))
+		return transport.NewRedirectGuardedClient(fronted)
+	}
+	return client
 }
 
 // buildYouTubeBalancer registers the YouTube InnerTube/Piped balancer adapter.
@@ -1069,6 +1272,34 @@ func buildLocalizationComponents(cfg config.Config, m *manifest.Manifest, split 
 			})
 		case "opensubtitles_rest":
 			provider, err = subtitles.NewOpenSubtitlesREST(subtitles.OpenSubtitlesRestOptions{
+				ID:           src.ID,
+				BaseURL:      src.BaseURL,
+				HTTPClient:   transport.NewRedirectGuardedClient(split.Proxied()),
+				AllowPrivate: false,
+			})
+		case "subf2m":
+			provider, err = subtitles.NewSubf2mProvider(subtitles.Subf2mOptions{
+				ID:           src.ID,
+				BaseURL:      src.BaseURL,
+				HTTPClient:   transport.NewRedirectGuardedClient(split.Proxied()),
+				AllowPrivate: false,
+			})
+		case "fansubs":
+			provider, err = subtitles.NewFansubsProvider(subtitles.FansubsOptions{
+				ID:           src.ID,
+				BaseURL:      src.BaseURL,
+				HTTPClient:   transport.NewRedirectGuardedClient(split.Proxied()),
+				AllowPrivate: false,
+			})
+		case "subvault":
+			provider, err = subtitles.NewSubvaultProvider(subtitles.SubvaultOptions{
+				ID:           src.ID,
+				BaseURL:      src.BaseURL,
+				HTTPClient:   transport.NewRedirectGuardedClient(split.Proxied()),
+				AllowPrivate: false,
+			})
+		case "bsplayer":
+			provider, err = subtitles.NewBSPlayerProvider(subtitles.BSPlayerOptions{
 				ID:           src.ID,
 				BaseURL:      src.BaseURL,
 				HTTPClient:   transport.NewRedirectGuardedClient(split.Proxied()),
@@ -1353,13 +1584,27 @@ func introConfigFromManifest(c manifest.IntroMarkersConfig) intro.Config {
 	if c.CacheTTLMinutes <= 0 {
 		ttl = 12 * time.Hour
 	}
-	return intro.Config{
+	cfg := intro.Config{
 		Enabled:  c.Enabled,
 		Provider: c.Provider,
 		BaseURL:  c.BaseURL,
 		Timeout:  timeout,
 		CacheTTL: ttl,
 	}
+	if c.AniSkip != nil && c.AniSkip.Enabled {
+		cfg.AniSkipBaseURL = strings.TrimSpace(c.AniSkip.BaseURL)
+		if c.AniSkip.TimeoutMS > 0 {
+			cfg.AniSkipTimeout = time.Duration(c.AniSkip.TimeoutMS) * time.Millisecond
+		}
+	}
+	if c.SponsorBlock != nil && c.SponsorBlock.Enabled {
+		cfg.SponsorBlockBaseURL = strings.TrimSpace(c.SponsorBlock.BaseURL)
+		if c.SponsorBlock.TimeoutMS > 0 {
+			cfg.SponsorBlockTimeout = time.Duration(c.SponsorBlock.TimeoutMS) * time.Millisecond
+		}
+		cfg.SponsorBlockCategories = append([]string(nil), c.SponsorBlock.Categories...)
+	}
+	return cfg
 }
 
 func defaultString(value, fallback string) string {
@@ -1367,6 +1612,16 @@ func defaultString(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+// manifestEnvLookup resolves env variables referenced by the manifest while
+// enforcing the same allowlist at runtime (defense in depth).
+func manifestEnvLookup(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || !manifest.IsAllowedManifestEnvName(trimmed) {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv(trimmed))
 }
 
 // envValue resolves an env variable name declared by the manifest. Names

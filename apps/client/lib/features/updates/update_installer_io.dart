@@ -12,6 +12,35 @@ import 'update_manifest.dart';
 /// Starts the generated PowerShell apply script detached from the app.
 typedef UpdateApplyScriptStarter = Future<void> Function(String scriptPath);
 
+/// Starts a Windows setup executable with [args] and resolves with its exit
+/// code. Injected by tests so no real installer process is spawned.
+typedef WindowsInstallerStarter = Future<int> Function(
+  String exePath,
+  List<String> args,
+);
+
+/// Silent flags passed to the Inno Setup installer (`OmniCinemaSetup-*.exe`).
+const List<String> windowsInstallerSilentFlags = <String>[
+  '/VERYSILENT',
+  '/SUPPRESSMSGBOXES',
+  '/NORESTART',
+  '/CLOSEAPPLICATIONS',
+  '/SP-',
+];
+
+/// Builds the argument list for the Windows setup executable: the silent
+/// Inno Setup flags plus `/DIR=<installDir>` when an explicit target directory
+/// is provided ([installDir] may contain spaces; Inno Setup accepts it as a
+/// single argument).
+List<String> windowsInstallerArgs({String? installDir}) {
+  final args = List<String>.of(windowsInstallerSilentFlags);
+  final dir = installDir?.trim() ?? '';
+  if (dir.isNotEmpty) {
+    args.add('/DIR=$dir');
+  }
+  return args;
+}
+
 /// Builds the native installer for Android/desktop targets.
 UpdateInstaller createDefaultInstaller({required String platformKey}) {
   return IoUpdateInstaller(platformKey: platformKey);
@@ -80,27 +109,30 @@ try {
 }
 
 /// Installs updates using the native Android updater MethodChannel, the
-/// Windows self-update PowerShell script, or opening the saved archive on
-/// Linux/macOS.
-class IoUpdateInstaller implements UpdateInstaller {
+/// Windows self-update installer (`OmniCinemaSetup-*.exe`) or PowerShell apply
+/// script, or opening the saved archive on Linux/macOS.
+class IoUpdateInstaller implements UpdateInstaller, WindowsInstallerRunner {
   IoUpdateInstaller({
     required this.platformKey,
     Future<Directory> Function()? temporaryDirectoryProvider,
     Future<Directory?> Function()? downloadsDirectoryProvider,
     Future<void> Function()? onExit,
     UpdateApplyScriptStarter? startApplyScript,
+    WindowsInstallerStarter? startInstaller,
   }) : _temporaryDirectory =
            temporaryDirectoryProvider ?? getTemporaryDirectory,
        _downloadsDirectory =
            downloadsDirectoryProvider ?? _defaultDownloadsDirectory,
        _onExit = onExit ?? _defaultExit,
-       _startApplyScript = startApplyScript ?? _startDetachedPowerShell;
+       _startApplyScript = startApplyScript ?? _startDetachedPowerShell,
+       _startInstaller = startInstaller ?? _startWindowsSetup;
 
   final String platformKey;
   final Future<Directory> Function() _temporaryDirectory;
   final Future<Directory?> Function() _downloadsDirectory;
   final Future<void> Function() _onExit;
   final UpdateApplyScriptStarter _startApplyScript;
+  final WindowsInstallerStarter _startInstaller;
 
   static const MethodChannel _updaterChannel = MethodChannel(
     'com.thodstein.omnicinema/updater',
@@ -120,6 +152,9 @@ class IoUpdateInstaller implements UpdateInstaller {
     if (platformKey == 'windows') {
       final dir = await _temporaryDirectory();
       final suffix = build > 0 ? '-$build' : '';
+      if (asset.fileName.toLowerCase().endsWith('.exe')) {
+        return '${dir.path}${sep}omnicinema-setup$suffix.exe';
+      }
       return '${dir.path}${sep}omnicinema-update$suffix.zip';
     }
     Directory? downloads;
@@ -134,6 +169,50 @@ class IoUpdateInstaller implements UpdateInstaller {
         : 'omnicinema-update.zip';
     final fileName = asset.fileName.isNotEmpty ? asset.fileName : fallbackName;
     return '${dir.path}$sep$fileName';
+  }
+
+  @override
+  Future<InstallResult> installInstaller(
+    String exePath, {
+    String? installDir,
+  }) async {
+    if (platformKey != 'windows') {
+      throw UnsupportedError(
+        'Установщик обновления доступен только для Windows (платформа '
+        '«$platformKey»).',
+      );
+    }
+    final installerFile = File(exePath);
+    if (!await installerFile.exists() || await installerFile.length() == 0) {
+      return const InstallResult(
+        installed: false,
+        message: 'Файл установщика не найден или повреждён. Скачайте обновление ещё раз.',
+      );
+    }
+    final args = windowsInstallerArgs(installDir: installDir);
+    final int exitCode;
+    try {
+      exitCode = await _startInstaller(exePath, args);
+    } catch (_) {
+      throw WindowsInstallerLaunchException(
+        'Не удалось запустить установщик обновления. Скачанный установщик '
+        'сохранён: $exePath. Запустите его вручную.',
+      );
+    }
+    if (exitCode != 0) {
+      return InstallResult(
+        installed: false,
+        message:
+            'Установщик обновления завершился с ошибкой (код выхода $exitCode). '
+            'Скачанный установщик сохранён: $exePath.',
+      );
+    }
+    return const InstallResult(
+      installed: true,
+      message:
+          'Обновление установлено. Если приложение не перезапустилось '
+          'автоматически, запустите его заново.',
+    );
   }
 
   @override
@@ -294,6 +373,19 @@ class IoUpdateInstaller implements UpdateInstaller {
   static Future<void> _defaultExit() async {
     await Future<void>.delayed(const Duration(milliseconds: 800));
     exit(0);
+  }
+
+  static Future<int> _startWindowsSetup(
+    String exePath,
+    List<String> args,
+  ) async {
+    if (!Platform.isWindows) {
+      throw UnsupportedError(
+        'Установщик Windows запускается только на Windows.',
+      );
+    }
+    final process = await Process.start(exePath, args);
+    return process.exitCode;
   }
 
   static Future<void> _startDetachedPowerShell(String scriptPath) async {

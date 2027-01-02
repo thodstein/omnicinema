@@ -191,4 +191,8 @@ IPTV-плейлист вместо `REPLACE_WITH_*` (Q4, защитная обр
   профилей M7.6.
 - `docs/09_RU_LOCALIZATION.md` — RU-локализация (Bergamot/LLM, Piper 1.9.2, cue-стриминг, плеер).
 - `docs/10_BACKLOG.md` — актуальный статус и внешние ограничения (BLOCKED).
+- `docs/11_OPEN_SOURCE_DONORS.md` — доноры, лицензии и атрибуция заимствований.
+- `docs/12_MASTER_PLAN.md` — мастер-план: остатки плана проекта, интеграция доноров, расширение источников,
+  новые фичи, волны выполнения и критерии приёмки.
+- `docs/13_TV_PWA_TIZEN_WEBOS.md` — платформенная матрица, PWA-пакеты Tizen (`.wgt`) и LG webOS (`.ipk`).
 - `PROGRESS.md`, `docs/AGENTS-MEMORY.md` — статус и память проекта.

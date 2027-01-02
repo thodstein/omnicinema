@@ -18,6 +18,7 @@ class OmniAmbientBackground extends StatelessWidget {
     super.key,
     required this.child,
     this.glowStrength = 1.0,
+    this.lowPower,
   });
 
   /// Content painted above the ambient gradient.
@@ -26,10 +27,18 @@ class OmniAmbientBackground extends StatelessWidget {
   /// Multiplier for the glow opacity (0 disables the glows, 1 = full).
   final double glowStrength;
 
+  /// Economy profile override; defaults to [AppConfig.isTvVariant]. On the
+  /// economy profile only the base gradient is painted: the aurora beams,
+  /// light pools, diagonal wash and hatch are full-screen shader layers that
+  /// cost the weak TV GPU every frame.
+  final bool? lowPower;
+
   @override
   Widget build(BuildContext context) {
     final palette = OmniTheme.paletteOf(context);
-    final strength = glowStrength.clamp(0.0, 2.0);
+    final strength = OmniTheme.lowPower(lowPower: lowPower)
+        ? 0.0
+        : glowStrength.clamp(0.0, 2.0);
     final primaryGlow = _tint(palette.ambientPrimaryGlow, strength);
     final secondaryGlow = _tint(palette.ambientSecondaryGlow, strength);
     final tertiaryGlow = _tint(palette.ambientTertiaryGlow, strength);
@@ -267,6 +276,7 @@ class OmniGlassPanel extends StatelessWidget {
     this.radius = OmniRadii.panel,
     this.gradient,
     this.borderColor,
+    this.lowPower,
   });
 
   /// Content of the panel.
@@ -287,9 +297,29 @@ class OmniGlassPanel extends StatelessWidget {
   /// Optional border color override (disables the gradient highlight border).
   final Color? borderColor;
 
+  /// Economy profile override (defaults to [AppConfig.isTvVariant]): a flat
+  /// fill + border without the glass sheen gradient, the highlight-border
+  /// painter and the blurred panel shadows.
+  final bool? lowPower;
+
   @override
   Widget build(BuildContext context) {
     final palette = OmniTheme.paletteOf(context);
+    final economy = OmniTheme.lowPower(lowPower: lowPower);
+    if (economy) {
+      return Container(
+        margin: margin,
+        padding: padding,
+        decoration: OmniTheme.glassDecoration(
+          context,
+          radius: radius,
+          borderColor: borderColor,
+          gradient: gradient,
+          lowPower: true,
+        ),
+        child: child,
+      );
+    }
     final highlight = palette.glassHighlight;
     final sheenAlpha = (highlight.a * 0.55).clamp(0.0, 1.0);
     return Container(

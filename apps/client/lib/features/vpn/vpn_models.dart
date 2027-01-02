@@ -7,8 +7,18 @@ enum VpnState {
   disconnected,
   connecting,
   connected,
+
+  /// Kill-switch is active: the tunnel dropped (revoked/error) and all traffic
+  /// is blocked by a black-hole VPN interface until the user reconnects or
+  /// explicitly disconnects.
+  blocked,
   error,
 }
+
+/// User-facing explanation of the [VpnState.blocked] state (Android
+/// kill-switch). Shown in the VPN card and used as the fallback status text.
+const String vpnKillSwitchBlockedMessage =
+    'VPN отключён — сеть заблокирована до переподключения';
 
 /// Capabilities reported by the platform channel.
 class VpnCapabilities {

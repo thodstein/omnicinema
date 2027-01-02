@@ -49,8 +49,31 @@ abstract class VpnStateSource {
   Stream<VpnState> get stateChanges;
 }
 
+/// Optional capability of a VPN platform to enforce a kill-switch: once the
+/// tunnel drops unexpectedly (system revoke, engine error), traffic stays
+/// blocked until the user reconnects or explicitly disconnects.
+///
+/// Android implements it in `OmniVpnService` with a black-hole TUN interface
+/// and persists the toggle in `SharedPreferences` (`vpn_kill_switch`, default
+/// `true`). Web has no tunnel and reports unsupported. The desktop sidecar
+/// cannot block traffic at the OS level without a network filter driver, so it
+/// honestly reports unsupported and its [setKillSwitch] is a no-op returning
+/// `false`.
+abstract class VpnKillSwitchPlatform {
+  /// Whether the platform can enforce a traffic-blocking kill-switch.
+  Future<bool> killSwitchSupported();
+
+  /// Current kill-switch toggle as persisted by the platform (Android
+  /// default: `true`).
+  Future<bool> getKillSwitch();
+
+  /// Persists the toggle. Returns `true` when the platform can enforce it;
+  /// `false` for an unsupported no-op (desktop/web).
+  Future<bool> setKillSwitch(bool enabled);
+}
+
 /// MethodChannel-backed implementation used on all Flutter targets.
-class MethodChannelVpnPlatform implements VpnPlatform {
+class MethodChannelVpnPlatform implements VpnPlatform, VpnKillSwitchPlatform {
   MethodChannelVpnPlatform({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('com.thodstein.omnicinema/vpn');
 
@@ -149,6 +172,48 @@ class MethodChannelVpnPlatform implements VpnPlatform {
     }
   }
 
+  // --- VpnKillSwitchPlatform ----------------------------------------------------------------
+
+  @override
+  Future<bool> killSwitchSupported() async {
+    final caps = await capabilities();
+    return caps.supported && caps.engineReady;
+  }
+
+  @override
+  Future<bool> getKillSwitch() async {
+    try {
+      // Android persists `vpn_kill_switch` with default `true`.
+      return await _channel.invokeMethod<bool>('getKillSwitch') ?? true;
+    } on MissingPluginException {
+      return true;
+    } on PlatformException catch (error) {
+      throw VpnPlatformException(
+        error.message ?? 'Не удалось прочитать настройку kill-switch',
+      );
+    }
+  }
+
+  @override
+  Future<bool> setKillSwitch(bool enabled) async {
+    try {
+      final applied = await _channel.invokeMethod<bool>(
+        'setKillSwitch',
+        <String, Object>{'enabled': enabled},
+      );
+      // Native returns whether the toggle is enforceable on this device.
+      return applied ?? false;
+    } on MissingPluginException {
+      throw VpnPlatformException(
+        'Встроенный VPN не поддерживается на этой платформе',
+      );
+    } on PlatformException catch (error) {
+      throw VpnPlatformException(
+        error.message ?? 'Не удалось изменить настройку kill-switch',
+      );
+    }
+  }
+
   String get _platformName {
     if (kIsWeb) return 'web';
     return defaultTargetPlatform.name;
@@ -162,6 +227,8 @@ class MethodChannelVpnPlatform implements VpnPlatform {
         return VpnState.connecting;
       case 'disconnected':
         return VpnState.disconnected;
+      case 'blocked':
+        return VpnState.blocked;
       case 'error':
         return VpnState.error;
       default:

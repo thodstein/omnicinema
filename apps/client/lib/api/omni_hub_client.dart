@@ -16,6 +16,19 @@ class HubApiException implements Exception {
   String toString() => message;
 }
 
+/// Result of `POST /api/v1/streams/resolve`: ranked options plus whether the
+/// Hub cut slow sources off at its 4.5 s deadline (`X-Omni-Partial: 1`).
+///
+/// A partial result is topped up by repeating the request shortly after: the
+/// Hub then re-queries only the timed-out balancers and merges their warmed
+/// options into the cached list.
+class StreamsResolveResult {
+  const StreamsResolveResult({required this.options, this.partial = false});
+
+  final List<StreamOption> options;
+  final bool partial;
+}
+
 String normalizeHubUrl(String raw) {
   var value = raw.trim();
   while (value.endsWith('/')) {
@@ -40,10 +53,19 @@ String normalizeHubUrl(String raw) {
 
 /// Typed HTTP client for the OmniCinema Hub (catalog, streams, torrents).
 class OmniHubClient {
-  OmniHubClient({required this.client});
+  OmniHubClient({required this.client, this.profileToken});
 
   final http.Client client;
   static const Duration _timeout = Duration(seconds: 15);
+
+  /// Optional profile scope token issued by [createProfileSession]; sent as
+  /// `X-Omni-Profile` on every request when non-empty.
+  String? profileToken;
+
+  void setProfileToken(String? token) {
+    final trimmed = token?.trim() ?? '';
+    profileToken = trimmed.isEmpty ? null : trimmed;
+  }
 
   Uri _uri(HubSettings settings, String path, [Map<String, String>? query]) {
     final base = normalizeHubUrl(settings.baseUrl);
@@ -56,6 +78,10 @@ class OmniHubClient {
       'Authorization': 'Bearer ${settings.token.trim()}',
       'Accept': 'application/json',
     };
+    final profile = profileToken?.trim() ?? '';
+    if (profile.isNotEmpty) {
+      headers['X-Omni-Profile'] = profile;
+    }
     if (json) headers['Content-Type'] = 'application/json';
     return headers;
   }
@@ -90,6 +116,36 @@ class OmniHubClient {
       'Некорректный ответ сервера',
       statusCode: response.statusCode,
     );
+  }
+
+  /// Issues a profile scope token (`POST /api/v1/profiles/session`) used as
+  /// `X-Omni-Profile` so the Hub can enforce profile restrictions (Kids
+  /// rating white-list) server-side.
+  Future<ProfileSession> createProfileSession(
+    HubSettings settings,
+    String profileType,
+  ) async {
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/profiles/session'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(<String, dynamic>{
+            'profile_type': profileType.trim(),
+          }),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось создать сессию профиля',
+    );
+    final session = ProfileSession.fromJson(payload);
+    if (session.token.isEmpty) {
+      throw HubApiException(
+        'Некорректный ответ сервера',
+        statusCode: response.statusCode,
+      );
+    }
+    return session;
   }
 
   Future<List<CatalogShelf>> catalogHome(
@@ -232,6 +288,20 @@ class OmniHubClient {
     HubSettings settings,
     ResolveRequest request,
   ) async {
+    final result = await resolveStreamsResult(settings, request);
+    return result.options;
+  }
+
+  /// Resolves streams and reports whether the Hub cut slow sources off at its
+  /// 4.5 s deadline (`X-Omni-Partial: 1`).
+  ///
+  /// A partial result is topped up by repeating the request shortly after:
+  /// the Hub re-queries only the timed-out balancers and merges their warmed
+  /// options in.
+  Future<StreamsResolveResult> resolveStreamsResult(
+    HubSettings settings,
+    ResolveRequest request,
+  ) async {
     final response = await client
         .post(
           _uri(settings, '/api/v1/streams/resolve'),
@@ -246,15 +316,28 @@ class OmniHubClient {
         'Не удалось подобрать потоки',
       );
     }
+    final partial = response.headers.entries.any(
+      (entry) =>
+          entry.key.toLowerCase() == 'x-omni-partial' &&
+          entry.value.trim() == '1',
+    );
     try {
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is List) {
-        return decoded
-            .whereType<Map<String, dynamic>>()
-            .map(StreamOption.fromJson)
-            .toList(growable: false);
+        return StreamsResolveResult(
+          options: decoded
+              .whereType<Map<String, dynamic>>()
+              .map(StreamOption.fromJson)
+              .toList(growable: false),
+          partial: partial,
+        );
       }
-      if (decoded == null) return const [];
+      if (decoded == null) {
+        return StreamsResolveResult(
+          options: const <StreamOption>[],
+          partial: partial,
+        );
+      }
     } catch (_) {
       // fall through
     }
@@ -268,15 +351,32 @@ class OmniHubClient {
     HubSettings settings, {
     String imdbId = '',
     int tmdbId = 0,
+    int malId = 0,
     int season = 0,
     int episode = 0,
+    int episodeLength = 0,
+    String youtubeId = '',
+    List<String> categories = const [],
   }) async {
     final query = <String, String>{};
     if (imdbId.trim().isNotEmpty) query['imdb_id'] = imdbId.trim();
     if (tmdbId > 0) query['tmdb_id'] = '$tmdbId';
+    if (malId > 0) query['mal_id'] = '$malId';
     if (season > 0 && episode > 0) {
       query['season'] = '$season';
       query['episode'] = '$episode';
+    }
+    if (episodeLength > 0) query['episode_length'] = '$episodeLength';
+    if (youtubeId.trim().isNotEmpty) query['youtube_id'] = youtubeId.trim();
+    final cleanedCategories = <String>[];
+    for (final raw in categories) {
+      final value = raw.trim();
+      if (value.isNotEmpty && !cleanedCategories.contains(value)) {
+        cleanedCategories.add(value);
+      }
+    }
+    if (cleanedCategories.isNotEmpty) {
+      query['categories'] = cleanedCategories.join(',');
     }
     final response = await client
         .get(
@@ -290,6 +390,54 @@ class OmniHubClient {
     );
     if (payload['enabled'] == false) return const SkipMarkers();
     return SkipMarkers.fromJson(payload);
+  }
+
+  /// Searches EPG programs across channels
+  /// (`GET /api/v1/iptv/programs/search?q=&limit=`).
+  Future<List<ProgramHit>> searchPrograms(
+    HubSettings settings,
+    String query, {
+    int limit = 30,
+  }) async {
+    final safeLimit = limit < 1 ? 1 : (limit > 100 ? 100 : limit);
+    final params = <String, String>{'q': query.trim(), 'limit': '$safeLimit'};
+    final response = await client
+        .get(
+          _uri(settings, '/api/v1/iptv/programs/search', params),
+          headers: _headers(settings),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(
+      response,
+      'Не удалось выполнить поиск по телепрограмме',
+    );
+    final raw = (payload['items'] as List?) ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(ProgramHit.fromJson)
+        .toList(growable: false);
+  }
+
+  /// Starts an AceStream session (`POST /api/v1/iptv/acestream/start`) and
+  /// returns the `play_url` from the Hub. Non-2xx responses raise
+  /// [HubApiException] with the server-provided `error` message when present.
+  Future<String> startAceStream(HubSettings settings, String contentId) async {
+    final response = await client
+        .post(
+          _uri(settings, '/api/v1/iptv/acestream/start'),
+          headers: _headers(settings, json: true),
+          body: jsonEncode(<String, dynamic>{'id': contentId.trim()}),
+        )
+        .timeout(_timeout);
+    final payload = await _decodeJson(response, 'AceStream недоступен');
+    final playUrl = (payload['play_url'] ?? '').toString().trim();
+    if (playUrl.isEmpty) {
+      throw HubApiException(
+        'AceStream не вернул ссылку на поток',
+        statusCode: response.statusCode,
+      );
+    }
+    return playUrl;
   }
 
   Future<TorrentCacheStats> torrentStats(

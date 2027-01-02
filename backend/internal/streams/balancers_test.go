@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -381,3 +382,146 @@ func TestResolverBalancerOnlyAndFailureIsolation(t *testing.T) {
 }
 
 func ptr(value string) *string { return &value }
+
+// toggleBalancer blocks every call until it is marked warm; once warm it
+// answers instantly (models a slow adapter chain that finishes in background
+// and serves the follow-up request from its cache).
+type toggleBalancer struct {
+	id      string
+	mu      sync.Mutex
+	warm    bool
+	calls   int
+	options []StreamOption
+}
+
+func (b *toggleBalancer) ID() string { return b.id }
+
+func (b *toggleBalancer) setWarm() {
+	b.mu.Lock()
+	b.warm = true
+	b.mu.Unlock()
+}
+
+func (b *toggleBalancer) callCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls
+}
+
+func (b *toggleBalancer) Search(ctx context.Context, query string) ([]StreamOption, error) {
+	b.mu.Lock()
+	b.calls++
+	warm := b.warm
+	b.mu.Unlock()
+	if warm {
+		return b.options, nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestResolverTopUpRecoversTimedOutBalancerFromCache(t *testing.T) {
+	slow := &toggleBalancer{id: "rezka_adapter", options: []StreamOption{{
+		SourceID: "rezka_adapter:1", SourceType: "hls", Title: "Rezka 1080p",
+		Quality: "1080p", PlayURL: "https://cdn.example/rezka.m3u8", HealthScore: 40,
+	}}}
+	fast := &fakeBalancer{id: "fast", options: []StreamOption{{
+		SourceID: "fast:1", SourceType: "hls", Title: "Fast option",
+		Quality: "720p", PlayURL: "https://cdn.example/fast.m3u8", HealthScore: 30,
+	}}}
+	tracker := health.NewTracker(3, time.Hour)
+	resolver := NewResolver(nil, tracker, 40*time.Millisecond).WithBalancers(slow, fast)
+	resolver.topUpBudget = 200 * time.Millisecond
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	resolver.now = func() time.Time { return now }
+	req := ResolveRequest{Title: "Матрица", Year: 1999}
+
+	first, partial, err := resolver.ResolveDetailed(context.Background(), req)
+	if err != nil || !partial {
+		t.Fatalf("first resolve = %+v partial=%v err=%v", first, partial, err)
+	}
+	if len(first) != 1 || first[0].SourceID != "fast:1" {
+		t.Fatalf("first options = %+v, want only fast", first)
+	}
+	if slow.callCount() != 1 {
+		t.Fatalf("slow calls = %d, want 1", slow.callCount())
+	}
+	// The shared deadline is not a source failure: the circuit stays closed.
+	if state, ok := tracker.Get(BalancerHealthID("rezka_adapter")); ok && state.Status != health.StatusOK {
+		t.Fatalf("timed-out balancer must not be degraded: %+v", state)
+	}
+
+	// Inside the grace window the cached partial is served without re-querying.
+	slow.setWarm()
+	second, partial, err := resolver.ResolveDetailed(context.Background(), req)
+	if err != nil || !partial || len(second) != 1 || slow.callCount() != 1 {
+		t.Fatalf("grace resolve = %+v partial=%v calls=%d err=%v", second, partial, slow.callCount(), err)
+	}
+
+	// After the grace window only the pending balancer is re-queried and its
+	// cached options are merged into the partial list.
+	now = now.Add(partialTopUpGrace + 100*time.Millisecond)
+	third, partial, err := resolver.ResolveDetailed(context.Background(), req)
+	if err != nil || partial {
+		t.Fatalf("top-up resolve = %+v partial=%v err=%v", third, partial, err)
+	}
+	if len(third) != 2 || slow.callCount() != 2 || fast.calls != 1 {
+		t.Fatalf("top-up options = %+v slow=%d fast=%d", third, slow.callCount(), fast.calls)
+	}
+	foundRezka := false
+	for _, opt := range third {
+		if opt.SourceID == "rezka_adapter:1" {
+			foundRezka = true
+		}
+	}
+	if !foundRezka {
+		t.Fatalf("top-up did not merge the recovered balancer: %+v", third)
+	}
+
+	// Once complete the entry is cached for the full TTL (no more re-queries).
+	now = now.Add(2 * time.Minute)
+	fourth, partial, err := resolver.ResolveDetailed(context.Background(), req)
+	if err != nil || partial || len(fourth) != 2 || slow.callCount() != 2 {
+		t.Fatalf("full-cache resolve = %+v partial=%v calls=%d err=%v", fourth, partial, slow.callCount(), err)
+	}
+}
+
+func TestResolverTopUpStaysPendingWhenSourceIsStillSlow(t *testing.T) {
+	slow := &toggleBalancer{id: "rezka_adapter", options: []StreamOption{{
+		SourceID: "rezka_adapter:1", SourceType: "hls", Title: "Rezka 1080p",
+		Quality: "1080p", PlayURL: "https://cdn.example/rezka.m3u8", HealthScore: 40,
+	}}}
+	fast := &fakeBalancer{id: "fast", options: []StreamOption{{
+		SourceID: "fast:1", SourceType: "hls", Title: "Fast option",
+		Quality: "720p", PlayURL: "https://cdn.example/fast.m3u8", HealthScore: 30,
+	}}}
+	resolver := NewResolver(nil, nil, 40*time.Millisecond).WithBalancers(slow, fast)
+	resolver.topUpBudget = 150 * time.Millisecond
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	resolver.now = func() time.Time { return now }
+	req := ResolveRequest{Title: "Матрица"}
+
+	if _, partial, err := resolver.ResolveDetailed(context.Background(), req); err != nil || !partial {
+		t.Fatalf("first resolve partial=%v err=%v", partial, err)
+	}
+	now = now.Add(partialTopUpGrace + 100*time.Millisecond)
+	started := time.Now()
+	second, partial, err := resolver.ResolveDetailed(context.Background(), req)
+	if err != nil || !partial || len(second) != 1 {
+		t.Fatalf("still-slow top-up = %+v partial=%v err=%v", second, partial, err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("top-up waited %v, must be bounded by the top-up budget", elapsed)
+	}
+	if slow.callCount() != 2 {
+		t.Fatalf("slow calls = %d, want 2 (initial + top-up)", slow.callCount())
+	}
+
+	// The source finally warms up: the next top-up completes the entry.
+	slow.setWarm()
+	now = now.Add(partialTopUpGrace + 100*time.Millisecond)
+	third, partial, err := resolver.ResolveDetailed(context.Background(), req)
+	if err != nil || partial || len(third) != 2 {
+		t.Fatalf("final top-up = %+v partial=%v err=%v", third, partial, err)
+	}
+}

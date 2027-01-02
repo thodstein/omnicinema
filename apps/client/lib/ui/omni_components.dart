@@ -9,6 +9,7 @@ import '../api/hub_models.dart';
 import '../core/app_config.dart';
 import 'ambient_background.dart';
 import 'design_tokens.dart';
+import 'hero_trailer.dart';
 import 'theme.dart';
 
 /// Uppercase accent label ("ПРЕМЬЕРА", "ТРЕНДЫ НЕДЕЛИ") with a short accent
@@ -280,6 +281,7 @@ class SpotlightHero extends StatefulWidget {
     this.autoAdvanceEnabled = true,
     this.autofocusPrimaryAction = false,
     this.tvOptimized,
+    this.trailer,
   });
 
   /// Slides to showcase; an empty list collapses to a zero-size box.
@@ -317,6 +319,15 @@ class SpotlightHero extends StatefulWidget {
   /// build variant decides ([AppConfig.isTvVariant]).
   final bool? tvOptimized;
 
+  /// Muted looping trailer preview shown above the backdrop for the active
+  /// slide once the backend is ready.
+  ///
+  /// The TV build ([AppConfig.isTvVariant] / [OmniTheme.lowPower] / [tvOptimized])
+  /// never touches this controller: the resolver is not called and the poster
+  /// stays untouched so the economy profile keeps its zero-animation and
+  /// zero-video-decode workload.
+  final HeroTrailerController? trailer;
+
   @override
   State<SpotlightHero> createState() => _SpotlightHeroState();
 }
@@ -335,11 +346,17 @@ class _SpotlightHeroState extends State<SpotlightHero> {
   /// Low-power TV rendering: static backdrop, no blur, no auto-advance.
   bool get _tvOptimized => widget.tvOptimized ?? AppConfig.isTvVariant;
 
+  /// Hard economy gate for the hero trailer: the TV build never starts a
+  /// second video decoder behind the carousel.
+  bool get _trailerBlocked =>
+      _tvOptimized || AppConfig.isTvVariant || OmniTheme.lowPower();
+
   @override
   void initState() {
     super.initState();
     _scheduleAutoAdvance();
     _scheduleInitialPlayFocus();
+    _syncTrailer();
   }
 
   @override
@@ -354,6 +371,15 @@ class _SpotlightHeroState extends State<SpotlightHero> {
         oldWidget.autofocusPrimaryAction != widget.autofocusPrimaryAction;
     if (slidesChanged || indexChanged || configChanged) {
       _scheduleAutoAdvance();
+    }
+    if (oldWidget.trailer != widget.trailer && oldWidget.trailer != null) {
+      unawaited(oldWidget.trailer!.selectCard(null));
+    }
+    if (slidesChanged ||
+        indexChanged ||
+        oldWidget.trailer != widget.trailer ||
+        oldWidget.tvOptimized != widget.tvOptimized) {
+      _syncTrailer();
     }
     // The hero can appear after the catalog has loaded: take the initial TV
     // focus when the first slide arrives and nothing else owns focus yet.
@@ -414,10 +440,25 @@ class _SpotlightHeroState extends State<SpotlightHero> {
     return false;
   }
 
+  /// Keeps the trailer controller in sync with the active slide.
+  ///
+  /// On the TV / low-power profile the selection is explicitly cleared and the
+  /// resolver is never invoked (hard gate, even if a controller was injected).
+  void _syncTrailer() {
+    final trailer = widget.trailer;
+    if (trailer == null) return;
+    if (_trailerBlocked || widget.slides.isEmpty) {
+      unawaited(trailer.selectCard(null));
+      return;
+    }
+    unawaited(trailer.selectCard(widget.slides[_currentIndex]));
+  }
+
   @override
   void dispose() {
     _autoTimer?.cancel();
     _autoTimer = null;
+    widget.trailer?.selectCard(null);
     _focusNode.dispose();
     _playFocusNode.dispose();
     super.dispose();
@@ -551,6 +592,35 @@ class _SpotlightHeroState extends State<SpotlightHero> {
                       ),
                     ),
                   ),
+                  if (!_trailerBlocked && widget.trailer != null)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ListenableBuilder(
+                          listenable: widget.trailer!,
+                          builder: (context, _) {
+                            final trailer = widget.trailer;
+                            if (trailer == null ||
+                                !trailer.hasActiveTrailerFor(card.id)) {
+                              return const SizedBox.shrink();
+                            }
+                            return KeyedSubtree(
+                              key: const ValueKey<String>(
+                                'hero-trailer-surface',
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(
+                                  OmniTheme.heroRadius,
+                                ),
+                                child: _HeroTrailerFade(
+                                  animate: !_tvOptimized,
+                                  child: trailer.buildSurface(context),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
                   const IgnorePointer(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
@@ -824,6 +894,27 @@ class _SpotlightHeroState extends State<SpotlightHero> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Subtle fade-in of the muted hero trailer over the poster backdrop.
+class _HeroTrailerFade extends StatelessWidget {
+  const _HeroTrailerFade({required this.animate, required this.child});
+
+  final bool animate;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!animate) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeOut,
+      builder: (context, opacity, child) =>
+          Opacity(opacity: opacity, child: child),
+      child: child,
     );
   }
 }
@@ -1159,13 +1250,15 @@ class ContinueWatchingCard extends StatelessWidget {
                               border: Border.all(
                                 color: Colors.white.withValues(alpha: 0.36),
                               ),
-                              boxShadow: const <BoxShadow>[
-                                BoxShadow(
-                                  color: Color(0x80000000),
-                                  blurRadius: 12,
-                                  offset: Offset(0, 4),
-                                ),
-                              ],
+                              boxShadow: OmniTheme.lowPower()
+                                  ? const <BoxShadow>[]
+                                  : const <BoxShadow>[
+                                      BoxShadow(
+                                        color: Color(0x80000000),
+                                        blurRadius: 12,
+                                        offset: Offset(0, 4),
+                                      ),
+                                    ],
                             ),
                             child: Icon(
                               Icons.play_arrow_rounded,

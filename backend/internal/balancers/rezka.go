@@ -21,18 +21,23 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/thodstein/omnicinema/backend/internal/release"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 )
 
-// Rezka is a balancer adapter for HDrezka/Rezka HTML pages and the
-// /ajax/get_cdn_series/ endpoint (verified against lampac-nextgen Rezka module
-// and the HDrezka Android app v2.2.5 HTTP profile). base_url, mirrors,
-// app_headers_hosts, login_env/password_env and cookie env are declarative.
+// Rezka is a balancer adapter for HDrezka/Rezka: the community JSON proxy
+// (AhueRezka workers keyed by Kinopoisk id, the free 1080p path), the direct
+// site flow (HTML pages + /ajax/get_cdn_series/, Premium account) and the
+// declarative manifest fields (base_url, mirrors, worker_*, app_headers_hosts,
+// login_env/password_env, cookie env).
 type Rezka struct {
 	id              string
 	baseURL         []string
+	workerBases     []string
+	workerKPBases   []string
+	workerReferer   string
 	cookie          string
 	loginName       string
 	loginPassword   string
@@ -48,12 +53,51 @@ type Rezka struct {
 
 	loginMu  sync.Mutex
 	loggedIn map[string]bool
+
+	// Community-proxy (worker) caches. The worker scrapes HDRezka on demand
+	// (a movie chain takes 5–7 s), so every response is cached and the chain
+	// runs detached from the 4.5 s resolve deadline: the first resolve returns
+	// partial, the background chain finishes seconds later and the client's
+	// top-up resolve is served from these caches.
+	workerMu       sync.Mutex
+	workerHTTP     map[string]rezkaWorkerHTTPEntry
+	workerOptions  map[string]rezkaWorkerOptionsEntry
+	workerInflight map[string]*rezkaWorkerCall
 }
+
+type rezkaWorkerHTTPEntry struct {
+	body    []byte
+	expires time.Time
+}
+
+type rezkaWorkerOptionsEntry struct {
+	options []streams.StreamOption
+	expires time.Time
+}
+
+type rezkaWorkerCall struct {
+	done    chan struct{}
+	options []streams.StreamOption
+	err     error
+}
+
+const (
+	rezkaWorkerSearchTTL    = 30 * time.Minute
+	rezkaWorkerStreamTTL    = 5 * time.Minute
+	rezkaWorkerOptionsTTL   = 10 * time.Minute
+	rezkaWorkerChainTimeout = 40 * time.Second
+	rezkaWorkerMaxEntries   = 256
+)
 
 // RezkaOptions declares the manifest-driven Rezka configuration.
 type RezkaOptions struct {
 	BaseURL         string
 	Mirrors         []string
+	WorkerBaseURL   string
+	WorkerMirrors   []string
+	WorkerKPBaseURL string
+	WorkerKPMirrors []string
+	WorkerReferer   string
 	Cookie          string
 	Login           string
 	Password        string
@@ -88,8 +132,47 @@ func NewRezkaWithOptions(opts RezkaOptions) *Rezka {
 		cloned.Jar = jar
 		httpClient = &cloned
 	}
+	bases := cleanRezkaBases(opts.BaseURL, opts.Mirrors)
+	base := ""
+	if len(bases) > 0 {
+		base = bases[0]
+	}
+	// Redirect guard: upstream redirects must never reach local/private hosts.
+	httpClient = newRedirectValidatingClient(httpClient, base)
+	adapter := &Rezka{
+		id:              id,
+		baseURL:         bases,
+		workerBases:     cleanRezkaBases(opts.WorkerBaseURL, opts.WorkerMirrors),
+		workerKPBases:   cleanRezkaBases(opts.WorkerKPBaseURL, opts.WorkerKPMirrors),
+		workerReferer:   strings.TrimSpace(opts.WorkerReferer),
+		cookie:          strings.TrimSpace(opts.Cookie),
+		loginName:       strings.TrimSpace(opts.Login),
+		loginPassword:   strings.TrimSpace(opts.Password),
+		appHeadersHosts: normalizeRezkaHosts(opts.AppHeadersHosts),
+		http:            httpClient,
+		loggedIn:        map[string]bool{},
+		workerHTTP:      map[string]rezkaWorkerHTTPEntry{},
+		workerOptions:   map[string]rezkaWorkerOptionsEntry{},
+		workerInflight:  map[string]*rezkaWorkerCall{},
+	}
+	// Prefer an APK-header mirror first when configured: the plain web hosts
+	// are usually the login portal for anonymous clients.
+	if adapter.preferredBase == 0 {
+		for i, base := range bases {
+			if adapter.isAppHost(hostFromBase(base)) {
+				adapter.preferredBase = i
+				break
+			}
+		}
+	}
+	return adapter
+}
+
+// cleanRezkaBases normalises the primary base URL and its mirrors into an
+// ordered, de-duplicated, slash-free list.
+func cleanRezkaBases(primary string, mirrors []string) []string {
 	var bases []string
-	for _, candidate := range append([]string{opts.BaseURL}, opts.Mirrors...) {
+	for _, candidate := range append([]string{primary}, mirrors...) {
 		trimmed := strings.TrimRight(strings.TrimSpace(candidate), "/")
 		if trimmed == "" {
 			continue
@@ -105,33 +188,7 @@ func NewRezkaWithOptions(opts RezkaOptions) *Rezka {
 			bases = append(bases, trimmed)
 		}
 	}
-	base := ""
-	if len(bases) > 0 {
-		base = bases[0]
-	}
-	// Redirect guard: upstream redirects must never reach local/private hosts.
-	httpClient = newRedirectValidatingClient(httpClient, base)
-	adapter := &Rezka{
-		id:              id,
-		baseURL:         bases,
-		cookie:          strings.TrimSpace(opts.Cookie),
-		loginName:       strings.TrimSpace(opts.Login),
-		loginPassword:   strings.TrimSpace(opts.Password),
-		appHeadersHosts: normalizeRezkaHosts(opts.AppHeadersHosts),
-		http:            httpClient,
-		loggedIn:        map[string]bool{},
-	}
-	// Prefer an APK-header mirror first when configured: the plain web hosts
-	// are usually the login portal for anonymous clients.
-	if adapter.preferredBase == 0 {
-		for i, base := range bases {
-			if adapter.isAppHost(hostFromBase(base)) {
-				adapter.preferredBase = i
-				break
-			}
-		}
-	}
-	return adapter
+	return bases
 }
 
 // NewRezka keeps the legacy constructor used by existing callers/tests.
@@ -172,8 +229,51 @@ type rezkaSearchItem struct {
 	Year  int
 }
 
-// SearchRequest implements streams.RequestBalancer.
+// SearchRequest implements streams.RequestBalancer. When the manifest declares
+// the community Rezka JSON proxy (worker_*), it is tried first: it serves the
+// real 360p–1080p streams without an account. Otherwise, or when the proxy
+// fails, the direct site flow runs (account login; premium-locked titles are
+// reported as ErrNoMatch with the reason).
 func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) ([]streams.StreamOption, error) {
+	if len(r.baseURL) == 0 && len(r.workerBases) == 0 {
+		return nil, fmt.Errorf("rezka: base_url не задан в манифесте")
+	}
+	var proxyErr error
+	if len(r.workerBases) > 0 {
+		options, err := r.resolveWorker(ctx, req)
+		if err == nil && len(options) > 0 {
+			return options, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil {
+			err = fmt.Errorf("rezka: прокси не вернул потоков: %w", streams.ErrNoMatch)
+		}
+		proxyErr = err
+	}
+	if len(r.baseURL) == 0 {
+		return nil, proxyErr
+	}
+	options, err := r.resolveDirect(ctx, req)
+	if err == nil && len(options) > 0 {
+		return options, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err == nil {
+		err = fmt.Errorf("rezka: нет валидных ссылок потоков: %w", streams.ErrNoMatch)
+	}
+	if proxyErr != nil {
+		return nil, errors.Join(proxyErr, err)
+	}
+	return nil, err
+}
+
+// resolveDirect scrapes the Rezka site: live search, title page (login via
+// REZKA_LOGIN/REZKA_PASSWORD when required) and /ajax/get_cdn_series/.
+func (r *Rezka) resolveDirect(ctx context.Context, req streams.ResolveRequest) ([]streams.StreamOption, error) {
 	if len(r.baseURL) == 0 {
 		return nil, fmt.Errorf("rezka: base_url не задан в манифесте")
 	}
@@ -195,6 +295,13 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 		return nil, fmt.Errorf("rezka: страница HTTP %d", pageStatus)
 	}
 	page := pageHTML
+	// HDrezka renders "Перейти на Premium" instead of the player for accounts
+	// without a subscription and redirects premium-only series to /premium/.
+	// The AJAX endpoint still answers with a ~60s preview clip in that case,
+	// so the lock must be detected on the page itself.
+	if isRezkaPremiumLocked(page) {
+		return nil, fmt.Errorf("rezka: контент доступен только с подпиской HDrezka Premium: %w", streams.ErrNoMatch)
+	}
 	pageURL := ajaxBasePath(pageBase, pagePath)
 	itemID := firstMatch(reRezkaItemID, item.Href)
 	if itemID == "" {
@@ -203,17 +310,28 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 	if itemID == "" {
 		return nil, fmt.Errorf("rezka: не удалось определить id фильма")
 	}
+	initCall, hasInitCall := parseRezkaInitCall(page)
 	translators := parseRezkaTranslators(page)
-	defaultTranslator := firstMatch(reRezkaInitTranslator, page)
-	translatorID, translatorName := pickRezkaTranslator(translators, defaultTranslator, req.PreferredStudio)
-	if translatorID == "" {
+	defaultTranslator := ""
+	if hasInitCall && len(initCall.Args) > 1 {
+		defaultTranslator = leadingDigits(initCall.Args[1])
+	}
+	if defaultTranslator == "" {
+		defaultTranslator = firstMatch(reRezkaInitTranslator, page)
+	}
+	translator, ok := pickRezkaTranslator(translators, defaultTranslator, req.PreferredStudio)
+	if !ok || translator.ID == "" {
 		return nil, fmt.Errorf("rezka: не найдена озвучка")
 	}
+	translatorID, translatorName := translator.ID, translator.Name
 	episodes := parseRezkaEpisodes(page)
-	isSeries := len(episodes) > 0 || strings.Contains(page, "data-season_id=")
+	isSeries := len(episodes) > 0 || hasInitCall && initCall.Script == "Series" || strings.Contains(page, "data-season_id=")
 	var season, episode int
 	action := "get_movie"
 	if isSeries {
+		if len(episodes) == 0 {
+			episodes = initCallEpisode(initCall)
+		}
 		if len(episodes) == 0 {
 			return nil, fmt.Errorf("rezka: серии не найдены")
 		}
@@ -233,9 +351,9 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 		favs = randomUUIDv4()
 	}
 	if action == "get_movie" {
-		form.Set("is_camrip", "0")
-		form.Set("is_ads", "0")
-		form.Set("is_director", "0")
+		form.Set("is_camrip", rezkaFlagValue(translator.Camrip))
+		form.Set("is_ads", rezkaFlagValue(translator.Ads))
+		form.Set("is_director", rezkaFlagValue(translator.Director))
 		form.Set("favs", favs)
 	} else {
 		form.Set("season", strconv.Itoa(season))
@@ -244,42 +362,69 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 	}
 	form.Set("action", action)
 	ajaxPath := fmt.Sprintf("/ajax/get_cdn_series/?t=%d101", time.Now().Unix())
+	var links []rezkaLink
+	var ajaxErr error
+	var subtitle string
+	var decodedStreams string
 	_, body, status, err := r.request(ctx, http.MethodPost, ajaxPath, form, pageURL, true)
-	if err != nil {
-		return nil, err
-	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("rezka: ajax HTTP %d", status)
-	}
-	var payload struct {
-		Success  json.RawMessage `json:"success"`
-		Message  string          `json:"message"`
-		URL      json.RawMessage `json:"url"`
-		Subtitle json.RawMessage `json:"subtitle"`
-	}
-	if err := json.Unmarshal([]byte(body), &payload); err != nil {
-		return nil, fmt.Errorf("rezka: разбор ajax: %w", err)
-	}
-	var encoded string
-	if len(payload.URL) > 0 {
-		_ = json.Unmarshal(payload.URL, &encoded)
-	}
-	subtitle := ""
-	if len(payload.Subtitle) > 0 {
-		_ = json.Unmarshal(payload.Subtitle, &subtitle)
-	}
-	if strings.TrimSpace(encoded) == "" || strings.Contains(strings.ToLower(encoded), "false") {
-		if message := sanitizeRezkaMessage(payload.Message); message != "" {
-			return nil, fmt.Errorf("rezka: ajax: %s", message)
+	switch {
+	case err != nil:
+		ajaxErr = err
+	case status < 200 || status >= 300:
+		ajaxErr = fmt.Errorf("rezka: ajax HTTP %d", status)
+	default:
+		var payload struct {
+			Success  json.RawMessage `json:"success"`
+			Message  string          `json:"message"`
+			URL      json.RawMessage `json:"url"`
+			Subtitle json.RawMessage `json:"subtitle"`
 		}
-		return nil, fmt.Errorf("rezka: ajax не вернул ссылку на поток")
+		if err := json.Unmarshal([]byte(body), &payload); err != nil {
+			ajaxErr = fmt.Errorf("rezka: разбор ajax: %w", err)
+		} else {
+			var encoded string
+			if len(payload.URL) > 0 {
+				_ = json.Unmarshal(payload.URL, &encoded)
+			}
+			if len(payload.Subtitle) > 0 {
+				_ = json.Unmarshal(payload.Subtitle, &subtitle)
+			}
+			if strings.TrimSpace(encoded) == "" || strings.Contains(strings.ToLower(encoded), "false") {
+				if message := sanitizeRezkaMessage(payload.Message); message != "" {
+					ajaxErr = fmt.Errorf("rezka: ajax: %s", message)
+				} else {
+					ajaxErr = fmt.Errorf("rezka: ajax не вернул ссылку на поток")
+				}
+			} else {
+				decodedStreams = decodeRezkaStream(encoded)
+				links = parseRezkaLinks(decodedStreams)
+			}
+		}
 	}
-	decoded := decodeRezkaStream(encoded)
-	links := parseRezkaLinks(decoded)
+	// When the AJAX endpoint fails or returns nothing, the page player config
+	// (sof.tv.initCDN*Events) still carries the streams for the page's default
+	// translator — the same fallback hdrezka-api uses ("streams" or legacy
+	// "url"). It is only valid for the default translator because the page
+	// config is rendered for it.
+	if len(links) == 0 && hasInitCall && defaultTranslator != "" && translatorID == defaultTranslator {
+		if streamsText := initCall.streamsText(); strings.TrimSpace(streamsText) != "" {
+			if pageLinks := parseRezkaLinks(streamsText); len(pageLinks) > 0 {
+				links = pageLinks
+				decodedStreams = streamsText
+				ajaxErr = nil
+				if subtitle == "" {
+					subtitle = initCall.Subtitle
+				}
+			}
+		}
+	}
 	if len(links) == 0 {
+		if ajaxErr != nil {
+			return nil, ajaxErr
+		}
 		return nil, fmt.Errorf("rezka: не найдены качества потока")
 	}
-	hasSubs := strings.Contains(subtitle, ".vtt") || strings.Contains(decoded, ".vtt")
+	hasSubs := strings.Contains(subtitle, ".vtt") || strings.Contains(decodedStreams, ".vtt")
 	baseTitle := item.Title
 	if episode > 0 {
 		baseTitle += fmt.Sprintf(" — сезон %d, серия %d", season, episode)
@@ -299,9 +444,22 @@ func (r *Rezka) SearchRequest(ctx context.Context, req streams.ResolveRequest) (
 			sourceID += fmt.Sprintf(":s%d:e%d", season, episode)
 		}
 		sourceID += ":" + link.quality
-		if opt, ok := option(r.id, sourceID, baseTitle, link.quality, link.url, translatorName, hasSubs); ok {
-			options = append(options, opt)
+		if slug := rezkaLabelSlug(link.label); slug != "" && !strings.EqualFold(slug, link.quality) {
+			sourceID += ":" + slug
 		}
+		opt, ok := option(r.id, sourceID, baseTitle, link.quality, link.url, translatorName, hasSubs)
+		if !ok {
+			continue
+		}
+		for _, fallback := range link.fallbacks {
+			if !isPlayableURL(fallback) {
+				continue
+			}
+			if validatedFallback, fallbackErr := validateEmbedURL(fallback, r.primaryBase()); fallbackErr == nil {
+				opt.FallbackURLs = append(opt.FallbackURLs, validatedFallback)
+			}
+		}
+		options = append(options, opt)
 	}
 	if len(options) == 0 {
 		return nil, fmt.Errorf("rezka: нет валидных ссылок потоков")
@@ -594,6 +752,51 @@ func isRezkaSessionExpired(body string) bool {
 		strings.Contains(lower, "session has expired")
 }
 
+var (
+	reRezkaPremiumTitle = regexp.MustCompile(`(?is)<title>[^<]*HDrezka\s+Premium[^<]*</title>`)
+	reRezkaScriptBlock  = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+	reRezkaStyleBlock   = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
+	reRezkaCommentBlock = regexp.MustCompile(`(?s)<!--.*?-->`)
+	reRezkaHiddenAttr   = regexp.MustCompile(`(?i)(?:^|\s)hidden(?:\s|=|>)`)
+	// The premium overlay marker must be the value of an id/class attribute
+	// (never a CSS selector, data attribute or plain text mention).
+	reRezkaPremiumHolder = regexp.MustCompile(`(?i)(?:^|\s)(?:id|class)\s*=\s*(?:"[^"]*b-post__prem_holder[^"]*"|'[^']*b-post__prem_holder[^']*')`)
+)
+
+// isRezkaPremiumLocked reports whether the response tells that the current
+// account cannot watch the title without a paid subscription. Two shapes occur
+// on the live site: premium-only series answer with the /premium/ catalog page
+// (title "HDrezka Premium — …"), while movie pages render the "Перейти на
+// Premium" overlay (#b-post__prem_holder) over the player for free accounts.
+// The overlay is only taken into account when its opening tag is actually
+// visible: scripts, styles and comments are stripped, the whole opening tag is
+// inspected (any attribute order/quotes), and a hidden attribute or
+// display:none/visibility:hidden style (seen for accounts that may watch)
+// never locks the title.
+func isRezkaPremiumLocked(page string) bool {
+	if reRezkaPremiumTitle.MatchString(page) {
+		return true
+	}
+	cleaned := reRezkaScriptBlock.ReplaceAllString(page, " ")
+	cleaned = reRezkaStyleBlock.ReplaceAllString(cleaned, " ")
+	cleaned = reRezkaCommentBlock.ReplaceAllString(cleaned, " ")
+	loc := reRezkaPremiumHolder.FindStringIndex(cleaned)
+	if loc == nil {
+		return false
+	}
+	tagStart := strings.LastIndexByte(cleaned[:loc[0]], '<')
+	tagEnd := strings.IndexByte(cleaned[loc[0]:], '>')
+	if tagStart < 0 || tagEnd < 0 {
+		return false
+	}
+	tag := strings.ToLower(cleaned[tagStart : loc[0]+tagEnd+1])
+	if reRezkaHiddenAttr.MatchString(tag) {
+		return false
+	}
+	compact := strings.Join(strings.Fields(tag), "")
+	return !strings.Contains(compact, "display:none") && !strings.Contains(compact, "visibility:hidden")
+}
+
 func ajaxBasePath(base, path string) string {
 	base = strings.TrimRight(base, "/")
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
@@ -620,7 +823,9 @@ var (
 	reRezkaSearchHrefAbsolute = regexp.MustCompile(`href="(https?://[^"]+)"[^>]*>([^<]+)</a>`)
 	reRezkaYear               = regexp.MustCompile(`>((?:19|20)\d{2})<`)
 	reRezkaTranslator         = regexp.MustCompile(`<[a-z]+[^>]*data-translator_id="(\d+)"[^>]*>([^<]+)`)
+	reRezkaTranslatorFlag     = regexp.MustCompile(`data-(camrip|ads|director)="([01])"`)
 	reRezkaInitTranslator     = regexp.MustCompile(`initCDNSeriesEvents\(\d+,\s*(\d+),`)
+	reRezkaInitCall           = regexp.MustCompile(`sof\.tv\.initCDN(Movies|Series)Events\(`)
 	reRezkaEpisodeTag         = regexp.MustCompile(`(?s)<[^>]*data-season_id="\d+"[^>]*>`)
 	reRezkaAttrSeason         = regexp.MustCompile(`data-season_id="(\d+)"`)
 	reRezkaAttrEpisode        = regexp.MustCompile(`data-episode_id="(\d+)"`)
@@ -747,9 +952,15 @@ func parseRezkaSearch(html string) []rezkaSearchItem {
 	return out
 }
 
+// rezkaTranslator is a dub/voice entry from the page translator list. The
+// camrip/ads/director flags travel with it: the site expects them echoed in
+// the get_cdn_series form (a director's cut or a camrip dub needs its flag).
 type rezkaTranslator struct {
-	ID   string
-	Name string
+	ID       string
+	Name     string
+	Camrip   string
+	Ads      string
+	Director string
 }
 
 func parseRezkaTranslators(page string) []rezkaTranslator {
@@ -766,34 +977,53 @@ func parseRezkaTranslators(page string) []rezkaTranslator {
 			continue
 		}
 		seen[id] = true
-		out = append(out, rezkaTranslator{ID: id, Name: name})
+		translator := rezkaTranslator{ID: id, Name: name}
+		for _, flag := range reRezkaTranslatorFlag.FindAllStringSubmatch(full, -1) {
+			switch flag[1] {
+			case "camrip":
+				translator.Camrip = flag[2]
+			case "ads":
+				translator.Ads = flag[2]
+			case "director":
+				translator.Director = flag[2]
+			}
+		}
+		out = append(out, translator)
 	}
 	return out
 }
 
-func pickRezkaTranslator(translators []rezkaTranslator, defaultID, preferredStudio string) (string, string) {
+// rezkaFlagValue normalises an echo flag from the translator markup ("0"/"1").
+func rezkaFlagValue(raw string) string {
+	if strings.TrimSpace(raw) == "1" {
+		return "1"
+	}
+	return "0"
+}
+
+func pickRezkaTranslator(translators []rezkaTranslator, defaultID, preferredStudio string) (rezkaTranslator, bool) {
 	preferred := release.NormalizeStudio(preferredStudio)
 	if preferred != "" {
 		for _, tr := range translators {
 			if release.NormalizeStudio(tr.Name) == preferred {
-				return tr.ID, tr.Name
+				return tr, true
 			}
 		}
 	}
 	if defaultID != "" {
 		for _, tr := range translators {
 			if tr.ID == defaultID {
-				return tr.ID, tr.Name
+				return tr, true
 			}
 		}
 	}
 	if len(translators) > 0 {
-		return translators[0].ID, translators[0].Name
+		return translators[0], true
 	}
 	if defaultID != "" {
-		return defaultID, ""
+		return rezkaTranslator{ID: defaultID}, true
 	}
-	return "", ""
+	return rezkaTranslator{}, false
 }
 
 type rezkaEpisode struct {
@@ -862,8 +1092,10 @@ func pickRezkaEpisode(episodes []rezkaEpisode, req streams.ResolveRequest) (int,
 }
 
 type rezkaLink struct {
-	quality string
-	url     string
+	quality   string
+	label     string
+	url       string
+	fallbacks []string
 }
 
 var (
@@ -871,12 +1103,23 @@ var (
 	reRezkaLinkURL   = regexp.MustCompile(`https?://[^\[\n\r, ]+`)
 )
 
+// parseRezkaLinks extracts quality → stream URL entries from the decoded
+// streams text. Legacy pages carry a base64 blob ("#h...//_//...") that
+// decodeRezkaStream unwraps; current rezka.fi/hdrezka.me pages return plain text
+// like `[360p]https://…/x.mp4:hls:manifest.m3u8 or https://…/x.mp4,[480p]…`
+// where premium labels wrap the quality in HTML (<span
+// class="pjs-prem-quality">1080p Ultra<img …></span>). Every entry may list
+// several mirror/format URLs separated by " or "; the progressive MP4 wins as
+// play_url and the rest are kept as fallback_urls for the client.
+//
+// The site repeats the very same file URL under every quality label (360p …
+// 1080p Ultra): entries that resolve to the same play URL are collapsed into
+// one link that keeps the highest label of the group.
 func parseRezkaLinks(decoded string) []rezkaLink {
 	var out []rezkaLink
-	seen := map[string]bool{}
+	byURL := map[string]int{}
 	for _, match := range reRezkaLinkEntry.FindAllStringSubmatch(decoded, -1) {
-		label := strings.TrimSpace(match[1])
-		value := match[2]
+		label := stripRezkaLabelTags(match[1])
 		if strings.Contains(label, "mp4") || strings.Contains(label, "hls") || strings.Contains(label, "dash") {
 			continue
 		}
@@ -887,21 +1130,280 @@ func parseRezkaLinks(decoded string) []rezkaLink {
 				continue
 			}
 		}
-		urlMatch := reRezkaLinkURL.FindString(value)
-		if urlMatch == "" {
+		urls := parseRezkaEntryURLs(match[2])
+		if len(urls) == 0 {
 			continue
 		}
-		if idx := strings.Index(urlMatch, " or "); idx >= 0 {
-			urlMatch = urlMatch[:idx]
+		primary := urls[0]
+		for _, candidate := range urls {
+			if !isRezkaHLSVariant(candidate) {
+				primary = candidate
+				break
+			}
 		}
-		urlMatch = strings.TrimSpace(strings.Trim(urlMatch, `"'`))
-		if !isPlayableURL(urlMatch) || seen[urlMatch] {
+		if !isPlayableURL(primary) {
 			continue
 		}
-		seen[urlMatch] = true
-		out = append(out, rezkaLink{quality: quality, url: urlMatch})
+		var fallbacks []string
+		for _, candidate := range urls {
+			if candidate == primary || !isPlayableURL(candidate) {
+				continue
+			}
+			fallbacks = append(fallbacks, candidate)
+		}
+		if idx, ok := byURL[primary]; ok {
+			if rezkaLabelRank(label) > rezkaLabelRank(out[idx].label) {
+				out[idx].quality = quality
+				out[idx].label = label
+			}
+			out[idx].fallbacks = mergeRezkaFallbacks(out[idx].fallbacks, fallbacks)
+			continue
+		}
+		byURL[primary] = len(out)
+		out = append(out, rezkaLink{quality: quality, label: label, url: primary, fallbacks: fallbacks})
 	}
 	return out
+}
+
+// rezkaLabelRank orders the quality labels of the same file: the resolution in
+// the label, "4K"/"2K" aliases, and a bonus for the premium "Ultra" mark so
+// "[1080p Ultra]" wins over plain "[1080p]".
+func rezkaLabelRank(label string) int {
+	lower := strings.ToLower(strings.TrimSpace(label))
+	rank := 0
+	if match := qualityDigitsRe.FindStringSubmatch(lower); len(match) == 2 {
+		rank, _ = strconv.Atoi(match[1])
+	}
+	switch {
+	case strings.Contains(lower, "4k") || strings.Contains(lower, "2160"):
+		if rank < 2160 {
+			rank = 2160
+		}
+	case strings.Contains(lower, "2k") || strings.Contains(lower, "1440"):
+		if rank < 1440 {
+			rank = 1440
+		}
+	}
+	if strings.Contains(lower, "ultra") {
+		rank += 100
+	}
+	return rank
+}
+
+func mergeRezkaFallbacks(existing, extra []string) []string {
+	if len(extra) == 0 {
+		return existing
+	}
+	seen := make(map[string]bool, len(existing))
+	for _, url := range existing {
+		seen[url] = true
+	}
+	for _, url := range extra {
+		if seen[url] {
+			continue
+		}
+		seen[url] = true
+		existing = append(existing, url)
+	}
+	return existing
+}
+
+func isRezkaHLSVariant(rawURL string) bool {
+	return strings.Contains(strings.ToLower(rawURL), ":hls:manifest.m3u8")
+}
+
+// parseRezkaEntryURLs splits the value part of a streams entry into candidate
+// URLs (" or "-separated), stripping HTML tags left by premium labels.
+func parseRezkaEntryURLs(value string) []string {
+	value = stripRezkaLabelTags(value)
+	var out []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(value, " or ") {
+		part = strings.TrimSpace(strings.Trim(part, `"'`))
+		if part == "" {
+			continue
+		}
+		if match := reRezkaLinkURL.FindString(part); match != "" {
+			part = match
+		}
+		part = strings.TrimSpace(strings.Trim(part, `"'`))
+		if !isPlayableURL(part) || seen[part] {
+			continue
+		}
+		seen[part] = true
+		out = append(out, part)
+	}
+	return out
+}
+
+func stripRezkaLabelTags(raw string) string {
+	raw = strings.ReplaceAll(raw, `\/`, "/")
+	raw = strings.ReplaceAll(raw, `\"`, `"`)
+	if strings.Contains(raw, "<") {
+		raw = reRezkaTagStrip.ReplaceAllString(raw, " ")
+	}
+	return strings.Join(strings.Fields(html.UnescapeString(raw)), " ")
+}
+
+// rezkaInitCall is the sof.tv.initCDNMoviesEvents/initCDNSeriesEvents call
+// embedded in a Rezka title page. Current mirrors (hdrezka.me) insert an
+// extra is_fullmode flag before the player JSON config, so the JSON object is
+// located by balanced braces instead of a fixed argument list: Movies args are
+// (id, translator_id, is_camrip, is_ads, is_director, host, is_logged,
+// is_fullmode, {config}); Series args are (id, translator_id, season, episode,
+// url, host, is_logged, is_fullmode, {config}).
+type rezkaInitCall struct {
+	Script   string // "Movies" or "Series"
+	Args     []string
+	Streams  string
+	URL      string
+	Subtitle string
+}
+
+// streamsText returns the page player streams text ("streams" or the legacy
+// "url" field) ready for parseRezkaLinks.
+func (c rezkaInitCall) streamsText() string {
+	if strings.TrimSpace(c.Streams) != "" {
+		return decodeRezkaStream(c.Streams)
+	}
+	return decodeRezkaStream(c.URL)
+}
+
+// initCallEpisode returns a single-episode fallback parsed from the
+// initCDNSeriesEvents arguments when the page markup has no episode list.
+func initCallEpisode(call rezkaInitCall) []rezkaEpisode {
+	if call.Script != "Series" || len(call.Args) < 4 {
+		return nil
+	}
+	season, _ := strconv.Atoi(leadingDigits(call.Args[2]))
+	episode, _ := strconv.Atoi(leadingDigits(call.Args[3]))
+	if season <= 0 || episode <= 0 {
+		return nil
+	}
+	return []rezkaEpisode{{Season: season, Episode: episode}}
+}
+
+func parseRezkaInitCall(page string) (rezkaInitCall, bool) {
+	loc := reRezkaInitCall.FindStringSubmatchIndex(page)
+	if loc == nil {
+		return rezkaInitCall{}, false
+	}
+	call := rezkaInitCall{Script: page[loc[2]:loc[3]]}
+	rest := page[loc[1]:]
+	brace := strings.IndexByte(rest, '{')
+	if brace < 0 {
+		return rezkaInitCall{}, false
+	}
+	call.Args = splitRezkaArgs(rest[:brace])
+	end := jsonObjectEnd(rest, brace)
+	if end < 0 {
+		return rezkaInitCall{}, false
+	}
+	var cfg struct {
+		Streams  string          `json:"streams"`
+		URL      json.RawMessage `json:"url"`
+		Subtitle json.RawMessage `json:"subtitle"`
+	}
+	if err := json.Unmarshal([]byte(rest[brace:end]), &cfg); err != nil {
+		return rezkaInitCall{}, false
+	}
+	call.Streams = cfg.Streams
+	if len(cfg.URL) > 0 {
+		var legacy string
+		if json.Unmarshal(cfg.URL, &legacy) == nil {
+			call.URL = legacy
+		}
+	}
+	if len(cfg.Subtitle) > 0 {
+		var subtitle string
+		if json.Unmarshal(cfg.Subtitle, &subtitle) == nil {
+			call.Subtitle = subtitle
+		}
+	}
+	return call, true
+}
+
+func splitRezkaArgs(raw string) []string {
+	var args []string
+	var current strings.Builder
+	inQuote := false
+	for _, r := range raw {
+		switch {
+		case r == '\'':
+			inQuote = !inQuote
+			current.WriteRune(r)
+		case r == ',' && !inQuote:
+			args = append(args, strings.TrimSpace(current.String()))
+			current.Reset()
+		default:
+			current.WriteRune(r)
+		}
+	}
+	if trimmed := strings.TrimSpace(current.String()); trimmed != "" {
+		args = append(args, trimmed)
+	}
+	return args
+}
+
+// jsonObjectEnd returns the index right after the balanced JSON object that
+// starts at start in s, or -1 when the object is not terminated.
+func jsonObjectEnd(s string, start int) int {
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case ch == '\\':
+				escaped = true
+			case ch == '"':
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+func leadingDigits(raw string) string {
+	raw = strings.TrimSpace(raw)
+	end := 0
+	for end < len(raw) && raw[end] >= '0' && raw[end] <= '9' {
+		end++
+	}
+	return raw[:end]
+}
+
+func rezkaLabelSlug(label string) string {
+	label = strings.ToLower(strings.TrimSpace(label))
+	var b strings.Builder
+	dash := false
+	for _, r := range label {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			dash = false
+			b.WriteRune(r)
+			continue
+		}
+		dash = true
+	}
+	return b.String()
 }
 
 var (
@@ -1491,6 +1993,669 @@ func (r *Rezka) fetchWithAnubis(ctx context.Context, base, method, target string
 		return status, data, solveErr
 	}
 	return r.doRequest(ctx, method, target, form, referer, xhr)
+}
+
+// ---------------------------------------------------------------------------
+// Community Rezka JSON proxy (AhueRezka workers)
+// ---------------------------------------------------------------------------
+
+type rezkaWorkerTranslator struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type rezkaWorkerInfo struct {
+	Translators       []rezkaWorkerTranslator `json:"translators"`
+	DefaultTranslator string                  `json:"defaultTranslator"`
+	HasSeasons        bool                    `json:"hasSeasons"`
+}
+
+type rezkaWorkerEpisode struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+}
+
+type rezkaWorkerEpisodes struct {
+	Seasons []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	} `json:"seasons"`
+	Episodes map[string][]rezkaWorkerEpisode `json:"episodes"`
+}
+
+type rezkaWorkerStream struct {
+	Stream     string          `json:"stream"`
+	Thumbnails string          `json:"thumbnails"`
+	Subtitle   json.RawMessage `json:"subtitle"`
+	Error      string          `json:"error"`
+}
+
+type rezkaWorkerFilm struct {
+	FilmID int64  `json:"filmId"`
+	NameRu string `json:"nameRu"`
+	NameEn string `json:"nameEn"`
+	Year   string `json:"year"`
+}
+
+// resolveWorker resolves a title through the community HDRezka JSON proxy.
+//
+// The worker chain (Kinopoisk id -> /info -> /episodes -> stream) takes 5–7 s
+// on a real network, longer than the 4.5 s resolve deadline, so the chain runs
+// once per request key, detached from the caller's deadline, and its result is
+// cached. SearchRequest waits for the chain only while the caller's context is
+// alive: a cutoff returns ctx.Err() (the resolver reports a partial result)
+// while the chain finishes in the background, and the follow-up top-up request
+// is answered from the cache.
+func (r *Rezka) resolveWorker(ctx context.Context, req streams.ResolveRequest) ([]streams.StreamOption, error) {
+	key := rezkaWorkerKey(req)
+	if cached, ok := r.cachedWorkerOptions(key); ok {
+		return cached, nil
+	}
+	call := r.startWorkerCall(key, req)
+	select {
+	case <-call.done:
+		if len(call.options) > 0 {
+			return cloneRezkaOptions(call.options), nil
+		}
+		if call.err != nil {
+			return nil, call.err
+		}
+		return nil, fmt.Errorf("rezka: прокси не вернул потоков: %w", streams.ErrNoMatch)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// startWorkerCall joins the in-flight worker chain for key or starts it. The
+// chain uses its own bounded context so a resolve-deadline cancellation does
+// not abort the slow upstream work.
+func (r *Rezka) startWorkerCall(key string, req streams.ResolveRequest) *rezkaWorkerCall {
+	r.workerMu.Lock()
+	defer r.workerMu.Unlock()
+	if r.workerInflight == nil {
+		r.workerInflight = map[string]*rezkaWorkerCall{}
+	}
+	if existing, ok := r.workerInflight[key]; ok {
+		return existing
+	}
+	call := &rezkaWorkerCall{done: make(chan struct{})}
+	r.workerInflight[key] = call
+	go func() {
+		chainCtx, cancel := context.WithTimeout(context.Background(), rezkaWorkerChainTimeout)
+		defer cancel()
+		options, err := r.fetchWorkerOptions(chainCtx, req)
+		r.workerMu.Lock()
+		if err == nil && len(options) > 0 {
+			r.storeWorkerOptionsLocked(key, options)
+		}
+		call.options, call.err = options, err
+		delete(r.workerInflight, key)
+		r.workerMu.Unlock()
+		close(call.done)
+	}()
+	return call
+}
+
+func (r *Rezka) cachedWorkerOptions(key string) ([]streams.StreamOption, bool) {
+	r.workerMu.Lock()
+	defer r.workerMu.Unlock()
+	entry, ok := r.workerOptions[key]
+	if !ok || !time.Now().Before(entry.expires) {
+		return nil, false
+	}
+	return cloneRezkaOptions(entry.options), true
+}
+
+func (r *Rezka) storeWorkerOptionsLocked(key string, options []streams.StreamOption) {
+	if r.workerOptions == nil {
+		r.workerOptions = map[string]rezkaWorkerOptionsEntry{}
+	}
+	now := time.Now()
+	for existingKey, entry := range r.workerOptions {
+		if !now.Before(entry.expires) {
+			delete(r.workerOptions, existingKey)
+		}
+	}
+	for len(r.workerOptions) >= rezkaWorkerMaxEntries {
+		for existingKey := range r.workerOptions {
+			delete(r.workerOptions, existingKey)
+			break
+		}
+	}
+	r.workerOptions[key] = rezkaWorkerOptionsEntry{
+		options: cloneRezkaOptions(options),
+		expires: now.Add(rezkaWorkerOptionsTTL),
+	}
+}
+
+// rezkaWorkerKey scopes cached worker options to the exact title/episode query.
+func rezkaWorkerKey(req streams.ResolveRequest) string {
+	return strings.Join([]string{
+		strings.ToLower(strings.TrimSpace(req.Title)),
+		strings.ToLower(strings.TrimSpace(req.OriginalTitle)),
+		strings.ToLower(strings.TrimSpace(req.PreferredStudio)),
+		fmt.Sprintf("%d|%d|%d|%d", req.KPID, req.Year, req.Season, req.Episode),
+	}, "|")
+}
+
+func cloneRezkaOptions(in []streams.StreamOption) []streams.StreamOption {
+	out := make([]streams.StreamOption, len(in))
+	for i, opt := range in {
+		copied := opt
+		if opt.VoiceStudio != nil {
+			v := *opt.VoiceStudio
+			copied.VoiceStudio = &v
+		}
+		if opt.Seeders != nil {
+			v := *opt.Seeders
+			copied.Seeders = &v
+		}
+		if opt.MagnetURI != nil {
+			v := *opt.MagnetURI
+			copied.MagnetURI = &v
+		}
+		if opt.FallbackURLs != nil {
+			copied.FallbackURLs = append([]string(nil), opt.FallbackURLs...)
+		}
+		if opt.Headers != nil {
+			headers := make(map[string]string, len(opt.Headers))
+			for header, value := range opt.Headers {
+				headers[header] = value
+			}
+			copied.Headers = headers
+		}
+		out[i] = copied
+	}
+	return out
+}
+
+// fetchWorkerOptions runs the slow worker chain: Kinopoisk id -> /info ->
+// /episodes (series) -> /movie-stream or /episode-stream. The proxy serves
+// the real 360p–1080p streams without an account; premium-only qualities
+// (1080p Ultra / 2K / 4K) are a preview clip there and are dropped here.
+func (r *Rezka) fetchWorkerOptions(ctx context.Context, req streams.ResolveRequest) ([]streams.StreamOption, error) {
+	kp := ""
+	if req.KPID > 0 {
+		kp = strconv.Itoa(req.KPID)
+	} else {
+		found, err := r.workerFindKP(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		kp = strconv.Itoa(found)
+	}
+	body, err := r.workerGet(ctx, r.workerBases, "/info?id="+url.QueryEscape(kp))
+	if err != nil {
+		return nil, err
+	}
+	var info rezkaWorkerInfo
+	if err := json.Unmarshal(body, &info); err != nil {
+		return nil, fmt.Errorf("rezka: прокси вернул некорректный ответ /info: %w", err)
+	}
+	candidates := pickRezkaWorkerTranslators(info.Translators, info.DefaultTranslator, req.PreferredStudio)
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("rezka: прокси не вернул озвучек: %w", streams.ErrNoMatch)
+	}
+	var (
+		streamText string
+		subtitle   string
+		translator rezkaWorkerTranslator
+		season     int
+		episode    int
+	)
+	if info.HasSeasons {
+		streamText, subtitle, translator, season, episode, err = r.workerEpisodeStreamWithFallback(ctx, req, kp, candidates)
+	} else {
+		streamText, subtitle, translator, err = r.workerMovieStreamWithFallback(ctx, kp, candidates)
+	}
+	if err != nil {
+		return nil, err
+	}
+	translatorID := translator.ID
+	translatorName := translator.Name
+	links := filterRezkaWorkerLinks(parseRezkaLinks(decodeRezkaStream(streamText)))
+	if len(links) == 0 {
+		return nil, fmt.Errorf("rezka: прокси не вернул потоков: %w", streams.ErrNoMatch)
+	}
+	title := firstNonEmpty(req.Title, req.OriginalTitle, "Rezka")
+	if episode > 0 {
+		title += fmt.Sprintf(" — сезон %d, серия %d", season, episode)
+	}
+	hasSubs := strings.Contains(subtitle, ".vtt")
+	options := make([]streams.StreamOption, 0, len(links))
+	for _, link := range links {
+		// The worker CDN serves these links as HLS: the progressive MP4 twin
+		// answers 404, so the HLS variant is the play URL and the rest stay
+		// as fallbacks.
+		primary := link.url
+		for _, candidate := range link.fallbacks {
+			if isRezkaHLSVariant(candidate) {
+				primary = candidate
+				break
+			}
+		}
+		if !isPlayableURL(primary) {
+			continue
+		}
+		sourceID := fmt.Sprintf("%s:worker:%s:%s", r.id, kp, translatorID)
+		if episode > 0 {
+			sourceID += fmt.Sprintf(":s%d:e%d", season, episode)
+		}
+		sourceID += ":" + link.quality
+		if slug := rezkaLabelSlug(link.label); slug != "" && !strings.EqualFold(slug, link.quality) {
+			sourceID += ":" + slug
+		}
+		opt, ok := option(r.id, sourceID, title, link.quality, primary, translatorName, hasSubs)
+		if !ok {
+			continue
+		}
+		for _, candidate := range append([]string{link.url}, link.fallbacks...) {
+			if candidate == primary || !isPlayableURL(candidate) {
+				continue
+			}
+			if validated, validateErr := validateEmbedURL(candidate, r.workerBases[0]); validateErr == nil {
+				opt.FallbackURLs = append(opt.FallbackURLs, validated)
+			}
+		}
+		options = append(options, opt)
+	}
+	if len(options) == 0 {
+		return nil, fmt.Errorf("rezka: прокси не вернул валидных ссылок: %w", streams.ErrNoMatch)
+	}
+	return options, nil
+}
+
+// rezkaWorkerMaxTranslatorAttempts bounds how many voice tracks one worker
+// resolve probes: the upstream video balancer intermittently rejects some
+// translators (HTTP 500 STREAM_FETCH_FAIL) and rejects concurrent stream
+// requests for the same title, so the prioritized tracks are probed one by
+// one until one succeeds.
+const rezkaWorkerMaxTranslatorAttempts = 4
+
+// workerMovieStreamWithFallback probes the prioritized translators sequentially
+// and returns the first successful result in priority order.
+func (r *Rezka) workerMovieStreamWithFallback(ctx context.Context, kp string, candidates []rezkaWorkerTranslator) (string, string, rezkaWorkerTranslator, error) {
+	if len(candidates) > rezkaWorkerMaxTranslatorAttempts {
+		candidates = candidates[:rezkaWorkerMaxTranslatorAttempts]
+	}
+	var firstErr error
+	for _, candidate := range candidates {
+		if ctx.Err() != nil {
+			return "", "", rezkaWorkerTranslator{}, ctx.Err()
+		}
+		streamText, subtitle, err := r.workerFetchStream(ctx, "/movie-stream?id="+url.QueryEscape(kp)+"&translator_id="+url.QueryEscape(candidate.ID))
+		if err == nil {
+			return streamText, subtitle, candidate, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if ctx.Err() != nil {
+		return "", "", rezkaWorkerTranslator{}, ctx.Err()
+	}
+	if firstErr == nil {
+		firstErr = fmt.Errorf("rezka: прокси не вернул потоков: %w", streams.ErrNoMatch)
+	}
+	return "", "", rezkaWorkerTranslator{}, firstErr
+}
+
+// workerEpisodeStreamWithFallback fetches the season/episode list of the first
+// usable voice track (sequentially: the upstream rejects concurrent requests
+// per title), then requests its episode stream; a rejected track falls through
+// to the next candidate, which shares the title's episode numbering.
+func (r *Rezka) workerEpisodeStreamWithFallback(ctx context.Context, req streams.ResolveRequest, kp string, candidates []rezkaWorkerTranslator) (streamText, subtitle string, translator rezkaWorkerTranslator, season, episode int, err error) {
+	if len(candidates) > rezkaWorkerMaxTranslatorAttempts {
+		candidates = candidates[:rezkaWorkerMaxTranslatorAttempts]
+	}
+	var firstErr error
+	episodesIndex := -1
+	for i, candidate := range candidates {
+		if ctx.Err() != nil {
+			return "", "", rezkaWorkerTranslator{}, 0, 0, ctx.Err()
+		}
+		body, getErr := r.workerGet(ctx, r.workerBases, "/episodes?id="+url.QueryEscape(kp)+"&translator_id="+url.QueryEscape(candidate.ID))
+		if getErr != nil {
+			if firstErr == nil {
+				firstErr = getErr
+			}
+			continue
+		}
+		var eps rezkaWorkerEpisodes
+		if unmarshalErr := json.Unmarshal(body, &eps); unmarshalErr != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("rezka: прокси вернул некорректный ответ /episodes: %w", unmarshalErr)
+			}
+			continue
+		}
+		s, e, pickErr := pickRezkaWorkerEpisode(eps, req)
+		if pickErr != nil {
+			if firstErr == nil {
+				firstErr = pickErr
+			}
+			continue
+		}
+		season, episode = s, e
+		episodesIndex = i
+		break
+	}
+	if episodesIndex < 0 {
+		if ctx.Err() != nil {
+			return "", "", rezkaWorkerTranslator{}, 0, 0, ctx.Err()
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("rezka: прокси не вернул серий: %w", streams.ErrNoMatch)
+		}
+		return "", "", rezkaWorkerTranslator{}, 0, 0, firstErr
+	}
+	order := make([]rezkaWorkerTranslator, 0, len(candidates))
+	order = append(order, candidates[episodesIndex])
+	for i, candidate := range candidates {
+		if i != episodesIndex {
+			order = append(order, candidate)
+		}
+	}
+	for _, candidate := range order {
+		if ctx.Err() != nil {
+			return "", "", rezkaWorkerTranslator{}, 0, 0, ctx.Err()
+		}
+		text, sub, streamErr := r.workerFetchStream(ctx, "/episode-stream?id="+url.QueryEscape(kp)+"&translator_id="+url.QueryEscape(candidate.ID)+"&s="+strconv.Itoa(season)+"&e="+strconv.Itoa(episode))
+		if streamErr == nil {
+			return text, sub, candidate, season, episode, nil
+		}
+		if firstErr == nil {
+			firstErr = streamErr
+		}
+	}
+	if ctx.Err() != nil {
+		return "", "", rezkaWorkerTranslator{}, 0, 0, ctx.Err()
+	}
+	return "", "", rezkaWorkerTranslator{}, 0, 0, firstErr
+}
+
+func (r *Rezka) workerFetchStream(ctx context.Context, path string) (string, string, error) {
+	body, err := r.workerGet(ctx, r.workerBases, path)
+	if err != nil {
+		return "", "", err
+	}
+	var payload rezkaWorkerStream
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", "", fmt.Errorf("rezka: прокси вернул некорректный ответ: %w", err)
+	}
+	if strings.TrimSpace(payload.Stream) == "" {
+		message := sanitizeRezkaMessage(payload.Error)
+		if message == "" {
+			message = "поток не получен"
+		}
+		return "", "", fmt.Errorf("rezka: прокси: %s", message)
+	}
+	subtitle := ""
+	if len(payload.Subtitle) > 0 {
+		var text string
+		if json.Unmarshal(payload.Subtitle, &text) == nil {
+			subtitle = text
+		}
+	}
+	return payload.Stream, subtitle, nil
+}
+
+// workerFindKP resolves the Kinopoisk id of the requested title through the
+// KP companion worker (/search?q=), trying the localized and original titles.
+func (r *Rezka) workerFindKP(ctx context.Context, req streams.ResolveRequest) (int, error) {
+	if len(r.workerKPBases) == 0 {
+		return 0, fmt.Errorf("rezka: worker_kp_base_url не задан: %w", streams.ErrNoMatch)
+	}
+	titles := uniqueNonEmpty(req.Title, req.OriginalTitle)
+	if len(titles) == 0 {
+		return 0, fmt.Errorf("rezka: пустой запрос: %w", streams.ErrNoMatch)
+	}
+	var lastErr error
+	for _, title := range titles {
+		body, err := r.workerGet(ctx, r.workerKPBases, "/search?q="+url.QueryEscape(title))
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			continue
+		}
+		var res struct {
+			Films []rezkaWorkerFilm `json:"films"`
+		}
+		if err := json.Unmarshal(body, &res); err != nil {
+			lastErr = fmt.Errorf("rezka: прокси вернул некорректный ответ /search: %w", err)
+			continue
+		}
+		if kp := pickRezkaWorkerKP(res.Films, req); kp > 0 {
+			return kp, nil
+		}
+	}
+	if lastErr != nil {
+		return 0, lastErr
+	}
+	return 0, fmt.Errorf("rezka: Кинопоиск id не найден: %w", streams.ErrNoMatch)
+}
+
+func pickRezkaWorkerKP(films []rezkaWorkerFilm, req streams.ResolveRequest) int {
+	wanted := uniqueNonEmpty(req.Title, req.OriginalTitle)
+	bestID, bestScore := 0, -1
+	for _, film := range films {
+		if film.FilmID <= 0 {
+			continue
+		}
+		score := 0
+		year, _ := strconv.Atoi(strings.TrimSpace(film.Year))
+		if req.Year > 0 && year > 0 {
+			switch diff := absInt(year - req.Year); {
+			case diff == 0:
+				score += 100
+			case diff <= 1:
+				score += 40
+			}
+		}
+		if titlesMatch(film.NameRu, wanted...) || titlesMatch(film.NameEn, wanted...) {
+			score += 50
+		}
+		if score > bestScore {
+			bestScore, bestID = score, int(film.FilmID)
+		}
+	}
+	if bestScore < 0 {
+		return 0
+	}
+	return bestID
+}
+
+// pickRezkaWorkerTranslators orders the voice tracks to probe: the preferred
+// studio first, then the title's default translator, then the remaining
+// tracks in the order the proxy returned them. Duplicates are dropped.
+func pickRezkaWorkerTranslators(translators []rezkaWorkerTranslator, defaultID, preferredStudio string) []rezkaWorkerTranslator {
+	ordered := make([]rezkaWorkerTranslator, 0, len(translators)+1)
+	seen := map[string]bool{}
+	add := func(tr rezkaWorkerTranslator) {
+		if strings.TrimSpace(tr.ID) == "" || seen[tr.ID] {
+			return
+		}
+		seen[tr.ID] = true
+		ordered = append(ordered, tr)
+	}
+	if preferred := release.NormalizeStudio(preferredStudio); preferred != "" {
+		for _, tr := range translators {
+			if release.NormalizeStudio(tr.Name) == preferred {
+				add(tr)
+				break
+			}
+		}
+	}
+	if defaultID != "" {
+		found := false
+		for _, tr := range translators {
+			if tr.ID == defaultID {
+				add(tr)
+				found = true
+				break
+			}
+		}
+		if !found {
+			add(rezkaWorkerTranslator{ID: defaultID})
+		}
+	}
+	for _, tr := range translators {
+		add(tr)
+	}
+	return ordered
+}
+
+func pickRezkaWorkerEpisode(eps rezkaWorkerEpisodes, req streams.ResolveRequest) (int, int, error) {
+	if len(eps.Seasons) == 0 {
+		return 0, 0, fmt.Errorf("rezka: прокси не вернул сезонов: %w", streams.ErrNoMatch)
+	}
+	seasonID := eps.Seasons[0].ID
+	if req.Season > 0 {
+		found := false
+		for _, season := range eps.Seasons {
+			if season.ID == req.Season {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return 0, 0, fmt.Errorf("rezka: сезон %d не найден: %w", req.Season, streams.ErrNoMatch)
+		}
+		seasonID = req.Season
+	}
+	list := eps.Episodes[strconv.Itoa(seasonID)]
+	if len(list) == 0 {
+		return 0, 0, fmt.Errorf("rezka: прокси не вернул серий сезона %d: %w", seasonID, streams.ErrNoMatch)
+	}
+	episodeID := list[0].ID
+	if req.Episode > 0 {
+		found := false
+		for _, episode := range list {
+			if episode.ID == req.Episode {
+				found = true
+				episodeID = episode.ID
+				break
+			}
+		}
+		if !found {
+			return 0, 0, fmt.Errorf("rezka: серия %d не найдена: %w", req.Episode, streams.ErrNoMatch)
+		}
+	}
+	return seasonID, episodeID, nil
+}
+
+// filterRezkaWorkerLinks drops the premium-only tiers (1080p Ultra, 2K, 4K):
+// the free proxy serves them as a short preview clip, only 360p–1080p are real.
+func filterRezkaWorkerLinks(links []rezkaLink) []rezkaLink {
+	out := make([]rezkaLink, 0, len(links))
+	for _, link := range links {
+		if strings.Contains(strings.ToLower(link.label), "ultra") || rezkaLabelRank(link.label) >= 1440 {
+			continue
+		}
+		out = append(out, link)
+	}
+	return out
+}
+
+// workerHTTPTTL keeps the static parts of the worker API (translator lists,
+// episode lists, Kinopoisk search) for half an hour and the stream responses
+// (CDN tokens with an expiry) for five minutes.
+func rezkaWorkerHTTPTTL(path string) time.Duration {
+	if strings.HasPrefix(path, "/movie-stream") || strings.HasPrefix(path, "/episode-stream") {
+		return rezkaWorkerStreamTTL
+	}
+	return rezkaWorkerSearchTTL
+}
+
+func (r *Rezka) workerGet(ctx context.Context, bases []string, path string) ([]byte, error) {
+	if len(bases) == 0 {
+		return nil, errors.New("rezka: worker_base_url не задан")
+	}
+	now := time.Now()
+	r.workerMu.Lock()
+	if r.workerHTTP != nil {
+		if entry, ok := r.workerHTTP[path]; ok && now.Before(entry.expires) {
+			body := entry.body
+			r.workerMu.Unlock()
+			return body, nil
+		}
+	}
+	r.workerMu.Unlock()
+	var lastErr error
+	for _, base := range bases {
+		body, err := r.workerGetBase(ctx, base, path)
+		if err == nil {
+			r.workerMu.Lock()
+			if r.workerHTTP == nil {
+				r.workerHTTP = map[string]rezkaWorkerHTTPEntry{}
+			}
+			if len(r.workerHTTP) >= rezkaWorkerMaxEntries {
+				for existingKey, entry := range r.workerHTTP {
+					if !now.Before(entry.expires) {
+						delete(r.workerHTTP, existingKey)
+					}
+				}
+				for len(r.workerHTTP) >= rezkaWorkerMaxEntries {
+					for existingKey := range r.workerHTTP {
+						delete(r.workerHTTP, existingKey)
+						break
+					}
+				}
+			}
+			r.workerHTTP[path] = rezkaWorkerHTTPEntry{
+				body:    body,
+				expires: now.Add(rezkaWorkerHTTPTTL(path)),
+			}
+			r.workerMu.Unlock()
+			return body, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, lastErr
+}
+
+func (r *Rezka) workerGetBase(ctx context.Context, base, path string) ([]byte, error) {
+	endpoint := strings.TrimRight(base, "/") + path
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, errors.New("rezka: некорректный запрос к прокси")
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", rezkaBrowserUA)
+	// Cloudflare on the worker edge answers the JSON API only with the site's
+	// Referer (a plain curl gets the JS challenge page).
+	if r.workerReferer != "" {
+		request.Header.Set("Referer", r.workerReferer)
+	}
+	resp, err := r.http.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("rezka: прокси недоступен: %w", safeNetworkError(err))
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if readErr != nil {
+		return nil, fmt.Errorf("rezka: чтение ответа прокси: %w", readErr)
+	}
+	var failure struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &failure)
+	if resp.StatusCode != http.StatusOK {
+		message := sanitizeRezkaMessage(failure.Error)
+		if message == "" {
+			message = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return nil, fmt.Errorf("rezka: прокси: %s", message)
+	}
+	if strings.TrimSpace(failure.Error) != "" {
+		return nil, fmt.Errorf("rezka: прокси: %s", sanitizeRezkaMessage(failure.Error))
+	}
+	return body, nil
 }
 
 func minInt(a, b int) int {

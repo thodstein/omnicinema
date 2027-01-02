@@ -134,10 +134,30 @@ class _IptvMultiviewScreenState extends State<IptvMultiviewScreen> {
     await _disposeBackend(pane);
     if (!mounted || generation != pane.generation) return;
 
+    pane.loading = true;
+    pane.error = null;
+    if (mounted) setState(() {});
+
     String url;
     Map<String, String> headers = const <String, String>{};
     try {
-      final request = widget.controller.buildPlaybackRequest(channel);
+      PlaybackRequest? request;
+      if (channel.hasPlayableMirror) {
+        request = widget.controller.buildPlaybackRequest(channel);
+      } else if (channel.isAceStream) {
+        request = await widget.controller.startAceStreamPlayback(channel);
+        if (!mounted || generation != pane.generation) return;
+        if (request == null) {
+          pane.loading = false;
+          pane.error =
+              widget.controller.aceStreamError ??
+              IptvController.aceStreamFallbackMessage;
+          if (mounted) setState(() {});
+          return;
+        }
+      } else {
+        throw StateError('У канала нет воспроизводимых зеркал');
+      }
       if (request.sources.isEmpty) {
         throw StateError('У канала нет воспроизводимых зеркал');
       }
@@ -258,8 +278,26 @@ class _IptvMultiviewScreenState extends State<IptvMultiviewScreen> {
     if (_busy) return;
     final channel = _panes[index].channel;
     if (channel == null) return;
-    final request = widget.controller.buildPlaybackRequest(channel);
-    if (request.sources.isEmpty) {
+    PlaybackRequest? request;
+    if (channel.hasPlayableMirror) {
+      request = widget.controller.buildPlaybackRequest(channel);
+    } else if (channel.isAceStream) {
+      _busy = true;
+      request = await widget.controller.startAceStreamPlayback(channel);
+      if (!mounted) {
+        _busy = false;
+        return;
+      }
+      if (request == null) {
+        _busy = false;
+        _snack(
+          widget.controller.aceStreamError ??
+              IptvController.aceStreamFallbackMessage,
+        );
+        return;
+      }
+    }
+    if (request == null || request.sources.isEmpty) {
       _snack('У канала нет воспроизводимых зеркал');
       return;
     }

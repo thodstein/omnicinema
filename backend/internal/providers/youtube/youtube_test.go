@@ -135,12 +135,15 @@ func TestYouTubeErrorsEmptyAndTimeout(t *testing.T) {
 		t.Fatalf("empty result = %v, %v; want empty slice nil", cards, err)
 	}
 
-	// All instances failing is an error.
+	// All instances failing is an error (the InnerTube fallback targets the
+	// same failing origin, so no live network is touched).
 	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 	}))
 	defer failing.Close()
-	client = New(youtubeOptions(failing.URL))
+	failingOpts := youtubeOptions(failing.URL)
+	failingOpts.BaseURL = failing.URL
+	client = New(failingOpts)
 	client.http = failing.Client()
 	if _, err := client.Search(context.Background(), "documentary", 5); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 		t.Fatalf("failing search err = %v", err)
@@ -154,7 +157,9 @@ func TestYouTubeErrorsEmptyAndTimeout(t *testing.T) {
 		}
 	}))
 	defer slow.Close()
-	client = New(youtubeOptions(slow.URL))
+	slowOpts := youtubeOptions(slow.URL)
+	slowOpts.BaseURL = slow.URL
+	client = New(slowOpts)
 	client.http = slow.Client()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 	defer cancel()
@@ -247,5 +252,175 @@ func TestYouTubeCategories(t *testing.T) {
 	}
 	if client.ID() != "youtube" {
 		t.Fatalf("ID = %q", client.ID())
+	}
+}
+
+// The InnerTube WEB search takes over when every Piped instance is down, so
+// the YouTube catalog shelf keeps working without Piped mirrors.
+func TestYouTubeInnerTubeSearchFallback(t *testing.T) {
+	var pipedHits, innerTubeHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			pipedHits.Add(1)
+			http.Error(w, "piped down", http.StatusBadGateway)
+		case "/youtubei/v1/search":
+			innerTubeHits.Add(1)
+			if r.URL.Query().Get("prettyPrint") != "false" {
+				t.Errorf("prettyPrint = %q", r.URL.Query().Get("prettyPrint"))
+			}
+			if !strings.Contains(r.Header.Get("User-Agent"), "Chrome/131") {
+				t.Errorf("InnerTube UA = %q", r.Header.Get("User-Agent"))
+			}
+			var body struct {
+				Query   string `json:"query"`
+				Context struct {
+					Client map[string]any `json:"client"`
+				} `json:"context"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Query != "documentary" || body.Context.Client["clientName"] != "WEB" {
+				t.Errorf("InnerTube search body = %+v", body)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"contents": map[string]any{"twoColumnSearchResultsRenderer": map[string]any{"primaryContents": map[string]any{
+					"sectionListRenderer": map[string]any{"contents": []map[string]any{
+						{"itemSectionRenderer": map[string]any{"contents": []map[string]any{
+							{"videoRenderer": map[string]any{
+								"videoId":    "abcdefghijk",
+								"title":      map[string]any{"runs": []map[string]any{{"text": "Deep Documentary (2020)"}}},
+								"ownerText":  map[string]any{"runs": []map[string]any{{"text": "Docs Channel"}}},
+								"lengthText": map[string]any{"simpleText": "1:00:00"},
+							}},
+							{"videoRenderer": map[string]any{
+								"videoId":            "shortreel01",
+								"title":              map[string]any{"runs": []map[string]any{{"text": "Short clip"}}},
+								"navigationEndpoint": map[string]any{"reelWatchEndpoint": map[string]any{"videoId": "shortreel01"}},
+								"lengthText":         map[string]any{"simpleText": "0:30"},
+							}},
+						}}},
+					}},
+				}}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	opts := youtubeOptions(server.URL)
+	opts.BaseURL = server.URL
+	client := New(opts)
+	client.http = server.Client()
+	cards, err := client.Search(context.Background(), "documentary", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if pipedHits.Load() != 1 || innerTubeHits.Load() != 1 {
+		t.Fatalf("piped=%d innerTube=%d, want 1/1", pipedHits.Load(), innerTubeHits.Load())
+	}
+	if len(cards) != 1 {
+		t.Fatalf("cards = %d, want 1 (short skipped): %+v", len(cards), cards)
+	}
+	card := cards[0]
+	if card.ID != "youtube:abcdefghijk" || card.Title != "Deep Documentary (2020)" || card.Year != 2020 {
+		t.Fatalf("unexpected card: %+v", card)
+	}
+	if card.PosterURL != "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg" || card.SourceURL != "https://www.youtube.com/watch?v=abcdefghijk" {
+		t.Fatalf("templates not applied: %+v", card)
+	}
+	if card.Overview != "Канал: Docs Channel" {
+		t.Fatalf("overview = %q", card.Overview)
+	}
+}
+
+// A valid InnerTube answer without videoRenderer entries is an empty result,
+// not a provider failure.
+func TestYouTubeInnerTubeEmptyResultIsNotAnError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			http.Error(w, "piped down", http.StatusBadGateway)
+		case "/youtubei/v1/search":
+			_, _ = w.Write([]byte(`{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[]}}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	opts := youtubeOptions(server.URL)
+	opts.BaseURL = server.URL
+	client := New(opts)
+	client.http = server.Client()
+	cards, err := client.Search(context.Background(), "documentary", 5)
+	if err != nil {
+		t.Fatalf("empty InnerTube result must not be an error: %v", err)
+	}
+	if len(cards) != 0 {
+		t.Fatalf("cards = %+v, want empty", cards)
+	}
+}
+
+// The Piped requests use HTTPClient (split-tunnel/parser proxy) while the
+// InnerTube fallback uses InnerTubeClient (SNI-fronted), so the fronted client
+// never carries Piped traffic and vice versa.
+func TestYouTubeProviderSeparateInnerTubeClient(t *testing.T) {
+	var pipedHits, innerTubeHits atomic.Int32
+	piped := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pipedHits.Add(1)
+		writePipedJSON(w, []map[string]any{
+			{"url": "/watch?v=pipedvideo1", "type": "stream", "title": "Piped Video", "duration": 1800},
+		})
+	}))
+	defer piped.Close()
+	inner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/youtubei/v1/search" {
+			t.Errorf("InnerTube client received unexpected path %s", r.URL.Path)
+		}
+		innerTubeHits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"contents": map[string]any{"twoColumnSearchResultsRenderer": map[string]any{"primaryContents": map[string]any{
+				"sectionListRenderer": map[string]any{"contents": []map[string]any{
+					{"itemSectionRenderer": map[string]any{"contents": []map[string]any{
+						{"videoRenderer": map[string]any{
+							"videoId":    "innertubvid1",
+							"title":      map[string]any{"runs": []map[string]any{{"text": "InnerTube Video"}}},
+							"lengthText": map[string]any{"simpleText": "30:00"},
+						}},
+					}}},
+				}},
+			}}},
+		})
+	}))
+	defer inner.Close()
+
+	opts := youtubeOptions(piped.URL)
+	opts.BaseURL = inner.URL
+	opts.HTTPClient = piped.Client()
+	opts.InnerTubeClient = inner.Client()
+	client := New(opts)
+	cards, err := client.Search(context.Background(), "documentary", 5)
+	if err != nil || len(cards) != 1 || cards[0].ID != "youtube:pipedvideo1" {
+		t.Fatalf("piped search = %+v, %v", cards, err)
+	}
+	if pipedHits.Load() != 1 || innerTubeHits.Load() != 0 {
+		t.Fatalf("piped=%d innerTube=%d, want 1/0", pipedHits.Load(), innerTubeHits.Load())
+	}
+
+	// Piped is down: the fallback must use the dedicated InnerTube client.
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	defer dead.Close()
+	opts2 := youtubeOptions(dead.URL)
+	opts2.BaseURL = inner.URL
+	opts2.HTTPClient = dead.Client()
+	opts2.InnerTubeClient = inner.Client()
+	client2 := New(opts2)
+	cards, err = client2.Search(context.Background(), "documentary", 5)
+	if err != nil || len(cards) != 1 || cards[0].ID != "youtube:innertubvid1" {
+		t.Fatalf("InnerTube fallback = %+v, %v", cards, err)
+	}
+	if innerTubeHits.Load() != 1 {
+		t.Fatalf("innerTube hits = %d, want 1", innerTubeHits.Load())
 	}
 }

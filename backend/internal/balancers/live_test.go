@@ -2,6 +2,7 @@ package balancers
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -69,21 +70,51 @@ func TestLiveRezka(t *testing.T) {
 		}
 		client = fronted
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	adapter := NewRezka(baseURL, nil, os.Getenv("REZKA_COOKIE"), "rezka_adapter", client)
-	options, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: "Матрица", Year: 1999})
-	if err != nil {
-		t.Fatalf("Rezka live: %v", err)
+	adapter := NewRezkaWithOptions(RezkaOptions{
+		BaseURL:  baseURL,
+		Cookie:   os.Getenv("REZKA_COOKIE"),
+		Login:    os.Getenv("REZKA_LOGIN"),
+		Password: os.Getenv("REZKA_PASSWORD"),
+		ID:       "rezka_adapter",
+		HTTP:     client,
+	})
+	checks := []struct {
+		name string
+		req  streams.ResolveRequest
+	}{
+		{"movie", streams.ResolveRequest{Title: "Матрица", Year: 1999}},
+		{"series", streams.ResolveRequest{Title: "Игра престолов", Year: 2011, Season: 1, Episode: 1}},
 	}
-	if len(options) == 0 {
-		t.Fatal("Rezka live: no options")
+	resolved := 0
+	for _, check := range checks {
+		options, err := adapter.SearchRequest(ctx, check.req)
+		if err != nil {
+			// The live site now locks premium-only titles: a registered account
+			// without a subscription gets the Premium overlay or the premium
+			// catalog page (/premium/), which the adapter reports as ErrNoMatch
+			// with the reason.
+			if errors.Is(err, streams.ErrNoMatch) && strings.Contains(err.Error(), "HDrezka Premium") {
+				t.Logf("Rezka live %s: account works, title is Premium-locked: %v", check.name, err)
+				continue
+			}
+			t.Fatalf("Rezka live %s: %v", check.name, err)
+		}
+		if len(options) == 0 {
+			t.Fatalf("Rezka live %s: no options", check.name)
+		}
+		qualities := make([]string, 0, len(options))
+		for _, opt := range options {
+			qualities = append(qualities, opt.Quality)
+		}
+		t.Logf("Rezka live %s OK: %d options (%s), first=%s %s fallbacks=%d", check.name, len(options), strings.Join(qualities, ", "), options[0].Quality, options[0].SourceType, len(options[0].FallbackURLs))
+		probeLiveStream(ctx, t, options[0])
+		resolved++
 	}
-	qualities := make([]string, 0, len(options))
-	for _, opt := range options {
-		qualities = append(qualities, opt.Quality)
+	if resolved == 0 {
+		t.Log("Rezka live: every checked title is locked behind HDrezka Premium for this account")
 	}
-	t.Logf("Rezka live OK: %d options (%s), first=%s %s", len(options), strings.Join(qualities, ", "), options[0].Quality, options[0].SourceType)
 }
 
 // liveClient mirrors the Hub split-tunnel: when PARSER_PROXY_URL is set the
@@ -194,7 +225,12 @@ func TestLiveRezkaHdrzkSearch(t *testing.T) {
 	if !ok {
 		t.Fatal("rezka_adapter не найден в backend/config/sources.manifest.json")
 	}
-	baseURL := balancer.BaseURL
+	// This check is about the APK-header mirror path, so it targets the
+	// app_headers_hosts entry by default instead of the manifest base_url.
+	if len(balancer.AppHeadersHosts) == 0 {
+		t.Fatal("rezka_adapter: app_headers_hosts не заданы в манифесте")
+	}
+	baseURL := "https://" + strings.TrimSpace(balancer.AppHeadersHosts[0])
 	if envBase := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_REZKA_BASE")); envBase != "" {
 		baseURL = envBase
 	}
@@ -539,4 +575,76 @@ type liveHTTPError struct {
 
 func (e *liveHTTPError) Error() string {
 	return "HTTP " + strconv.Itoa(e.status) + " from " + e.host
+}
+
+// TestLiveRezkaWorker resolves titles through the community Rezka JSON proxy
+// from the manifest (AhueRezka workers): no Rezka account, real 360p–1080p
+// streams. Enabled by OMNICINEMA_LIVE_REZKA_WORKER=1. CDN links are bound to
+// the requester's IP, so playback is not probed here.
+//
+// The upstream video balancer intermittently rejects single titles or voice
+// tracks (HTTP 500 STREAM_FETCH_FAIL); the adapter falls through to the next
+// prioritized track, and the fixtures below are titles seen serving regularly.
+func TestLiveRezkaWorker(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_REZKA_WORKER")) != "1" {
+		t.Skip("OMNICINEMA_LIVE_REZKA_WORKER не задан")
+	}
+	balancer, ok := loadLiveManifestBalancer("rezka_adapter")
+	if !ok {
+		t.Fatal("rezka_adapter не найден в backend/config/sources.manifest.json")
+	}
+	if strings.TrimSpace(balancer.WorkerBaseURL) == "" || strings.TrimSpace(balancer.WorkerKPBaseURL) == "" {
+		t.Fatalf("rezka_adapter worker fields are empty: %+v", balancer)
+	}
+	adapter := NewRezkaWithOptions(RezkaOptions{
+		BaseURL:         balancer.BaseURL,
+		Mirrors:         balancer.Mirrors,
+		WorkerBaseURL:   balancer.WorkerBaseURL,
+		WorkerMirrors:   balancer.WorkerMirrors,
+		WorkerKPBaseURL: balancer.WorkerKPBaseURL,
+		WorkerKPMirrors: balancer.WorkerKPMirrors,
+		WorkerReferer:   balancer.WorkerReferer,
+		ID:              balancer.ID,
+		HTTP:            liveClient(25 * time.Second),
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	movie, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: "Начало", Year: 2010})
+	if err != nil {
+		t.Fatalf("Rezka worker movie: %v", err)
+	}
+	if len(movie) == 0 {
+		t.Fatal("Rezka worker movie: no options")
+	}
+	found1080 := false
+	for _, opt := range movie {
+		if !strings.Contains(opt.SourceID, ":worker:") {
+			t.Fatalf("Rezka worker movie fell back to the direct site: %+v", opt)
+		}
+		if opt.Quality == "4K" || strings.Contains(strings.ToLower(opt.SourceID), "ultra") {
+			t.Fatalf("Rezka worker returned a premium tier: %+v", opt)
+		}
+		if opt.Quality == "1080p" && strings.Contains(opt.PlayURL, ".m3u8") {
+			found1080 = true
+		}
+	}
+	if !found1080 {
+		t.Fatalf("Rezka worker movie: no 1080p HLS option: %+v", movie)
+	}
+	t.Logf("Rezka worker movie OK: %d options, first=%s %s title=%q play=%.70s", len(movie), movie[0].Quality, movie[0].SourceType, movie[0].Title, movie[0].PlayURL)
+
+	series, err := adapter.SearchRequest(ctx, streams.ResolveRequest{Title: "Игра престолов", Year: 2011, Season: 1, Episode: 1})
+	if err != nil {
+		t.Fatalf("Rezka worker series: %v", err)
+	}
+	if len(series) == 0 || !strings.Contains(series[0].Title, "сезон 1, серия 1") {
+		t.Fatalf("Rezka worker series: unexpected options: %+v", series)
+	}
+	for _, opt := range series {
+		if !strings.Contains(opt.SourceID, ":worker:") {
+			t.Fatalf("Rezka worker series fell back to the direct site: %+v", opt)
+		}
+	}
+	t.Logf("Rezka worker series OK: %d options, first=%s %s title=%q", len(series), series[0].Quality, series[0].SourceType, series[0].Title)
 }

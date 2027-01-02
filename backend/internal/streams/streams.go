@@ -74,6 +74,11 @@ type ResolveRequest struct {
 type resolveCacheEntry struct {
 	options []StreamOption
 	expires time.Time
+	// pending lists the balancers cut off by the shared resolve deadline.
+	// A follow-up resolve after partialTopUpGrace re-queries only these and
+	// merges their options into the cached partial list.
+	pending   []string
+	createdAt time.Time
 }
 
 // Resolver performs parallel multi-source lookup with a hard timeout and a
@@ -92,6 +97,8 @@ type Resolver struct {
 	balVersion atomic.Uint64
 	excluded   map[string]bool
 	namespace  string
+	// topUpBudget overrides partialTopUpBudget (tests only).
+	topUpBudget time.Duration
 }
 
 // SetBalancers atomically replaces HTTP/HLS balancers (manifest hot reload)
@@ -274,24 +281,31 @@ func (r *Resolver) cacheKey(req ResolveRequest, preferred string) string {
 	}, "|")
 }
 
-func (r *Resolver) cached(key string) ([]StreamOption, bool) {
+func (r *Resolver) cached(key string) (resolveCacheEntry, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entry, ok := r.cache[key]
 	if ok && r.now().Before(entry.expires) {
-		out := make([]StreamOption, len(entry.options))
-		copy(out, entry.options)
+		out := resolveCacheEntry{
+			options:   make([]StreamOption, len(entry.options)),
+			expires:   entry.expires,
+			createdAt: entry.createdAt,
+		}
+		copy(out.options, entry.options)
+		if len(entry.pending) > 0 {
+			out.pending = append([]string(nil), entry.pending...)
+		}
 		return out, true
 	}
 	if r.persistent != nil {
 		if data, found, err := r.persistent.Get(context.Background(), "resolve:"+key); err == nil && found {
 			var options []StreamOption
 			if json.Unmarshal(data, &options) == nil {
-				return options, true
+				return resolveCacheEntry{options: options, expires: r.now().Add(r.ttl)}, true
 			}
 		}
 	}
-	return nil, false
+	return resolveCacheEntry{}, false
 }
 
 // partialResolveTTL caps how long a resolve result is cached when a balancer
@@ -300,17 +314,40 @@ func (r *Resolver) cached(key string) ([]StreamOption, bool) {
 // for the full cache TTL.
 const partialResolveTTL = 30 * time.Second
 
-func (r *Resolver) store(key string, options []StreamOption, ttl time.Duration) {
+// partialTopUpGrace is how long a cached partial result is served as-is
+// before a repeat request re-queries its pending balancers. Adapters with a
+// slow warm-up (Rezka's community proxy chain) finish in the background
+// during this window, so the top-up answers from their cache.
+const partialTopUpGrace = 1500 * time.Millisecond
+
+// partialTopUpBudget bounds how long a top-up request waits for the pending
+// balancers; it stays well inside the shared resolve deadline.
+const partialTopUpBudget = 2000 * time.Millisecond
+
+func (r *Resolver) store(key string, options []StreamOption, ttl time.Duration, pending []string) {
+	if ttl <= 0 {
+		return
+	}
+	now := r.now()
+	stored := make([]StreamOption, len(options))
+	copy(stored, options)
+	var pendingCopy []string
+	if len(pending) > 0 {
+		pendingCopy = append([]string(nil), pending...)
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ttl > 0 {
-		stored := make([]StreamOption, len(options))
-		copy(stored, options)
-		r.cache[key] = resolveCacheEntry{options: stored, expires: r.now().Add(ttl)}
-		if r.persistent != nil {
-			if data, err := json.Marshal(options); err == nil {
-				_ = r.persistent.Set(context.Background(), "resolve:"+key, data, ttl)
-			}
+	r.cache[key] = resolveCacheEntry{
+		options:   stored,
+		expires:   now.Add(ttl),
+		pending:   pendingCopy,
+		createdAt: now,
+	}
+	r.mu.Unlock()
+	// Partial entries live in memory only: the pending sources must stay
+	// attached to the entry so a top-up can finish them.
+	if r.persistent != nil && len(pendingCopy) == 0 {
+		if data, err := json.Marshal(options); err == nil {
+			_ = r.persistent.Set(context.Background(), "resolve:"+key, data, ttl)
 		}
 	}
 }
@@ -319,21 +356,35 @@ func (r *Resolver) store(key string, options []StreamOption, ttl time.Duration) 
 // Partial provider failures are tolerated; the hard deadline is the manifest
 // failover_policy.timeout_ms.
 func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOption, error) {
+	options, _, err := r.ResolveDetailed(ctx, req)
+	return options, err
+}
+
+// ResolveDetailed is Resolve plus the partial flag: it reports true when a
+// balancer was cut off by the shared deadline. Such a balancer's options can
+// still arrive on a follow-up request once the source has warmed up: the
+// partial result is cached briefly together with the pending balancer IDs,
+// and the next resolve (after partialTopUpGrace) re-queries only those and
+// merges their options into the cached list.
+func (r *Resolver) ResolveDetailed(ctx context.Context, req ResolveRequest) ([]StreamOption, bool, error) {
 	query := strings.TrimSpace(strings.Join(nonEmpty(req.Title, req.OriginalTitle), " "))
 	if query == "" {
-		return nil, errors.New("не указано название для поиска")
+		return nil, false, errors.New("не указано название для поиска")
 	}
 	if strings.EqualFold(strings.TrimSpace(req.Category), "adult") {
-		return nil, errors.New("контент для взрослых доступен только через Vault")
+		return nil, false, errors.New("контент для взрослых доступен только через Vault")
 	}
 	searchers := r.copySearchers()
 	if len(searchers) == 0 && len(r.copyBalancers()) == 0 {
-		return nil, errors.New("не настроены торрент-агрегаторы и балансеры")
+		return nil, false, errors.New("не настроены торрент-агрегаторы и балансеры")
 	}
 	preferred := release.NormalizeStudio(req.PreferredStudio)
 	key := r.cacheKey(req, preferred)
-	if cached, ok := r.cached(key); ok {
-		return cached, nil
+	if entry, ok := r.cached(key); ok {
+		if len(entry.pending) > 0 && r.now().Sub(entry.createdAt) >= partialTopUpGrace {
+			return r.topUpPartial(ctx, key, entry, req)
+		}
+		return entry.options, len(entry.pending) > 0, nil
 	}
 	groupCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
@@ -345,10 +396,11 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		ok       bool
 	}
 	type balHit struct {
-		id      string
-		options []StreamOption
-		latency int
-		ok      bool
+		id       string
+		options  []StreamOption
+		latency  int
+		ok       bool
+		timedOut bool
 	}
 	hits := make([]hit, len(searchers))
 	balancers := r.copyBalancers()
@@ -407,7 +459,12 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 					return nil
 				}
 				if ctx.Err() == nil && errors.Is(groupCtx.Err(), context.DeadlineExceeded) {
+					// The shared resolve deadline is not a source failure: a
+					// slow-but-healthy adapter (Rezka's worker chain) keeps its
+					// circuit closed and is topped up on the next request.
 					balancerTimedOut.Store(true)
+					bhits[i] = balHit{id: balancer.ID(), latency: latency, timedOut: true}
+					return nil
 				}
 				if r.tracker != nil {
 					r.tracker.RecordFailure(trackerID, err)
@@ -479,59 +536,85 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 			continue
 		}
 		successes++
-		for _, opt := range bh.options {
-			if opt.ProviderName == "" {
-				opt.ProviderName = bh.id
-			}
-			if opt.SourceID == "" {
-				opt.SourceID = bh.id + ":" + opt.Title
-			}
-			opt.PlayURL = strings.TrimSpace(opt.PlayURL)
-			if opt.SourceType == "torrent" {
-				// Torrent adapters (YTS) return magnet options. They are
-				// re-validated here so malformed links never reach the client.
-				magnet := opt.PlayURL
-				if magnet == "" {
-					continue
-				}
-				if _, err := TorrentInfoHash(magnet); err != nil {
-					continue
-				}
-				if opt.MagnetURI == nil {
-					opt.MagnetURI = &magnet
-				}
-				if opt.ProviderName == "" {
-					opt.ProviderName = bh.id
-				}
-			} else {
-				if opt.PlayURL == "" || !(strings.HasPrefix(opt.PlayURL, "http://") || strings.HasPrefix(opt.PlayURL, "https://")) {
-					continue
-				}
-				urlKey := strings.ToLower(opt.PlayURL)
-				if seenPlayURL[urlKey] {
-					continue
-				}
-				seenPlayURL[urlKey] = true
-				opt.SourceType = strings.TrimSpace(opt.SourceType)
-				if opt.SourceType == "" {
-					opt.SourceType = "hls"
-				}
-				opt.LowSeeders = false
-				opt.Headers = sanitizeStreamHeaders(opt.Headers)
-				opt.FallbackURLs = sanitizeFallbackURLs(opt.FallbackURLs, opt.PlayURL)
-				if opt.HealthScore == 0 {
-					opt.HealthScore = scoring.Score(0, opt.Quality, false, bh.latency)
-				}
-			}
-			options = append(options, opt)
-		}
+		options = appendBalancerOptions(options, bh.id, bh.options, bh.latency, seenPlayURL)
 	}
 	if successes == 0 {
-		return nil, errors.New("ни один источник потоков не ответил")
+		return nil, false, errors.New("ни один источник потоков не ответил")
 	}
-	// TZ: seeders < 5 demotes a torrent behind healthy options; within a group
-	// higher score wins.
-	// Fallback matrix: healthy torrents (>=5 seeds) → HTTP/HLS balancers → low-seed torrents.
+	pending := make([]string, 0, len(bhits))
+	for _, bh := range bhits {
+		if bh.timedOut && bh.id != "" {
+			pending = append(pending, bh.id)
+		}
+	}
+	rankStreamOptions(options)
+	if len(options) > 60 {
+		options = options[:60]
+	}
+	ttl := r.ttl
+	timedOut := len(pending) > 0 || balancerTimedOut.Load() ||
+		(ctx.Err() == nil && errors.Is(groupCtx.Err(), context.DeadlineExceeded))
+	if timedOut && ttl > partialResolveTTL {
+		ttl = partialResolveTTL
+	}
+	r.store(key, options, ttl, pending)
+	result := make([]StreamOption, len(options))
+	copy(result, options)
+	return result, len(pending) > 0, nil
+}
+
+// appendBalancerOptions applies the shared balancer-option sanitisation and
+// cross-balancer dedupe (extracted so the partial top-up uses the same rules).
+func appendBalancerOptions(dst []StreamOption, balancerID string, incoming []StreamOption, latency int, seenPlayURL map[string]bool) []StreamOption {
+	for _, opt := range incoming {
+		if opt.ProviderName == "" {
+			opt.ProviderName = balancerID
+		}
+		if opt.SourceID == "" {
+			opt.SourceID = balancerID + ":" + opt.Title
+		}
+		opt.PlayURL = strings.TrimSpace(opt.PlayURL)
+		if opt.SourceType == "torrent" {
+			// Torrent adapters (YTS) return magnet options. They are
+			// re-validated here so malformed links never reach the client.
+			magnet := opt.PlayURL
+			if magnet == "" {
+				continue
+			}
+			if _, err := TorrentInfoHash(magnet); err != nil {
+				continue
+			}
+			if opt.MagnetURI == nil {
+				opt.MagnetURI = &magnet
+			}
+		} else {
+			if opt.PlayURL == "" || !(strings.HasPrefix(opt.PlayURL, "http://") || strings.HasPrefix(opt.PlayURL, "https://")) {
+				continue
+			}
+			urlKey := strings.ToLower(opt.PlayURL)
+			if seenPlayURL[urlKey] {
+				continue
+			}
+			seenPlayURL[urlKey] = true
+			opt.SourceType = strings.TrimSpace(opt.SourceType)
+			if opt.SourceType == "" {
+				opt.SourceType = "hls"
+			}
+			opt.LowSeeders = false
+			opt.Headers = sanitizeStreamHeaders(opt.Headers)
+			opt.FallbackURLs = sanitizeFallbackURLs(opt.FallbackURLs, opt.PlayURL)
+			if opt.HealthScore == 0 {
+				opt.HealthScore = scoring.Score(0, opt.Quality, false, latency)
+			}
+		}
+		dst = append(dst, opt)
+	}
+	return dst
+}
+
+// rankStreamOptions orders the fallback matrix: healthy torrents (>=5 seeds)
+// → HTTP/HLS balancers → low-seed torrents; higher score first inside a tier.
+func rankStreamOptions(options []StreamOption) {
 	rank := func(opt StreamOption) int {
 		if opt.SourceType != "torrent" {
 			return 1
@@ -548,19 +631,139 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) ([]StreamOpt
 		}
 		return options[i].HealthScore > options[j].HealthScore
 	})
-	if len(options) > 60 {
-		options = options[:60]
+}
+
+// topUpPartial re-queries only the balancers that were cut off by the shared
+// deadline on the previous resolve and merges their options into the cached
+// partial list. The call is bounded by partialTopUpBudget so a still-slow
+// source never blocks the response: the pending list is returned unchanged
+// and the client simply retries later.
+func (r *Resolver) topUpPartial(ctx context.Context, key string, entry resolveCacheEntry, req ResolveRequest) ([]StreamOption, bool, error) {
+	balancers := r.copyBalancers()
+	byID := make(map[string]Balancer, len(balancers))
+	for _, balancer := range balancers {
+		byID[balancer.ID()] = balancer
 	}
+	targets := make([]Balancer, 0, len(entry.pending))
+	for _, id := range entry.pending {
+		if balancer, ok := byID[id]; ok {
+			targets = append(targets, balancer)
+		}
+	}
+	if len(targets) == 0 {
+		// The pending sources are gone (manifest hot reload): the cached list
+		// is as complete as it can be.
+		r.store(key, entry.options, r.ttl, nil)
+		return cloneStreamOptions(entry.options), false, nil
+	}
+	budget := r.topUpBudget
+	if budget <= 0 {
+		budget = partialTopUpBudget
+	}
+	if r.timeout > 0 && r.timeout < budget {
+		budget = r.timeout
+	}
+	topCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	query := strings.TrimSpace(strings.Join(nonEmpty(req.Title, req.OriginalTitle), " "))
+	type topHit struct {
+		id       string
+		options  []StreamOption
+		latency  int
+		ok       bool
+		timedOut bool
+	}
+	results := make([]topHit, len(targets))
+	var group errgroup.Group
+	for i, balancer := range targets {
+		i, balancer := i, balancer
+		if applicable, ok := balancer.(ApplicableBalancer); ok && !applicable.AppliesTo(req) {
+			results[i] = topHit{id: balancer.ID(), ok: true}
+			continue
+		}
+		trackerID := BalancerHealthID(balancer.ID())
+		if r.tracker != nil && !r.tracker.IsAvailable(trackerID) {
+			results[i] = topHit{id: balancer.ID(), ok: true}
+			continue
+		}
+		group.Go(func() error {
+			started := time.Now()
+			var (
+				found []StreamOption
+				err   error
+			)
+			if rich, ok := balancer.(RequestBalancer); ok {
+				found, err = rich.SearchRequest(topCtx, req)
+			} else {
+				found, err = balancer.Search(topCtx, query)
+			}
+			latency := int(time.Since(started).Milliseconds())
+			if err != nil {
+				if errors.Is(err, ErrNoMatch) {
+					if r.tracker != nil {
+						r.tracker.RecordSuccess(trackerID, time.Since(started))
+					}
+					results[i] = topHit{id: balancer.ID(), ok: true}
+					return nil
+				}
+				if ctx.Err() == nil && errors.Is(topCtx.Err(), context.DeadlineExceeded) {
+					results[i] = topHit{id: balancer.ID(), latency: latency, timedOut: true}
+					return nil
+				}
+				if r.tracker != nil {
+					r.tracker.RecordFailure(trackerID, err)
+				}
+				// A real failure resolves the pending state: retrying it
+				// within the cache window would only repeat the error.
+				results[i] = topHit{id: balancer.ID(), ok: true}
+				return nil
+			}
+			if r.tracker != nil {
+				r.tracker.RecordSuccess(trackerID, time.Since(started))
+			}
+			results[i] = topHit{id: balancer.ID(), options: found, latency: latency, ok: true}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	if ctx.Err() != nil {
+		return nil, true, ctx.Err()
+	}
+	merged := cloneStreamOptions(entry.options)
+	seenPlayURL := make(map[string]bool, len(merged))
+	for _, opt := range merged {
+		if opt.SourceType != "torrent" {
+			seenPlayURL[strings.ToLower(strings.TrimSpace(opt.PlayURL))] = true
+		}
+	}
+	remaining := make([]string, 0, len(results))
+	for _, res := range results {
+		if res.timedOut {
+			remaining = append(remaining, res.id)
+			continue
+		}
+		if !res.ok {
+			continue
+		}
+		merged = appendBalancerOptions(merged, res.id, res.options, res.latency, seenPlayURL)
+	}
+	rankStreamOptions(merged)
+	if len(merged) > 60 {
+		merged = merged[:60]
+	}
+	partial := len(remaining) > 0
 	ttl := r.ttl
-	timedOut := balancerTimedOut.Load() ||
-		(ctx.Err() == nil && errors.Is(groupCtx.Err(), context.DeadlineExceeded))
-	if timedOut && ttl > partialResolveTTL {
+	if partial && ttl > partialResolveTTL {
 		ttl = partialResolveTTL
 	}
-	r.store(key, options, ttl)
-	result := make([]StreamOption, len(options))
-	copy(result, options)
-	return result, nil
+	r.store(key, merged, ttl, remaining)
+	return cloneStreamOptions(merged), partial, nil
+}
+
+func cloneStreamOptions(options []StreamOption) []StreamOption {
+	out := make([]StreamOption, len(options))
+	copy(out, options)
+	return out
 }
 
 const (

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:omnicinema/api/hub_models.dart';
 import 'package:omnicinema/core/image_cache_policy.dart';
 import 'package:omnicinema/features/settings/playback_preferences.dart';
+import 'package:omnicinema/ui/ambient_background.dart';
 import 'package:omnicinema/ui/design_tokens.dart';
 import 'package:omnicinema/ui/detail/detail_backdrop.dart';
 import 'package:omnicinema/ui/media_widgets.dart';
@@ -889,6 +890,151 @@ void main() {
       // The explicit constructor stays untouched.
       expect(const PlaybackPreferences().lowMemoryMode, isFalse);
       expect(const PlaybackPreferences().posterCacheLimitMb, 256);
+    });
+  });
+
+  group('TV render economy (lowPower)', () {
+    testWidgets('glass decoration and focus glow drop blurred shadows', (
+      tester,
+    ) async {
+      late BuildContext context;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: OmniTheme.dark(),
+          home: Builder(
+            builder: (ctx) {
+              context = ctx;
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      final palette = OmniTheme.paletteOf(context);
+      final full = OmniTheme.glassDecoration(context, lowPower: false);
+      final economy = OmniTheme.glassDecoration(context, lowPower: true);
+      expect(full.boxShadow, isNotNull);
+      expect(full.boxShadow!, isNotEmpty);
+      expect(economy.boxShadow, isNotNull);
+      expect(economy.boxShadow!, isEmpty);
+      expect(OmniTheme.focusGlow(palette, economy: false), isNotEmpty);
+      expect(OmniTheme.focusGlow(palette, economy: true), isEmpty);
+      expect(OmniTheme.lowPower(lowPower: true), isTrue);
+      expect(OmniTheme.lowPower(lowPower: false), isFalse);
+    });
+
+    testWidgets('ambient background economy paints only the base gradient', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        const OmniAmbientBackground(lowPower: true, child: SizedBox.expand()),
+      );
+      int boxes() => tester
+          .widgetList<DecoratedBox>(
+            find.descendant(
+              of: find.byType(OmniAmbientBackground),
+              matching: find.byType(DecoratedBox),
+            ),
+          )
+          .length;
+      int painters() => tester
+          .widgetList<CustomPaint>(
+            find.descendant(
+              of: find.byType(OmniAmbientBackground),
+              matching: find.byType(CustomPaint),
+            ),
+          )
+          .where((paint) => paint.painter != null)
+          .length;
+      expect(boxes(), 1);
+      expect(painters(), 0);
+
+      await _pump(
+        tester,
+        const OmniAmbientBackground(lowPower: false, child: SizedBox.expand()),
+      );
+      expect(boxes(), greaterThan(1));
+      expect(painters(), 1);
+    });
+
+    testWidgets('OmniGlassPanel economy skips sheen painter and shadows', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        const Center(
+          child: OmniGlassPanel(lowPower: true, child: Text('Панель')),
+        ),
+      );
+      expect(find.text('Панель'), findsOneWidget);
+      final panel = find.byType(OmniGlassPanel);
+      expect(
+        find.descendant(of: panel, matching: find.byType(CustomPaint)),
+        findsNothing,
+      );
+      final container = tester.widget<Container>(
+        find.descendant(of: panel, matching: find.byType(Container)).first,
+      );
+      expect((container.decoration as BoxDecoration).boxShadow, isEmpty);
+
+      await _pump(
+        tester,
+        const Center(
+          child: OmniGlassPanel(lowPower: false, child: Text('Панель')),
+        ),
+      );
+      expect(
+        find.descendant(of: panel, matching: find.byType(CustomPaint)),
+        findsOneWidget,
+      );
+      final full = tester.widget<Container>(
+        find.descendant(of: panel, matching: find.byType(Container)).first,
+      );
+      expect((full.decoration as BoxDecoration).boxShadow, isNotEmpty);
+    });
+
+    testWidgets('PosterArtwork economy drops badge shadows', (tester) async {
+      List<BoxShadow> badgeShadows() => tester
+          .widgetList<Container>(
+            find.descendant(
+              of: find.byType(PosterArtwork),
+              matching: find.byType(Container),
+            ),
+          )
+          .map((c) => (c.decoration as BoxDecoration?)?.boxShadow)
+          .whereType<List<BoxShadow>>()
+          .expand((s) => s)
+          .toList();
+
+      await _pump(
+        tester,
+        const Center(
+          child: PosterArtwork(
+            card: _remoteCard,
+            width: 140,
+            height: 203,
+            lowPower: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(badgeShadows(), isEmpty);
+
+      await _pump(
+        tester,
+        const Center(
+          child: PosterArtwork(
+            card: _remoteCard,
+            width: 140,
+            height: 203,
+            lowPower: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(badgeShadows(), isNotEmpty);
     });
   });
 }

@@ -64,6 +64,25 @@ func TestLiveYouTube(t *testing.T) {
 	}
 	t.Logf("YouTube live Piped search OK: %d items, %d ids, sample=%s", len(items), ids, sampleID)
 
+	// The InnerTube WEB search fallback (used when every Piped instance is
+	// down) must answer on its own as well.
+	innerCtx, innerCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer innerCancel()
+	innerItems, err := adapter.innertubeSearch(innerCtx, "documentary")
+	if err != nil {
+		t.Fatalf("live InnerTube search: %v", err)
+	}
+	innerIDs := 0
+	for _, item := range innerItems {
+		if id := youtubeIDFromPipedURL(item.URL); id != "" {
+			innerIDs++
+		}
+	}
+	if innerIDs == 0 {
+		t.Fatalf("live InnerTube search returned no video ids: %+v", innerItems)
+	}
+	t.Logf("YouTube live InnerTube search OK: %d items, %d ids", len(innerItems), innerIDs)
+
 	playCtx, playCancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer playCancel()
 	videoID := strings.TrimSpace(os.Getenv("OMNICINEMA_LIVE_YOUTUBE_VIDEO_ID"))
@@ -87,4 +106,5 @@ func TestLiveYouTube(t *testing.T) {
 	t.Logf("YouTube live InnerTube OK: %d options, first=%s %s play=%s fallbacks=%d",
 		len(options), options[0].Quality, options[0].SourceType,
 		options[0].PlayURL[:minIntLive(len(options[0].PlayURL), 90)], len(options[0].FallbackURLs))
+	probeLiveStream(playCtx, t, options[0])
 }

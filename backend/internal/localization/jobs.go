@@ -352,7 +352,7 @@ func (s *Service) executeJob(jobID string, req JobRequest, comp Components) {
 			j.Stage = "Загрузка субтитров"
 			j.Progress = 7
 		})
-		raw, err := subtitles.DownloadSubtitle(ctx, s.clientFor(candidate.DownloadURL), candidate.DownloadURL, s.allowPrivate, comp.MaxSubtitleBytes)
+		raw, err := subtitles.DownloadCandidate(ctx, comp.Providers, candidate, s.clientFor(candidate.DownloadURL), s.allowPrivate, comp.MaxSubtitleBytes)
 		if err != nil {
 			fail(fmt.Errorf("не удалось скачать выбранные субтитры: %w", err))
 			return
@@ -856,8 +856,6 @@ func (s *Service) searchProviders(ctx context.Context, comp Components, q subtit
 		})
 	}
 	_ = group.Wait()
-	seen := make(map[string]bool)
-	seenIDs := make(map[string]bool)
 	merged := make([]subtitles.Candidate, 0)
 	successes := 0
 	var firstErr error
@@ -869,26 +867,7 @@ func (s *Service) searchProviders(ctx context.Context, comp Components, q subtit
 			continue
 		}
 		successes++
-		for _, c := range res.candidates {
-			key := strings.ToLower(strings.TrimSpace(c.DownloadURL))
-			if key == "" || seen[key] {
-				continue
-			}
-			idKey := ""
-			if source := strings.TrimSpace(c.Source); source != "" {
-				if id := strings.TrimSpace(c.ID); id != "" {
-					idKey = strings.ToLower(source + "|" + id)
-				}
-			}
-			if idKey != "" && seenIDs[idKey] {
-				continue
-			}
-			seen[key] = true
-			if idKey != "" {
-				seenIDs[idKey] = true
-			}
-			merged = append(merged, c)
-		}
+		merged = append(merged, res.candidates...)
 	}
 	if successes == 0 {
 		if firstErr != nil {
@@ -896,7 +875,18 @@ func (s *Service) searchProviders(ctx context.Context, comp Components, q subtit
 		}
 		return nil, errors.New("источники субтитров недоступны")
 	}
-	subtitles.SortCandidates(merged)
+	rankQuery := subtitles.RankingQuery{
+		VideoHash:         q.VideoHash,
+		ReleaseName:       q.ReleaseName,
+		PreferredLanguage: comp.TargetLanguage,
+		Season:            q.Season,
+		Episode:           q.Episode,
+		Year:              q.Year,
+	}
+	if preferred := subtitles.NormalizeLanguage(q.Language); preferred != "" {
+		rankQuery.PreferredLanguage = preferred
+	}
+	merged = subtitles.RankCandidates(merged, rankQuery)
 	if len(merged) > 80 {
 		merged = merged[:80]
 	}

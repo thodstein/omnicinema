@@ -49,8 +49,8 @@ func TestParseRepositoryManifest(t *testing.T) {
 	if adapterWarnings != 0 {
 		t.Fatalf("tube adapter warnings = %d, want 0 (Q3 resolved by tube_adapters): %v", adapterWarnings, warnings)
 	}
-	if m.ManifestVersion != "1.5.0" {
-		t.Fatalf("manifest_version = %q, want 1.5.0", m.ManifestVersion)
+	if m.ManifestVersion != "1.6.0" {
+		t.Fatalf("manifest_version = %q, want 1.6.0", m.ManifestVersion)
 	}
 	if len(m.AISeriesSources.Feeds) != 3 {
 		t.Fatalf("ai feeds = %d, want 3", len(m.AISeriesSources.Feeds))
@@ -98,7 +98,7 @@ func TestParseRepositoryManifest(t *testing.T) {
 	}
 	for id, wantURL := range map[string]string{
 		"kodik":            "https://kodik-api.com",
-		"rezka_adapter":    "https://rezka.ag",
+		"rezka_adapter":    "https://rezka.fi",
 		"collaps_adapter":  "https://api.bhcesh.me",
 		"alloha_adapter":   "https://apbugall.org/v2",
 		"okru_adapter":     "https://ok.ru",
@@ -121,8 +121,8 @@ func TestParseRepositoryManifest(t *testing.T) {
 	for _, agg := range m.TorrentProviders.Aggregators {
 		aggregatorsByID[agg.ID] = agg
 	}
-	if len(m.TorrentProviders.Aggregators) != 5 {
-		t.Fatalf("aggregators = %d, want 5", len(m.TorrentProviders.Aggregators))
+	if len(m.TorrentProviders.Aggregators) != 16 {
+		t.Fatalf("aggregators = %d, want 16", len(m.TorrentProviders.Aggregators))
 	}
 	for id, want := range map[string]struct {
 		typ     string
@@ -155,8 +155,16 @@ func TestParseRepositoryManifest(t *testing.T) {
 		rezka.LoginEnv != "REZKA_LOGIN" || rezka.PasswordEnv != "REZKA_PASSWORD" {
 		t.Fatalf("rezka app headers/login env not configured: %+v", rezka)
 	}
-	if len(rezka.Mirrors) != 2 || rezka.Mirrors[0] != "https://hdrzk.org" || rezka.Mirrors[1] != "https://rezka-ua.tv" {
+	if rezka.BaseURL != "https://rezka.fi" {
+		t.Fatalf("rezka base_url = %q, want rezka.fi account mirror", rezka.BaseURL)
+	}
+	if len(rezka.Mirrors) != 3 || rezka.Mirrors[0] != "https://rezka.ag" || rezka.Mirrors[1] != "https://rezka-ua.tv" ||
+		rezka.Mirrors[2] != "https://hdrezka.me" {
 		t.Fatalf("rezka mirrors = %v", rezka.Mirrors)
+	}
+	if rezka.WorkerBaseURL != "https://rezka.metrpiva.com" || rezka.WorkerKPBaseURL != "https://kp.metrpiva.com" ||
+		rezka.WorkerReferer != "https://metrpiva.com/" {
+		t.Fatalf("rezka worker proxy not configured: %+v", rezka)
 	}
 	collaps := balancersByID["collaps_adapter"]
 	if len(collaps.EmbedHosts) != 6 || collaps.EmbedHosts[0] != "https://api.datavex.ws" ||
@@ -268,7 +276,7 @@ func syntheticManifest() map[string]any {
 		},
 		"metadata_providers": map[string]any{
 			"movies_and_series": []any{map[string]any{"id": "tmdb", "priority": 1, "base_url": "https://api.themoviedb.org/3", "enabled": true}},
-			"doramas":           []any{map[string]any{"id": "shikimori", "priority": 1, "base_url": "https://shikimori.one/api", "enabled": true}},
+			"doramas":           []any{map[string]any{"id": "shikimori", "priority": 1, "base_url": "https://shikimori.io/api", "enabled": true}},
 			"ai_series":         []any{map[string]any{"id": "curated", "priority": 1, "enabled": true}},
 			"kids":              []any{map[string]any{"id": "tmdb_kids", "priority": 1, "enabled": true, "certifications_allowlist": []string{"0+", "G"}}},
 		},
@@ -1019,11 +1027,14 @@ func TestManifestCollapsRezkaFieldsValidation(t *testing.T) {
 		map[string]any{
 			"id": "rezka_adapter", "priority": 2, "categories": []string{"movies", "series"},
 			"enabled": true, "base_url": "https://rezka.ag",
-			"mirrors":           []string{"https://hdrzk.org", "https://rezka-ua.tv"},
-			"app_headers_hosts": []string{"hdrzk.org"},
-			"login_env":         "REZKA_LOGIN",
-			"password_env":      "REZKA_PASSWORD",
-			"cookie_env":        "REZKA_COOKIE",
+			"mirrors":            []string{"https://hdrzk.org", "https://rezka-ua.tv"},
+			"app_headers_hosts":  []string{"hdrzk.org"},
+			"worker_base_url":    "https://rezka.metrpiva.com",
+			"worker_kp_base_url": "https://kp.metrpiva.com",
+			"worker_referer":     "https://metrpiva.com/",
+			"login_env":          "REZKA_LOGIN",
+			"password_env":       "REZKA_PASSWORD",
+			"cookie_env":         "REZKA_COOKIE",
 		},
 	}
 	if err := parse(raw); err != nil {
@@ -1042,6 +1053,10 @@ func TestManifestCollapsRezkaFieldsValidation(t *testing.T) {
 		{"app_headers_hosts empty", "app_headers_hosts", []string{"  "}, "app_headers_hosts"},
 		{"login_env invalid", "login_env", "not an env", "login_env"},
 		{"password_env invalid", "password_env", "rezka-password", "password_env"},
+		{"worker_base_url bad URL", "worker_base_url", "rezka.metrpiva.com", "worker_base_url"},
+		{"worker_kp_base_url bad URL", "worker_kp_base_url", "ftp://kp.metrpiva.com", "worker_kp_base_url"},
+		{"worker_mirrors bad URL", "worker_mirrors", []string{"rezka.metrpiva.com"}, "rezka.metrpiva.com"},
+		{"worker_referer bad URL", "worker_referer", "not-a-url", "worker_referer"},
 	}
 	for _, tc := range cases {
 		raw := syntheticManifest()
@@ -1055,5 +1070,25 @@ func TestManifestCollapsRezkaFieldsValidation(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("%s: expected %q error, got %v", tc.name, tc.wantErr, err)
 		}
+	}
+
+	// worker_referer is required whenever a worker base URL is declared.
+	rawNoReferer := syntheticManifest()
+	rawNoReferer["http_balancers"] = []any{map[string]any{
+		"id": "rezka_adapter", "priority": 2, "categories": []string{"movies"}, "enabled": true,
+		"base_url": "https://rezka.fi", "worker_base_url": "https://rezka.metrpiva.com",
+	}}
+	if err := parse(rawNoReferer); err == nil || !strings.Contains(err.Error(), "worker_referer") {
+		t.Fatalf("worker_referer missing error = %v", err)
+	}
+	// worker_kp_base_url requires worker_base_url.
+	rawKPOnly := syntheticManifest()
+	rawKPOnly["http_balancers"] = []any{map[string]any{
+		"id": "rezka_adapter", "priority": 2, "categories": []string{"movies"}, "enabled": true,
+		"base_url": "https://rezka.fi", "worker_kp_base_url": "https://kp.metrpiva.com",
+		"worker_referer": "https://metrpiva.com/",
+	}}
+	if err := parse(rawKPOnly); err == nil || !strings.Contains(err.Error(), "worker_kp_base_url") {
+		t.Fatalf("worker_kp_base_url without worker_base_url error = %v", err)
 	}
 }

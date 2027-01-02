@@ -43,6 +43,7 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.net.NetworkInterface as JavaNetworkInterface
 import libbox.NetworkInterface as LibboxNetworkInterface
 
@@ -67,11 +68,21 @@ class OmniVpnService :
         const val ACTION_CONNECT = "com.thodstein.omnicinema.vpn.action.CONNECT"
         const val ACTION_DISCONNECT = "com.thodstein.omnicinema.vpn.action.DISCONNECT"
         const val EXTRA_CONFIG_JSON = "config_json"
+        const val EXTRA_KILL_SWITCH = "kill_switch"
 
         const val STATE_DISCONNECTED = "disconnected"
         const val STATE_CONNECTING = "connecting"
         const val STATE_CONNECTED = "connected"
+
+        /** Kill-switch is active: traffic is routed into a black-hole TUN until reconnect. */
+        const val STATE_BLOCKED = "blocked"
         const val STATE_ERROR = "error"
+
+        const val PREFS_NAME = "omnicinema_vpn"
+        const val PREF_KILL_SWITCH = "vpn_kill_switch"
+        const val KILL_SWITCH_MESSAGE = "VPN отключён — сеть заблокирована до переподключения"
+        const val BLOCKED_SESSION_NAME = "OmniCinema: сеть заблокирована"
+        const val BLOCKED_NOTIFICATION_TITLE = "Сеть заблокирована"
 
         private const val CHANNEL_ID = "omnicinema_vpn"
         private const val NOTIFICATION_ID = 4108
@@ -91,6 +102,27 @@ class OmniVpnService :
             state = value
             lastError = error
         }
+
+        /** Kill-switch toggle persisted in SharedPreferences; enabled by default. */
+        fun isKillSwitchEnabled(context: Context): Boolean =
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_KILL_SWITCH, true)
+            }.getOrDefault(true)
+
+        fun setKillSwitchEnabled(
+            context: Context,
+            enabled: Boolean,
+        ) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_KILL_SWITCH, enabled)
+                    .apply()
+            }
+        }
     }
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -98,6 +130,19 @@ class OmniVpnService :
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+
+    /**
+     * Black-hole interface kept open while the kill-switch is active. Nothing reads from or
+     * writes to this fd, so all routed packets are dropped by the kernel.
+     */
+    @Volatile
+    private var blockingInterface: ParcelFileDescriptor? = null
+
+    /** Incremented on every lifecycle transition so queued work from a previous one is ignored. */
+    private val lifecycleToken = AtomicInteger(0)
+
+    /** Incremented whenever an engine instance is replaced so stale callbacks are ignored. */
+    private val serverGeneration = AtomicInteger(0)
 
     @Volatile
     private var commandServer: CommandServer? = null
@@ -122,51 +167,72 @@ class OmniVpnService :
         startId: Int,
     ): Int {
         when (intent?.action) {
-            ACTION_CONNECT -> handleConnect(intent.getStringExtra(EXTRA_CONFIG_JSON))
+            ACTION_CONNECT -> {
+                // The connect intent carries the persisted kill-switch value; keep prefs in sync
+                // so a service restart (START_STICKY) uses the same setting.
+                if (intent.hasExtra(EXTRA_KILL_SWITCH)) {
+                    setKillSwitchEnabled(this, intent.getBooleanExtra(EXTRA_KILL_SWITCH, true))
+                }
+                handleConnect(intent.getStringExtra(EXTRA_CONFIG_JSON))
+            }
             ACTION_DISCONNECT -> handleDisconnect()
         }
         return START_STICKY
     }
 
     private fun handleConnect(configJson: String?) {
+        val token = lifecycleToken.incrementAndGet()
         if (configJson.isNullOrBlank()) {
             setState(STATE_ERROR, "Не передана конфигурация sing-box")
             stopSelf()
             return
         }
         startForegroundCompat(buildNotification("Подключение…", "Запуск sing-box"))
-        if (commandServer != null && configJson == lastConfigJson) {
+        // Explicitly let the tunnel follow the system default network.
+        runCatching { setUnderlyingNetworks(null) }
+        val blockedNow = blockingInterface != null
+        if (commandServer != null && configJson == lastConfigJson && !blockedNow) {
             updateNotification("VPN подключён", ENGINE_NAME)
             return
         }
         setState(STATE_CONNECTING)
-        worker.execute {
-            val previous = commandServer
-            if (previous != null) {
-                commandServer = null
-                runCatching { previous.closeService() }
-                runCatching { previous.close() }
-            }
+        postLifecycle {
+            if (token != lifecycleToken.get()) return@postLifecycle
+            stopEngine()
             try {
                 startLibbox(configJson)
+                if (token != lifecycleToken.get()) {
+                    // Disconnect/revoke won the race while the engine was starting.
+                    stopEngine()
+                    closeTunInterface()
+                    return@postLifecycle
+                }
                 lastConfigJson = configJson
+                // Safety net: the real tunnel has replaced any blocking interface.
+                closeBlockingInterface()
                 setState(STATE_CONNECTED)
                 updateNotification("VPN подключён", ENGINE_NAME)
             } catch (err: Throwable) {
                 lastConfigJson = null
-                runCatching { commandServer?.closeService() }
-                runCatching { commandServer?.close() }
-                commandServer = null
-                runCatching { tunInterface?.close() }
-                tunInterface = null
-                setState(STATE_ERROR, "Ошибка запуска sing-box: ${err.message ?: err.javaClass.simpleName}")
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopEngine()
+                closeTunInterface()
+                if (token != lifecycleToken.get()) return@postLifecycle
+                val detail = "Ошибка запуска sing-box: ${err.message ?: err.javaClass.simpleName}"
+                if (isKillSwitchEnabled(this)) {
+                    // Kill-switch: never let traffic leak when the tunnel failed to start.
+                    // The previous blocking interface (if any) is still valid — keep it.
+                    enterBlockedState(force = false)
+                } else {
+                    setState(STATE_ERROR, detail)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }
     }
 
     private fun startLibbox(configJson: String) {
+        val generation = serverGeneration.incrementAndGet()
         val versionName =
             runCatching {
                 packageManager.getPackageInfo(packageName, 0).versionName
@@ -200,7 +266,10 @@ class OmniVpnService :
                 override fun serviceReload() {}
 
                 override fun serviceStop() {
-                    setState(STATE_DISCONNECTED)
+                    // Stale handlers (engine replaced on purpose) must not touch the state.
+                    if (generation != serverGeneration.get()) return
+                    // The core stopped the service on its own: treat as an unexpected tunnel drop.
+                    postLifecycle { onTunnelLost() }
                 }
 
                 override fun setSystemProxyEnabled(enabled: Boolean) {}
@@ -226,8 +295,14 @@ class OmniVpnService :
         }
     }
 
-    private fun handleDisconnect() {
-        lastConfigJson = null
+    private fun postLifecycle(action: () -> Unit) {
+        if (worker.isShutdown) return
+        runCatching { worker.execute(action) }
+    }
+
+    /** Closes the libbox engine and invalidates its callback generation. */
+    private fun stopEngine() {
+        serverGeneration.incrementAndGet()
         val server = commandServer
         commandServer = null
         if (server != null) {
@@ -235,32 +310,124 @@ class OmniVpnService :
             runCatching { server.close() }
         }
         closeDefaultInterfaceMonitor(null)
-        runCatching { tunInterface?.close() }
+    }
+
+    private fun closeTunInterface() {
+        val fd = tunInterface
         tunInterface = null
+        if (fd != null) runCatching { fd.close() }
+    }
+
+    private fun closeBlockingInterface() {
+        val fd = blockingInterface
+        blockingInterface = null
+        if (fd != null) runCatching { fd.close() }
+    }
+
+    /** Unexpected tunnel drop (revoke, engine stop, connect failure) with kill-switch handling. */
+    private fun onTunnelLost() {
+        if (isKillSwitchEnabled(this)) {
+            enterBlockedState(force = true)
+        } else {
+            handleDisconnectInternal()
+        }
+    }
+
+    /**
+     * Kill-switch: replaces the tunnel with a black-hole VPN interface so every packet (IPv4 and
+     * IPv6, including this app's own traffic) is routed into a fd nobody reads from. The state is
+     * reported as [STATE_BLOCKED] with [KILL_SWITCH_MESSAGE]; when Android refuses to establish
+     * the interface (consent revoked or another VPN is active) a persistent notification explains
+     * that network protection is lost and the service stops.
+     */
+    private fun enterBlockedState(force: Boolean) {
+        lifecycleToken.incrementAndGet()
+        stopEngine()
+        closeTunInterface()
+        lastConfigJson = null
+        setState(STATE_BLOCKED, KILL_SWITCH_MESSAGE)
+        val keepExistingBlock = !force && blockingInterface != null
+        if (keepExistingBlock || establishBlockingInterface()) {
+            updateNotification(BLOCKED_NOTIFICATION_TITLE, KILL_SWITCH_MESSAGE)
+        } else {
+            // establish() returned null / threw (permission revoked or another VPN is active).
+            showBlockedFallbackNotification()
+            stopForeground(STOP_FOREGROUND_DETACH)
+            stopSelf()
+        }
+    }
+
+    private fun establishBlockingInterface(): Boolean {
+        closeBlockingInterface()
+        return try {
+            val builder =
+                Builder()
+                    .setSession(BLOCKED_SESSION_NAME)
+                    .setMtu(1280)
+                    .setBlocking(false)
+            // Black-hole: route all traffic here and never read the fd, so packets are dropped.
+            // No DNS servers are configured on purpose, and no app is excluded from the block.
+            builder.addAddress("10.255.255.1", 32)
+            builder.addRoute("0.0.0.0", 0)
+            // IPv6 is blocked too when the device supports it (avoids IPv6 leaks).
+            runCatching { builder.addAddress("fd00:255:255::1", 128) }
+            runCatching { builder.addRoute("::", 0) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { builder.setMetered(false) }
+            }
+            val pfd = builder.establish()
+            if (pfd == null) {
+                false
+            } else {
+                blockingInterface = pfd
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun handleDisconnect() {
+        lifecycleToken.incrementAndGet()
+        postLifecycle { handleDisconnectInternal() }
+    }
+
+    private fun handleDisconnectInternal() {
+        releaseTunnelResources()
         setState(STATE_DISCONNECTED)
+        cancelNotification()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
+    private fun releaseTunnelResources() {
+        lastConfigJson = null
+        stopEngine()
+        closeTunInterface()
+        closeBlockingInterface()
+    }
+
     override fun onRevoke() {
-        handleDisconnect()
+        // System revoked the tunnel (user/system settings or another VPN took over).
+        lifecycleToken.incrementAndGet()
+        postLifecycle {
+            if (isKillSwitchEnabled(this)) {
+                enterBlockedState(force = true)
+            } else {
+                handleDisconnectInternal()
+            }
+        }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        val server = commandServer
-        commandServer = null
-        if (server != null) {
-            runCatching { server.closeService() }
-            runCatching { server.close() }
-        }
-        closeDefaultInterfaceMonitor(null)
-        runCatching { tunInterface?.close() }
-        tunInterface = null
-        if (state != STATE_DISCONNECTED) {
+        lifecycleToken.incrementAndGet()
+        worker.shutdownNow()
+        releaseTunnelResources()
+        // Keep ERROR/BLOCKED: lastError and the blocked warning must survive stopSelf().
+        if (state == STATE_CONNECTED || state == STATE_CONNECTING) {
             setState(STATE_DISCONNECTED)
         }
-        worker.shutdownNow()
         super.onDestroy()
     }
 
@@ -320,10 +487,14 @@ class OmniVpnService :
             disallowed += packageName
             disallowed.forEach { pkg -> runCatching { builder.addDisallowedApplication(pkg) } }
         }
+        // Only one VPN interface can exist per app: release the previous tunnel and any
+        // blocking (kill-switch) interface right before establishing the new TUN.
+        closeTunInterface()
+        closeBlockingInterface()
         val pfd =
             builder.establish() ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
-        runCatching { tunInterface?.close() }
         tunInterface = pfd
+        runCatching { setUnderlyingNetworks(null) }
         return pfd.fd
     }
 
@@ -709,5 +880,20 @@ class OmniVpnService :
     ) {
         val manager = getSystemService(NotificationManager::class.java)
         runCatching { manager?.notify(NOTIFICATION_ID, buildNotification(title, text)) }
+    }
+
+    private fun showBlockedFallbackNotification() {
+        val manager = getSystemService(NotificationManager::class.java)
+        runCatching {
+            manager?.notify(
+                NOTIFICATION_ID,
+                buildNotification(BLOCKED_NOTIFICATION_TITLE, KILL_SWITCH_MESSAGE),
+            )
+        }
+    }
+
+    private fun cancelNotification() {
+        val manager = getSystemService(NotificationManager::class.java)
+        runCatching { manager?.cancel(NOTIFICATION_ID) }
     }
 }

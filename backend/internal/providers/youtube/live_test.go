@@ -39,4 +39,13 @@ func TestLiveYouTubeProvider(t *testing.T) {
 		t.Fatalf("unexpected live card: %+v", first)
 	}
 	t.Logf("YouTube provider live OK: %d cards, first=%s (%d) %s poster=%s", len(cards), first.Title, first.Year, first.SourceURL, first.PosterURL)
+
+	items, err := client.searchInnerTube(ctx, "documentary")
+	if err != nil {
+		t.Fatalf("live InnerTube provider search: %v", err)
+	}
+	if len(items) == 0 {
+		t.Fatal("live InnerTube provider search returned no items")
+	}
+	t.Logf("YouTube provider InnerTube search OK: %d items, first=%q (%ds)", len(items), items[0].Title, items[0].Duration)
 }

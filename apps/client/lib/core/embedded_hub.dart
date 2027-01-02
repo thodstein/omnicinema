@@ -79,11 +79,22 @@ const String _embeddedPoiskKinoKey = String.fromEnvironment(
 const String _embeddedPoiskKinoFallbacks = String.fromEnvironment(
   'OMNI_POISKKINO_API_KEY_FALLBACKS',
 );
+const String _embeddedFilmixUser = String.fromEnvironment('OMNI_FILMIX_USER');
+const String _embeddedFilmixPass = String.fromEnvironment('OMNI_FILMIX_PASS');
 const String _embeddedTraktAccessToken = String.fromEnvironment(
   'OMNI_TRAKT_ACCESS_TOKEN',
 );
 const String _embeddedShikimoriToken = String.fromEnvironment(
   'OMNI_SHIKIMORI_TOKEN',
+);
+const String _embeddedShikimoriRefreshToken = String.fromEnvironment(
+  'OMNI_SHIKIMORI_REFRESH_TOKEN',
+);
+const String _embeddedShikimoriClientId = String.fromEnvironment(
+  'OMNI_SHIKIMORI_CLIENT_ID',
+);
+const String _embeddedShikimoriClientSecret = String.fromEnvironment(
+  'OMNI_SHIKIMORI_CLIENT_SECRET',
 );
 const String _embeddedParserProxy = String.fromEnvironment(
   'OMNI_EMBEDDED_PARSER_PROXY_URL',
@@ -110,6 +121,9 @@ Map<String, String> embeddedProviderEnvironment() {
   add('TRAKT_CLIENT_ID', _embeddedTraktClientId);
   add('TRAKT_ACCESS_TOKEN', _embeddedTraktAccessToken);
   add('SHIKIMORI_TOKEN', _embeddedShikimoriToken);
+  add('SHIKIMORI_REFRESH_TOKEN', _embeddedShikimoriRefreshToken);
+  add('SHIKIMORI_CLIENT_ID', _embeddedShikimoriClientId);
+  add('SHIKIMORI_CLIENT_SECRET', _embeddedShikimoriClientSecret);
   add('REZKA_COOKIE', _embeddedRezkaCookie);
   add('REZKA_LOGIN', _embeddedRezkaLogin);
   add('REZKA_PASSWORD', _embeddedRezkaPassword);
@@ -118,6 +132,8 @@ Map<String, String> embeddedProviderEnvironment() {
   add('OMDB_API_KEY_FALLBACKS', _embeddedOmdBFallbacks);
   add('POISKKINO_API_KEY', _embeddedPoiskKinoKey);
   add('POISKKINO_API_KEY_FALLBACKS', _embeddedPoiskKinoFallbacks);
+  add('FILMIX_USER', _embeddedFilmixUser);
+  add('FILMIX_PASS', _embeddedFilmixPass);
   add('VAULT_TOKEN', _embeddedVaultToken);
   add('PARSER_PROXY_URL', _embeddedParserProxy);
   return env;

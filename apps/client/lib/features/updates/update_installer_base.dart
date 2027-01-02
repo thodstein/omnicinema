@@ -17,6 +17,36 @@ class InstallResult {
   final bool openedLink;
 }
 
+/// Thrown by [WindowsInstallerRunner] when the setup executable could not be
+/// started at all (no process was created), allowing the updater to fall back
+/// to the portable zip flow. A process that started and exited with a non-zero
+/// code is reported as an unsuccessful [InstallResult] instead.
+class WindowsInstallerLaunchException implements Exception {
+  WindowsInstallerLaunchException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Capability of native installers that can silently run the downloaded
+/// Windows setup executable (`OmniCinemaSetup-*.exe`).
+///
+/// Kept as a separate interface so web/mobile installers and test doubles
+/// that only implement [UpdateInstaller] stay source-compatible.
+abstract class WindowsInstallerRunner {
+  /// Runs the verified setup [exePath] with the Inno Setup silent flags
+  /// (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-`,
+  /// plus `/DIR=<installDir>` when [installDir] is provided).
+  ///
+  /// Returns [InstallResult] with `installed: false` and a Russian message
+  /// (including the exit code) when the process ran but exited non-zero.
+  /// Throws [WindowsInstallerLaunchException] when the process could not be
+  /// started, and [UnsupportedError] on non-Windows platforms.
+  Future<InstallResult> installInstaller(String exePath, {String? installDir});
+}
+
 /// Platform-specific hand-off of a downloaded update (or download link on web).
 abstract class UpdateInstaller {
   /// Whether [UpdateService] should stream the asset into a file returned by

@@ -528,10 +528,288 @@ void main() {
     expect(find.byKey(const ValueKey('search-tv-hint')), findsOneWidget);
     expect(
       find.text(
-        'Вниз — к результатам · OK — открыть · Назад — очистить/к поиску',
+        'OK — клавиатура · Вниз — к результатам · Назад — очистить/к поиску',
       ),
       findsOneWidget,
     );
+  });
+
+  Future<void> openTvKeyboard(WidgetTester tester) async {
+    _fieldFocusNode(tester).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsOneWidget);
+    _expectFocusInside(tester, find.byKey(const ValueKey('tv-keyboard')));
+  }
+
+  Future<void> tapTvKeys(WidgetTester tester, String text) async {
+    for (final char in text.characters) {
+      final key = find.byKey(ValueKey('tv-key-$char'));
+      expect(key, findsOneWidget, reason: 'На клавиатуре нет клавиши «$char»');
+      await tester.tap(key);
+      await tester.pump();
+    }
+  }
+
+  testWidgets('OK/Enter на поле открывает ТВ-клавиатуру без системного IME', (
+    tester,
+  ) async {
+    _useTvSurface(tester);
+    final f = await _makeSearchFixture();
+    await _pumpSearch(
+      tester,
+      catalog: f.catalog,
+      library: f.library,
+      tvHints: true,
+    );
+
+    final field = tester.widget<TextField>(_searchField);
+    expect(field.readOnly, isTrue);
+    tester.testTextInput.log.clear();
+
+    // Тап (OK) по полю открывает панель, системная клавиатура не вызывается.
+    await tester.tap(_searchField);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsOneWidget);
+    _expectFocusInside(tester, find.byKey(const ValueKey('tv-keyboard')));
+    expect(
+      tester.testTextInput.log.where((call) => call.method == 'TextInput.show'),
+      isEmpty,
+    );
+    expect(tester.testTextInput.isVisible, isFalse);
+
+    // Escape закрывает панель и возвращает фокус на поле.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsNothing);
+    expect(_fieldFocusNode(tester).hasFocus, isTrue);
+
+    // Enter на сфокусированном поле тоже открывает панель без IME.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsOneWidget);
+    _expectFocusInside(tester, find.byKey(const ValueKey('tv-keyboard')));
+    expect(
+      tester.testTextInput.log.where((call) => call.method == 'TextInput.show'),
+      isEmpty,
+    );
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('Клавиши ТВ-панели печатают запрос и запускают поиск', (
+    tester,
+  ) async {
+    _useTvSurface(tester);
+    final f = await _makeSearchFixture();
+    await _pumpSearch(
+      tester,
+      catalog: f.catalog,
+      library: f.library,
+      tvHints: true,
+    );
+    await openTvKeyboard(tester);
+
+    await tapTvKeys(tester, 'матр');
+    expect(_fieldText(tester), 'матр');
+
+    await tester.tap(find.byKey(const ValueKey('tv-key-backspace')));
+    await tester.pump();
+    expect(_fieldText(tester), 'мат');
+
+    await tester.tap(find.byKey(const ValueKey('tv-key-clear')));
+    await tester.pump();
+    expect(_fieldText(tester), isEmpty);
+    // Панель остаётся открытой после «Очистить».
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsOneWidget);
+
+    await tapTvKeys(tester, 'матрица');
+    expect(_fieldText(tester), 'матрица');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(f.mock.searchQueries, contains('матрица'));
+  });
+
+  testWidgets('«Найти» скрывает панель и показывает результаты', (
+    tester,
+  ) async {
+    _useTvSurface(tester);
+    final f = await _makeSearchFixture();
+    await _pumpSearch(
+      tester,
+      catalog: f.catalog,
+      library: f.library,
+      tvHints: true,
+    );
+    await openTvKeyboard(tester);
+
+    await tapTvKeys(tester, 'матрица');
+    await tester.tap(find.byKey(const ValueKey('tv-key-submit')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsNothing);
+    expect(f.mock.searchQueries, contains('матрица'));
+    expect(find.text('Результаты поиска: 2'), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-tmdb:603-0')), findsOneWidget);
+    expect(
+      _fieldFocusNode(tester).hasFocus,
+      isTrue,
+      reason:
+          'Фокус должен вернуться на поле, сейчас: '
+          '${FocusManager.instance.primaryFocus?.debugLabel}',
+    );
+  });
+
+  testWidgets('Back закрывает панель, сохраняя запрос; системный BACK тоже', (
+    tester,
+  ) async {
+    _useTvSurface(tester);
+    final f = await _makeSearchFixture();
+    await _pumpSearch(
+      tester,
+      catalog: f.catalog,
+      library: f.library,
+      tvHints: true,
+    );
+    await openTvKeyboard(tester);
+    await tapTvKeys(tester, 'мат');
+    expect(_fieldText(tester), 'мат');
+
+    // Escape/Back при открытой панели закрывает её, не очищая запрос.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsNothing);
+    expect(_fieldText(tester), 'мат');
+    expect(_fieldFocusNode(tester).hasFocus, isTrue);
+
+    // Системный BACK (PopScope) при открытой панели тоже закрывает панель,
+    // а не очищает запрос.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsNothing);
+    expect(_fieldText(tester), 'мат');
+    expect(_fieldFocusNode(tester).hasFocus, isTrue);
+
+    // Следующий системный BACK уже на заполненном поле очищает запрос.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(_fieldText(tester), isEmpty);
+    expect(_fieldFocusNode(tester).hasFocus, isTrue);
+  });
+
+  testWidgets(
+    'BACK сразу после закрытия клавиатуры очищает запрос, не выходя с экрана',
+    (tester) async {
+      _useTvSurface(tester);
+      final f = await _makeSearchFixture();
+      await _pumpSearch(
+        tester,
+        catalog: f.catalog,
+        library: f.library,
+        tvHints: true,
+      );
+      await openTvKeyboard(tester);
+      await tapTvKeys(tester, 'мат');
+      expect(_fieldText(tester), 'мат');
+
+      // Системный BACK закрывает панель; без «лишних» кадров (как на ТВ, где
+      // после снятия панели нет IME-события) следующий BACK обязан очистить
+      // заполненное поле, а не всплыть с экрана поиска.
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('tv-keyboard')), findsNothing);
+      expect(_fieldText(tester), 'мат');
+
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.byType(SearchScreen), findsOneWidget);
+      expect(_fieldText(tester), isEmpty);
+      expect(_fieldFocusNode(tester).hasFocus, isTrue);
+    },
+  );
+
+  testWidgets('Кнопка очистки поля в ТВ-режиме очищает и возвращает фокус', (
+    tester,
+  ) async {
+    _useTvSurface(tester);
+    final f = await _makeSearchFixture();
+    await _pumpSearch(
+      tester,
+      catalog: f.catalog,
+      library: f.library,
+      tvHints: true,
+    );
+    await openTvKeyboard(tester);
+    await tapTvKeys(tester, 'мат');
+
+    final clearButton = find.byKey(const ValueKey('search-clear-button'));
+    expect(clearButton, findsOneWidget);
+    await tester.tap(clearButton);
+    await tester.pumpAndSettle();
+
+    expect(_fieldText(tester), isEmpty);
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsNothing);
+    expect(_fieldFocusNode(tester).hasFocus, isTrue);
+  });
+
+  testWidgets('Аппаратная клавиатура в ТВ-режиме печатает, стирает и ищет', (
+    tester,
+  ) async {
+    _useTvSurface(tester);
+    final f = await _makeSearchFixture();
+    await _pumpSearch(
+      tester,
+      catalog: f.catalog,
+      library: f.library,
+      tvHints: true,
+    );
+
+    final fieldNode = _fieldFocusNode(tester);
+    fieldNode.requestFocus();
+    await tester.pump();
+    expect(fieldNode.hasFocus, isTrue);
+
+    Future<void> typeKey(LogicalKeyboardKey key, String char) async {
+      await tester.sendKeyEvent(key, character: char);
+      await tester.pump();
+    }
+
+    await typeKey(LogicalKeyboardKey.keyM, 'м');
+    await typeKey(LogicalKeyboardKey.keyA, 'а');
+    await typeKey(LogicalKeyboardKey.keyT, 'т');
+    await typeKey(LogicalKeyboardKey.keyR, 'р');
+    await typeKey(LogicalKeyboardKey.keyI, 'и');
+    await typeKey(LogicalKeyboardKey.keyC, 'ц');
+    await typeKey(LogicalKeyboardKey.keyA, 'а');
+    expect(_fieldText(tester), 'матрица');
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsNothing);
+
+    // Backspace удаляет последний символ.
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    expect(_fieldText(tester), 'матриц');
+    await typeKey(LogicalKeyboardKey.keyA, 'а');
+    expect(_fieldText(tester), 'матрица');
+
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(f.mock.searchQueries, contains('матрица'));
+
+    // Enter с аппаратной клавиатуры отправляет запрос и не открывает панель.
+    final callsBefore = f.mock.searchCalls;
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-keyboard')), findsNothing);
+    expect(f.mock.searchCalls, greaterThan(callsBefore));
+
+    // ArrowDown по-прежнему переводит фокус на первый результат.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(fieldNode.hasFocus, isFalse);
+    _expectFocusInside(tester, find.byKey(const ValueKey('search-tmdb:603-0')));
   });
 
   group('cacheWidth', () {

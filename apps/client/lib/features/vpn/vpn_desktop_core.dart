@@ -195,9 +195,19 @@ class SingBoxDesktopConfig {
 /// * No admin rights / TUN required.
 /// * State is persisted so a crash restarts cleanly (stale process killed,
 ///   proxy settings restored, temp config deleted).
-/// * Any failure cleans up proxy/config/process.
+/// * Any failure cleans up proxy/config/process (the saved system proxy
+///   snapshot is restored on connect failure, sidecar crash, disconnect and
+///   stale-state recovery), so OS proxy settings never point at a dead port.
+/// * Kill-switch is honestly unsupported: blocking packets at the OS level
+///   requires a network filter driver (Windows Filtering Platform callout /
+///   Linux nftables + redirect) that is out of scope for the unprivileged
+///   sidecar. [setKillSwitch] is a no-op returning `false`.
 class DesktopSingBoxVpnPlatform
-    implements VpnPlatform, VpnProxyProvider, VpnStateSource {
+    implements
+        VpnPlatform,
+        VpnProxyProvider,
+        VpnStateSource,
+        VpnKillSwitchPlatform {
   DesktopSingBoxVpnPlatform({
     required this.launcher,
     required this.proxy,
@@ -301,6 +311,23 @@ class DesktopSingBoxVpnPlatform
 
   @override
   Future<bool> prepare() async => true;
+
+  // --- kill-switch (honest unsupported) ------------------------------------------------------
+  //
+  // Clearing the system proxy (see connect/_watchProcess/disconnect/
+  // _recoverIfNeeded) makes applications fall back to a direct connection
+  // rather than a dead proxy; a real fail-closed kill-switch would need an OS
+  // packet filter driver and is therefore reported as unsupported instead of
+  // pretending to block traffic.
+
+  @override
+  Future<bool> killSwitchSupported() async => false;
+
+  @override
+  Future<bool> getKillSwitch() async => false;
+
+  @override
+  Future<bool> setKillSwitch(bool enabled) async => false;
 
   @override
   Future<VpnState> status() async {

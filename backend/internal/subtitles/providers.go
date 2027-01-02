@@ -24,6 +24,15 @@ type Query struct {
 	Year    int
 	Season  int
 	Episode int
+
+	// Optional hints for providers that do not rely on IMDb ids or need media
+	// fingerprints / language preferences.
+	OriginalTitle string
+	ReleaseName   string
+	Language      string
+	VideoHash     string
+	FileSize      int64
+	TVDBID        int
 }
 
 // Candidate is a subtitle search result from a provider.
@@ -41,6 +50,11 @@ type Candidate struct {
 	DownloadURL   string `json:"download_url"`
 	Season        int    `json:"season,omitempty"`
 	Episode       int    `json:"episode,omitempty"`
+	// Hash is the media fingerprint the candidate is bound to (e.g. BSPlayer
+	// movie hash); used for ranking and deduplication.
+	Hash          string `json:"hash,omitempty"`
+	DownloadCount int    `json:"download_count,omitempty"`
+	Rating        string `json:"rating,omitempty"`
 	score         int
 }
 
@@ -48,6 +62,32 @@ type Candidate struct {
 type Provider interface {
 	ID() string
 	Search(ctx context.Context, q Query) ([]Candidate, error)
+}
+
+// CandidateDownloader is optionally implemented by providers whose download
+// step needs more than a plain GET on Candidate.DownloadURL (HTML gate pages,
+// POST forms, SOAP-specific headers or gzip payloads).
+type CandidateDownloader interface {
+	DownloadCandidate(ctx context.Context, candidate Candidate, allowPrivate bool, maxBytes int64) ([]byte, error)
+}
+
+// DownloadCandidate downloads the selected candidate using the provider that
+// produced it when that provider implements CandidateDownloader, otherwise it
+// falls back to a guarded DownloadSubtitle GET.
+func DownloadCandidate(ctx context.Context, providers []Provider, candidate Candidate, client *http.Client, allowPrivate bool, maxBytes int64) ([]byte, error) {
+	source := strings.TrimSpace(candidate.Source)
+	if source != "" {
+		for _, provider := range providers {
+			if provider == nil || provider.ID() != source {
+				continue
+			}
+			if downloader, ok := provider.(CandidateDownloader); ok {
+				return downloader.DownloadCandidate(ctx, candidate, allowPrivate, maxBytes)
+			}
+			break
+		}
+	}
+	return DownloadSubtitle(ctx, client, candidate.DownloadURL, allowPrivate, maxBytes)
 }
 
 var imdbPattern = regexp.MustCompile(`^tt\d{5,12}$`)
@@ -325,6 +365,16 @@ func DownloadSubtitle(ctx context.Context, client *http.Client, rawURL string, a
 			return nil, err
 		}
 		body = unpacked
+	}
+	// Some providers (subf2m, fansubs, ZIP mirrors) ship SRT files inside a
+	// ZIP archive. Unpack one bounded subtitle member (max 4 MiB or the
+	// caller budget, whichever is lower) without path traversal or zip bombs.
+	if isZipArchive(body) {
+		content, _, err := ExtractSubtitleFromZip(body, ZipSelectOptions{MaxBytes: maxBytes})
+		if err != nil {
+			return nil, fmt.Errorf("субтитры: распаковка ZIP: %w", err)
+		}
+		body = content
 	}
 	if len(body) == 0 {
 		return nil, errors.New("субтитры: пустой файл")

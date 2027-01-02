@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../ui/ambient_background.dart';
 import '../../ui/design_tokens.dart';
 import 'account_controller.dart';
+import 'sync/realtime_sync.dart';
 
 /// Settings card for the lightweight PocketBase account and cross-device sync.
 class AccountCard extends StatefulWidget {
@@ -55,6 +56,21 @@ class _AccountCardState extends State<AccountCard> {
       return;
     }
     await action(email, password);
+  }
+
+  String _realtimeStatusLabel(AccountController controller) {
+    if (!controller.realtimeEnabled) {
+      return 'Синхронизация в реальном времени: выкл';
+    }
+    return switch (controller.realtimeStatus) {
+      RealtimeSyncStatus.connecting =>
+        'Синхронизация в реальном времени: подключение…',
+      RealtimeSyncStatus.connected =>
+        'Синхронизация в реальном времени: подключено',
+      RealtimeSyncStatus.reconnecting =>
+        'Синхронизация в реальном времени: переподключение…',
+      RealtimeSyncStatus.disabled => 'Синхронизация в реальном времени: выкл',
+    };
   }
 
   @override
@@ -168,6 +184,16 @@ class _AccountCardState extends State<AccountCard> {
             'Сервер: ${controller.baseUrl}',
             style: theme.textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            _realtimeStatusLabel(controller),
+            key: const Key('account-realtime-status'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: controller.realtimeStatus == RealtimeSyncStatus.connected
+                  ? scheme.primary
+                  : scheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 8),

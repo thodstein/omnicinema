@@ -4,6 +4,7 @@ package config
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -44,6 +45,10 @@ type Config struct {
 	PoiskKinoAPIKeyFallbacks []string
 	TraktAccessToken         string
 	ShikimoriToken           string
+	ShikimoriRefreshToken    string
+	ShikimoriClientID        string
+	ShikimoriClientSecret    string
+	ShikimoriTokenFile       string
 }
 
 // hubAPITokenPlaceholderPrefix marks the public placeholder value shipped in
@@ -107,7 +112,30 @@ func FromLookup(get func(string) string) Config {
 		PoiskKinoAPIKeyFallbacks: splitList(get("POISKKINO_API_KEY_FALLBACKS")),
 		TraktAccessToken:         strings.TrimSpace(get("TRAKT_ACCESS_TOKEN")),
 		ShikimoriToken:           strings.TrimSpace(get("SHIKIMORI_TOKEN")),
+		ShikimoriRefreshToken:    strings.TrimSpace(get("SHIKIMORI_REFRESH_TOKEN")),
+		ShikimoriClientID:        strings.TrimSpace(get("SHIKIMORI_CLIENT_ID")),
+		ShikimoriClientSecret:    strings.TrimSpace(get("SHIKIMORI_CLIENT_SECRET")),
+		ShikimoriTokenFile:       strings.TrimSpace(get("SHIKIMORI_TOKEN_FILE")),
 	}
+}
+
+// ShikimoriTokenPath returns the rotated Shikimori OAuth token file path:
+// SHIKIMORI_TOKEN_FILE when set, otherwise "shikimori_token.json" next to the
+// Hub cache database (writable on desktop, Android embedded sidecar and Docker
+// volume alike). Empty when neither is configured.
+func (c Config) ShikimoriTokenPath() string {
+	if path := strings.TrimSpace(c.ShikimoriTokenFile); path != "" {
+		return path
+	}
+	cachePath := strings.TrimSpace(c.CacheDBPath)
+	if cachePath == "" || cachePath == ":memory:" {
+		return ""
+	}
+	dir := filepath.Dir(cachePath)
+	if dir == "." || dir == "" {
+		return "shikimori_token.json"
+	}
+	return filepath.Join(dir, "shikimori_token.json")
 }
 
 // Addr returns the listen address for the HTTP server. HUB_BIND_HOST lets

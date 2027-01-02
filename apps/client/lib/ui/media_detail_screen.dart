@@ -1949,6 +1949,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
         streams: owns ? catalog.streams : const <StreamOption>[],
         resolving: owns ? catalog.resolving : true,
         error: owns ? catalog.streamError : null,
+        topUpPending: owns ? catalog.streamsPartial : false,
         filter: _streamFilter,
         onFilterChanged: (value) => setState(() => _streamFilter = value),
         onRetry: () => unawaited(_resolveCard()),

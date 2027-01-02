@@ -182,7 +182,17 @@ type HTTPBalancer struct {
 	EmbedHosts []string `json:"embed_hosts,omitempty"`
 	// AppHeadersHosts lists mirror hostnames that require the Android app
 	// HTTP profile (Rezka: hdrzk.org).
-	AppHeadersHosts    []string `json:"app_headers_hosts,omitempty"`
+	AppHeadersHosts []string `json:"app_headers_hosts,omitempty"`
+	// WorkerBaseURL/WorkerKPBaseURL declare the community HDRezka JSON proxy
+	// keyed by Kinopoisk id (AhueRezka workers): /info, /episodes,
+	// /movie-stream, /episode-stream on the base and /search, /film on the KP
+	// host. WorkerReferer is the Referer header that proxy requires.
+	// WorkerMirrors/WorkerKPMirrors are optional failover lists.
+	WorkerBaseURL      string   `json:"worker_base_url,omitempty"`
+	WorkerMirrors      []string `json:"worker_mirrors,omitempty"`
+	WorkerKPBaseURL    string   `json:"worker_kp_base_url,omitempty"`
+	WorkerKPMirrors    []string `json:"worker_kp_mirrors,omitempty"`
+	WorkerReferer      string   `json:"worker_referer,omitempty"`
 	LoginEnv           string   `json:"login_env,omitempty"`
 	PasswordEnv        string   `json:"password_env,omitempty"`
 	Origin             string   `json:"origin,omitempty"`
@@ -241,17 +251,43 @@ type IPTVPlaylist struct {
 
 // AceStreamEngine configures the optional AceStream engine.
 type AceStreamEngine struct {
+	Enabled   bool   `json:"enabled"`
+	Endpoint  string `json:"endpoint"`
+	HLSPrefix string `json:"hls_prefix,omitempty"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+}
+
+// IPTVXtreamSource describes an Xtream Codes-compatible provider. Credentials
+// are referenced by env name only and validated against the manifest allowlist.
+type IPTVXtreamSource struct {
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	BaseURL     string `json:"base_url"`
+	UsernameEnv string `json:"username_env,omitempty"`
+	PasswordEnv string `json:"password_env,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Priority    int    `json:"priority,omitempty"`
+}
+
+// IPTVStalkerSource describes a Stalker Portal (MAC-auth) provider.
+type IPTVStalkerSource struct {
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	BaseURL  string `json:"base_url"`
+	MACEnv   string `json:"mac_env,omitempty"`
 	Enabled  bool   `json:"enabled"`
-	Endpoint string `json:"endpoint"`
+	Priority int    `json:"priority,omitempty"`
 }
 
 // IPTVSources describes IPTV playlists, EPG and failover settings.
 type IPTVSources struct {
-	AutoRefreshHours      int             `json:"auto_refresh_hours"`
-	FailoverByChannelName bool            `json:"failover_by_channel_name"`
-	EPGXMLTVURLs          []string        `json:"epg_xmltv_urls"`
-	Playlists             []IPTVPlaylist  `json:"playlists"`
-	AceStreamEngine       AceStreamEngine `json:"acestream_engine,omitempty"`
+	AutoRefreshHours      int                 `json:"auto_refresh_hours"`
+	FailoverByChannelName bool                `json:"failover_by_channel_name"`
+	EPGXMLTVURLs          []string            `json:"epg_xmltv_urls"`
+	Playlists             []IPTVPlaylist      `json:"playlists"`
+	AceStreamEngine       AceStreamEngine     `json:"acestream_engine,omitempty"`
+	XtreamSources         []IPTVXtreamSource  `json:"xtream_sources,omitempty"`
+	StalkerSources        []IPTVStalkerSource `json:"stalker_sources,omitempty"`
 }
 
 // TubeAdapterConfig declares an isolated adult HTTP/tube adapter in the
@@ -382,12 +418,23 @@ type LocalizationConfig struct {
 }
 
 // IntroMarkersConfig declares the external skip-marker provider (TheIntroDB).
+// IntroSubProvider configures an auxiliary skip-marker provider in the
+// TheIntroDB -> AniSkip -> SponsorBlock chain (base URL, timeout, categories).
+type IntroSubProvider struct {
+	Enabled    bool     `json:"enabled"`
+	BaseURL    string   `json:"base_url"`
+	TimeoutMS  int      `json:"timeout_ms,omitempty"`
+	Categories []string `json:"categories,omitempty"`
+}
+
 type IntroMarkersConfig struct {
-	Enabled         bool   `json:"enabled"`
-	Provider        string `json:"provider,omitempty"`
-	BaseURL         string `json:"base_url,omitempty"`
-	TimeoutMS       int    `json:"timeout_ms,omitempty"`
-	CacheTTLMinutes int    `json:"cache_ttl_minutes,omitempty"`
+	Enabled         bool              `json:"enabled"`
+	Provider        string            `json:"provider,omitempty"`
+	BaseURL         string            `json:"base_url,omitempty"`
+	TimeoutMS       int               `json:"timeout_ms,omitempty"`
+	CacheTTLMinutes int               `json:"cache_ttl_minutes,omitempty"`
+	AniSkip         *IntroSubProvider `json:"aniskip,omitempty"`
+	SponsorBlock    *IntroSubProvider `json:"sponsorblock,omitempty"`
 }
 
 // ScrobblingConfig declares the declarative endpoints of external watch
@@ -480,12 +527,14 @@ const (
 // rejected by validation and ignored at runtime (defense in depth against
 // exfiltrating Hub secrets through a crafted manifest).
 var balancerEnvAllowlist = map[string]map[string]bool{
-	"login_env":           {"REZKA_LOGIN": true},
-	"password_env":        {"REZKA_PASSWORD": true},
+	"login_env":           {"REZKA_LOGIN": true, "FILMIX_USER": true},
+	"password_env":        {"REZKA_PASSWORD": true, "FILMIX_PASS": true, "XTREAM_PASSWORD": true},
 	"token_env":           {"KODIK_TOKEN": true, "COLLAPS_TOKEN": true, "ALLOHA_TOKEN": true, "HDVB_TOKEN": true},
 	"token_fallbacks_env": {"ALLOHA_TOKEN_FALLBACKS": true},
 	"secret_token_env":    {"ALLOHA_SECRET_TOKEN": true},
 	"cookie_env":          {"REZKA_COOKIE": true},
+	"username_env":        {"XTREAM_USERNAME": true},
+	"mac_env":             {"STALKER_MAC": true},
 }
 
 var reservedEnvPrefixes = []string{
@@ -526,6 +575,64 @@ func IsAllowedManifestEnvName(name string) bool {
 		}
 	}
 	return false
+}
+
+// validateManifestEnvRef validates an env-reference field outside the
+// http_balancers section (IPTV xtream/stalker credentials) against the same
+// allowlist mechanism.
+func validateManifestEnvRef(section, field, value string) error {
+	name := strings.TrimSpace(value)
+	if name == "" {
+		return nil
+	}
+	if !envNameRe.MatchString(name) {
+		return fmt.Errorf("%s: %s %q должен быть именем переменной окружения", section, field, value)
+	}
+	if isReservedEnvName(name) {
+		return fmt.Errorf("%s: %s %q использует зарезервированную переменную окружения", section, field, value)
+	}
+	allowed, ok := balancerEnvAllowlist[field]
+	if !ok || !allowed[name] {
+		return fmt.Errorf("%s: %s %q не входит в allowlist переменных окружения", section, field, value)
+	}
+	return nil
+}
+
+var sponsorBlockCategories = map[string]bool{
+	"sponsor": true, "selfpromo": true, "interaction": true, "intro": true, "outro": true,
+	"preview": true, "music_offtopic": true, "filler": true, "poi_highlight": true,
+}
+
+func validateIntroSubProvider(name string, cfg *IntroSubProvider, allowCategories bool) []string {
+	var errs []string
+	if cfg == nil || !cfg.Enabled {
+		return errs
+	}
+	if !isHTTPURL(cfg.BaseURL) || IsPlaceholder(cfg.BaseURL) {
+		errs = append(errs, fmt.Sprintf("intro_markers.%s.base_url должен быть абсолютным http(s) URL без плейсхолдеров", name))
+	}
+	if cfg.TimeoutMS < 0 || cfg.TimeoutMS > 30000 {
+		errs = append(errs, fmt.Sprintf("intro_markers.%s.timeout_ms должен быть в диапазоне 0..30000", name))
+	}
+	if allowCategories {
+		seen := map[string]bool{}
+		for _, raw := range cfg.Categories {
+			category := strings.ToLower(strings.TrimSpace(raw))
+			if category == "" {
+				continue
+			}
+			if !sponsorBlockCategories[category] {
+				errs = append(errs, fmt.Sprintf("intro_markers.%s.categories: неизвестная категория %q", name, raw))
+			}
+			if seen[category] {
+				errs = append(errs, fmt.Sprintf("intro_markers.%s.categories: дублирующаяся категория %q", name, raw))
+			}
+			seen[category] = true
+		}
+	} else if len(cfg.Categories) > 0 {
+		errs = append(errs, fmt.Sprintf("intro_markers.%s.categories не поддерживается этим провайдером", name))
+	}
+	return errs
 }
 
 func validateBalancerEnvName(balancerID, field, value string) error {
@@ -782,7 +889,8 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			if provider.Type != "" {
 				switch provider.Type {
 				case "yts", "anilibria", "kitsu", "anilist", "dailymotion", "internetarchive", "ivi", "omdb", "poiskkino",
-					"vkvideo", "okru", "peertube", "rutube", "youtube":
+					"vkvideo", "okru", "peertube", "rutube", "youtube",
+					"animevost", "wikimedia", "nasa", "vimeo", "anime365":
 				default:
 					if provider.Enabled {
 						warnings = append(warnings, fmt.Sprintf("metadata_providers.%s.%s: неизвестный type %q будет пропущен", section.name, provider.ID, provider.Type))
@@ -799,7 +907,8 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			}
 			switch provider.Type {
 			case "yts", "anilibria", "kitsu", "anilist", "dailymotion", "internetarchive", "ivi", "omdb", "poiskkino",
-				"vkvideo", "okru", "peertube", "rutube", "youtube":
+				"vkvideo", "okru", "peertube", "rutube", "youtube",
+				"animevost", "wikimedia", "nasa", "vimeo", "anime365":
 				if provider.Enabled && strings.TrimSpace(provider.BaseURL) == "" {
 					addErr("metadata_providers.%s.%s: base_url обязателен для типа %q", section.name, provider.ID, provider.Type)
 				}
@@ -852,14 +961,16 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 				addErr("torrent_providers.aggregators.%s: неизвестная категория %q", agg.ID, category)
 			}
 		}
+		directTracker := strings.HasPrefix(agg.Type, "direct_")
 		switch agg.Type {
-		case "jacred", "prowlarr", "knaben", "apibay", "torrents_csv":
+		case "jacred", "prowlarr", "knaben", "apibay", "torrents_csv", "bt4g", "eztv", "animegarden", "bitmagnet":
 		default:
-			if agg.Enabled {
+			if agg.Enabled && !directTracker {
 				warnings = append(warnings, fmt.Sprintf("torrent_providers.aggregators.%s: неизвестный type %q будет пропущен", agg.ID, agg.Type))
 			}
 		}
-		if agg.Type == "knaben" || agg.Type == "apibay" || agg.Type == "torrents_csv" {
+		if agg.Type == "knaben" || agg.Type == "apibay" || agg.Type == "torrents_csv" ||
+			agg.Type == "bt4g" || agg.Type == "eztv" || agg.Type == "animegarden" || agg.Type == "bitmagnet" || directTracker {
 			rawURL := strings.TrimSpace(agg.BaseURL)
 			if agg.Enabled {
 				switch {
@@ -915,6 +1026,18 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		endpoints := append([]string{bal.BaseURL, bal.PlayerHost, bal.LinkHost, bal.EmbedHost, bal.Origin, bal.IframeReferer, bal.AuthURL}, bal.Mirrors...)
 		endpoints = append(endpoints, bal.EmbedHosts...)
 		endpoints = append(endpoints, bal.Instances...)
+		endpoints = append(endpoints, bal.WorkerBaseURL, bal.WorkerKPBaseURL)
+		endpoints = append(endpoints, bal.WorkerMirrors...)
+		endpoints = append(endpoints, bal.WorkerKPMirrors...)
+		if referer := strings.TrimSpace(bal.WorkerReferer); referer != "" && !isHTTPURL(referer) {
+			addErr("http_balancers.%s: worker_referer должен быть абсолютным http(s) URL", bal.ID)
+		}
+		if strings.TrimSpace(bal.WorkerBaseURL) != "" && strings.TrimSpace(bal.WorkerReferer) == "" {
+			addErr("http_balancers.%s: worker_referer обязателен при заданном worker_base_url", bal.ID)
+		}
+		if strings.TrimSpace(bal.WorkerKPBaseURL) != "" && strings.TrimSpace(bal.WorkerBaseURL) == "" {
+			addErr("http_balancers.%s: worker_kp_base_url задан без worker_base_url", bal.ID)
+		}
 		for _, endpoint := range endpoints {
 			if strings.TrimSpace(endpoint) == "" {
 				continue
@@ -1052,6 +1175,61 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 			addErr("iptv_sources.playlists.%s: url должен начинаться с http(s)://", pl.ID)
 		}
 	}
+	seenXtream := map[string]bool{}
+	for _, src := range m.IPTVSources.XtreamSources {
+		if seenXtream[src.ID] || seenPlaylist[src.ID] {
+			addErr("iptv_sources.xtream_sources: дублирующийся id %q", src.ID)
+		}
+		seenXtream[src.ID] = true
+		if strings.TrimSpace(src.ID) == "" {
+			addErr("iptv_sources.xtream_sources: элемент без id")
+			continue
+		}
+		if src.Enabled && (!isHTTPURL(src.BaseURL) || IsPlaceholder(src.BaseURL)) {
+			addErr("iptv_sources.xtream_sources.%s: base_url должен быть абсолютным http(s) URL", src.ID)
+		}
+		for _, target := range []struct {
+			field string
+			value string
+		}{{"username_env", src.UsernameEnv}, {"password_env", src.PasswordEnv}} {
+			if err := validateManifestEnvRef("iptv_sources.xtream_sources."+src.ID, target.field, target.value); err != nil {
+				addErr("%s", err.Error())
+			}
+		}
+		if src.Enabled && (strings.TrimSpace(src.UsernameEnv) == "" || strings.TrimSpace(src.PasswordEnv) == "") {
+			addErr("iptv_sources.xtream_sources.%s: username_env и password_env обязательны", src.ID)
+		}
+	}
+	for _, src := range m.IPTVSources.StalkerSources {
+		if src.ID != "" && (seenXtream[src.ID] || seenPlaylist[src.ID]) {
+			addErr("iptv_sources.stalker_sources: дублирующийся id %q", src.ID)
+		}
+		seenXtream[src.ID] = true
+		if strings.TrimSpace(src.ID) == "" {
+			addErr("iptv_sources.stalker_sources: элемент без id")
+			continue
+		}
+		if src.Enabled && (!isHTTPURL(src.BaseURL) || IsPlaceholder(src.BaseURL)) {
+			addErr("iptv_sources.stalker_sources.%s: base_url должен быть абсолютным http(s) URL", src.ID)
+		}
+		if err := validateManifestEnvRef("iptv_sources.stalker_sources."+src.ID, "mac_env", src.MACEnv); err != nil {
+			addErr("%s", err.Error())
+		}
+		if src.Enabled && strings.TrimSpace(src.MACEnv) == "" {
+			addErr("iptv_sources.stalker_sources.%s: mac_env обязателен", src.ID)
+		}
+	}
+	if ace := m.IPTVSources.AceStreamEngine; ace.Enabled {
+		if !isHTTPURL(ace.Endpoint) || IsPlaceholder(ace.Endpoint) {
+			addErr("iptv_sources.acestream_engine.endpoint должен быть абсолютным http(s) URL")
+		}
+		if ace.TimeoutMS < 0 || ace.TimeoutMS > 60000 {
+			addErr("iptv_sources.acestream_engine.timeout_ms должен быть в диапазоне 0..60000")
+		}
+		if prefix := strings.TrimSpace(ace.HLSPrefix); prefix != "" && (len(prefix) > 512 || strings.ContainsAny(prefix, " \t\r\n")) {
+			addErr("iptv_sources.acestream_engine.hls_prefix должен быть не длиннее 512 символов без пробелов")
+		}
+	}
 
 	// Media feeds (concerts, clips): validate URLs/placeholders like AI feeds.
 	for _, section := range []struct {
@@ -1104,8 +1282,10 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		if !src.Enabled {
 			continue
 		}
-		if src.Type != "stremio_addons" && src.Type != "opensubtitles_v3" && src.Type != "opensubtitles_rest" {
-			addErr("subtitle_sources.%s: неизвестный type %q (ожидается stremio_addons, opensubtitles_v3 или opensubtitles_rest)", src.ID, src.Type)
+		switch src.Type {
+		case "stremio_addons", "opensubtitles_v3", "opensubtitles_rest", "subf2m", "fansubs", "subvault", "bsplayer":
+		default:
+			addErr("subtitle_sources.%s: неизвестный type %q (ожидается stremio_addons, opensubtitles_v3, opensubtitles_rest, subf2m, fansubs, subvault или bsplayer)", src.ID, src.Type)
 		}
 		if !isHTTPURL(src.BaseURL) || IsPlaceholder(src.BaseURL) {
 			addErr("subtitle_sources.%s: base_url должен быть абсолютным http(s) URL без плейсхолдеров", src.ID)
@@ -1337,6 +1517,12 @@ func Validate(m *Manifest, raw string) ([]string, error) {
 		}
 		if im.CacheTTLMinutes < 0 {
 			addErr("intro_markers.cache_ttl_minutes не может быть отрицательным")
+		}
+		for _, errMsg := range validateIntroSubProvider("aniskip", im.AniSkip, false) {
+			addErr("%s", errMsg)
+		}
+		for _, errMsg := range validateIntroSubProvider("sponsorblock", im.SponsorBlock, true) {
+			addErr("%s", errMsg)
 		}
 	}
 

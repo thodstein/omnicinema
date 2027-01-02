@@ -134,6 +134,9 @@ jobs:
       OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
       OMNI_TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
       OMNI_SHIKIMORI_TOKEN: ${{ secrets.SHIKIMORI_TOKEN }}
+      OMNI_SHIKIMORI_REFRESH_TOKEN: ${{ secrets.SHIKIMORI_REFRESH_TOKEN }}
+      OMNI_SHIKIMORI_CLIENT_ID: ${{ secrets.SHIKIMORI_CLIENT_ID }}
+      OMNI_SHIKIMORI_CLIENT_SECRET: ${{ secrets.SHIKIMORI_CLIENT_SECRET }}
       OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
       OMNI_REZKA_LOGIN: ${{ secrets.REZKA_LOGIN }}
       OMNI_REZKA_PASSWORD: ${{ secrets.REZKA_PASSWORD }}
@@ -142,6 +145,8 @@ jobs:
       OMNI_OMDB_API_KEY_FALLBACKS: ${{ secrets.OMDB_API_KEY_FALLBACKS }}
       OMNI_POISKKINO_API_KEY: ${{ secrets.POISKKINO_API_KEY }}
       OMNI_POISKKINO_API_KEY_FALLBACKS: ${{ secrets.POISKKINO_API_KEY_FALLBACKS }}
+      OMNI_FILMIX_USER: ${{ secrets.FILMIX_USER }}
+      OMNI_FILMIX_PASS: ${{ secrets.FILMIX_PASS }}
       OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -234,6 +239,9 @@ jobs:
           add_define OMNI_TRAKT_CLIENT_ID "${OMNI_TRAKT_CLIENT_ID:-}"
           add_define OMNI_TRAKT_ACCESS_TOKEN "${OMNI_TRAKT_ACCESS_TOKEN:-}"
           add_define OMNI_SHIKIMORI_TOKEN "${OMNI_SHIKIMORI_TOKEN:-}"
+          add_define OMNI_SHIKIMORI_REFRESH_TOKEN "${OMNI_SHIKIMORI_REFRESH_TOKEN:-}"
+          add_define OMNI_SHIKIMORI_CLIENT_ID "${OMNI_SHIKIMORI_CLIENT_ID:-}"
+          add_define OMNI_SHIKIMORI_CLIENT_SECRET "${OMNI_SHIKIMORI_CLIENT_SECRET:-}"
           add_define OMNI_REZKA_COOKIE "${OMNI_REZKA_COOKIE:-}"
           add_define OMNI_REZKA_LOGIN "${OMNI_REZKA_LOGIN:-}"
           add_define OMNI_REZKA_PASSWORD "${OMNI_REZKA_PASSWORD:-}"
@@ -242,6 +250,8 @@ jobs:
           add_define OMNI_OMDB_API_KEY_FALLBACKS "${OMNI_OMDB_API_KEY_FALLBACKS:-}"
           add_define OMNI_POISKKINO_API_KEY "${OMNI_POISKKINO_API_KEY:-}"
           add_define OMNI_POISKKINO_API_KEY_FALLBACKS "${OMNI_POISKKINO_API_KEY_FALLBACKS:-}"
+          add_define OMNI_FILMIX_USER "${OMNI_FILMIX_USER:-}"
+          add_define OMNI_FILMIX_PASS "${OMNI_FILMIX_PASS:-}"
           add_define OMNI_VAULT_TOKEN "${OMNI_VAULT_TOKEN:-}"
 
           # Mobile split APKs (TZ M6: armeabi-v7a + arm64-v8a)
@@ -321,6 +331,9 @@ jobs:
       OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
       OMNI_TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
       OMNI_SHIKIMORI_TOKEN: ${{ secrets.SHIKIMORI_TOKEN }}
+      OMNI_SHIKIMORI_REFRESH_TOKEN: ${{ secrets.SHIKIMORI_REFRESH_TOKEN }}
+      OMNI_SHIKIMORI_CLIENT_ID: ${{ secrets.SHIKIMORI_CLIENT_ID }}
+      OMNI_SHIKIMORI_CLIENT_SECRET: ${{ secrets.SHIKIMORI_CLIENT_SECRET }}
       OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
       OMNI_REZKA_LOGIN: ${{ secrets.REZKA_LOGIN }}
       OMNI_REZKA_PASSWORD: ${{ secrets.REZKA_PASSWORD }}
@@ -329,6 +342,8 @@ jobs:
       OMNI_OMDB_API_KEY_FALLBACKS: ${{ secrets.OMDB_API_KEY_FALLBACKS }}
       OMNI_POISKKINO_API_KEY: ${{ secrets.POISKKINO_API_KEY }}
       OMNI_POISKKINO_API_KEY_FALLBACKS: ${{ secrets.POISKKINO_API_KEY_FALLBACKS }}
+      OMNI_FILMIX_USER: ${{ secrets.FILMIX_USER }}
+      OMNI_FILMIX_PASS: ${{ secrets.FILMIX_PASS }}
       OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -357,6 +372,9 @@ jobs:
           if ($env:OMNI_TRAKT_CLIENT_ID) { $defines += "--dart-define=OMNI_TRAKT_CLIENT_ID=$env:OMNI_TRAKT_CLIENT_ID" }
           if ($env:OMNI_TRAKT_ACCESS_TOKEN) { $defines += "--dart-define=OMNI_TRAKT_ACCESS_TOKEN=$env:OMNI_TRAKT_ACCESS_TOKEN" }
           if ($env:OMNI_SHIKIMORI_TOKEN) { $defines += "--dart-define=OMNI_SHIKIMORI_TOKEN=$env:OMNI_SHIKIMORI_TOKEN" }
+          if ($env:OMNI_SHIKIMORI_REFRESH_TOKEN) { $defines += "--dart-define=OMNI_SHIKIMORI_REFRESH_TOKEN=$env:OMNI_SHIKIMORI_REFRESH_TOKEN" }
+          if ($env:OMNI_SHIKIMORI_CLIENT_ID) { $defines += "--dart-define=OMNI_SHIKIMORI_CLIENT_ID=$env:OMNI_SHIKIMORI_CLIENT_ID" }
+          if ($env:OMNI_SHIKIMORI_CLIENT_SECRET) { $defines += "--dart-define=OMNI_SHIKIMORI_CLIENT_SECRET=$env:OMNI_SHIKIMORI_CLIENT_SECRET" }
           if ($env:OMNI_REZKA_COOKIE) { $defines += "--dart-define=OMNI_REZKA_COOKIE=$env:OMNI_REZKA_COOKIE" }
           if ($env:OMNI_REZKA_LOGIN) { $defines += "--dart-define=OMNI_REZKA_LOGIN=$env:OMNI_REZKA_LOGIN" }
           if ($env:OMNI_REZKA_PASSWORD) { $defines += "--dart-define=OMNI_REZKA_PASSWORD=$env:OMNI_REZKA_PASSWORD" }
@@ -365,6 +383,8 @@ jobs:
           if ($env:OMNI_OMDB_API_KEY_FALLBACKS) { $defines += "--dart-define=OMNI_OMDB_API_KEY_FALLBACKS=$env:OMNI_OMDB_API_KEY_FALLBACKS" }
           if ($env:OMNI_POISKKINO_API_KEY) { $defines += "--dart-define=OMNI_POISKKINO_API_KEY=$env:OMNI_POISKKINO_API_KEY" }
           if ($env:OMNI_POISKKINO_API_KEY_FALLBACKS) { $defines += "--dart-define=OMNI_POISKKINO_API_KEY_FALLBACKS=$env:OMNI_POISKKINO_API_KEY_FALLBACKS" }
+          if ($env:OMNI_FILMIX_USER) { $defines += "--dart-define=OMNI_FILMIX_USER=$env:OMNI_FILMIX_USER" }
+          if ($env:OMNI_FILMIX_PASS) { $defines += "--dart-define=OMNI_FILMIX_PASS=$env:OMNI_FILMIX_PASS" }
           if ($env:OMNI_VAULT_TOKEN) { $defines += "--dart-define=OMNI_VAULT_TOKEN=$env:OMNI_VAULT_TOKEN" }
           flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:UPDATE_BUILD" @defines
       - name: Build embedded Go Hub sidecar
@@ -412,9 +432,143 @@ jobs:
           New-Item -ItemType Directory -Force -Path "apps\client\dist" | Out-Null
           Compress-Archive -Path "$releaseDir\*" -DestinationPath "apps\client\dist\OmniCinema-windows-x64.zip" -Force
           Get-ChildItem "apps\client\dist"
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          }
+          if (-not $iscc) { throw "Inno Setup compiler (ISCC.exe) not found on runner" }
+          $iss = "apps\client\windows\installer\omnicinema.iss"
+          $releaseDir = (Resolve-Path "apps\client\build\windows\x64\runner\Release").Path
+          & $iscc "/DAppVersion=$env:APP_VERSION" "/DAppBuild=$env:APP_BUILD" "/DReleaseDir=$releaseDir" $iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $installer = "apps\client\dist\OmniCinemaSetup-$env:APP_VERSION.exe"
+          if (-not (Test-Path $installer)) { throw "Installer not found: $installer" }
+          Get-Item $installer | Select-Object Name, Length
+          Get-ChildItem "apps\client\dist"
       - uses: actions/upload-artifact@v7
         with:
           name: windows-dist
+          path: apps/client/dist/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      APP_VERSION: ${{ needs.meta.outputs.version }}
+      APP_BUILD: ${{ needs.meta.outputs.build }}
+      UPDATE_BUILD: ${{ needs.meta.outputs.update_build }}
+      OMNI_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      OMNI_KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
+      OMNI_COLLAPS_TOKEN: ${{ secrets.COLLAPS_TOKEN }}
+      OMNI_ALLOHA_TOKEN: ${{ secrets.ALLOHA_TOKEN }}
+      OMNI_ALLOHA_TOKEN_FALLBACKS: ${{ secrets.ALLOHA_TOKEN_FALLBACKS }}
+      OMNI_ALLOHA_SECRET_TOKEN: ${{ secrets.ALLOHA_SECRET_TOKEN }}
+      OMNI_ALLOHA_PUBLIC_IP: ${{ secrets.ALLOHA_PUBLIC_IP }}
+      OMNI_KP_API_KEY: ${{ secrets.KP_API_KEY }}
+      OMNI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      OMNI_TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
+      OMNI_SHIKIMORI_TOKEN: ${{ secrets.SHIKIMORI_TOKEN }}
+      OMNI_SHIKIMORI_REFRESH_TOKEN: ${{ secrets.SHIKIMORI_REFRESH_TOKEN }}
+      OMNI_SHIKIMORI_CLIENT_ID: ${{ secrets.SHIKIMORI_CLIENT_ID }}
+      OMNI_SHIKIMORI_CLIENT_SECRET: ${{ secrets.SHIKIMORI_CLIENT_SECRET }}
+      OMNI_REZKA_COOKIE: ${{ secrets.REZKA_COOKIE }}
+      OMNI_REZKA_LOGIN: ${{ secrets.REZKA_LOGIN }}
+      OMNI_REZKA_PASSWORD: ${{ secrets.REZKA_PASSWORD }}
+      OMNI_HDVB_TOKEN: ${{ secrets.HDVB_TOKEN }}
+      OMNI_OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+      OMNI_OMDB_API_KEY_FALLBACKS: ${{ secrets.OMDB_API_KEY_FALLBACKS }}
+      OMNI_POISKKINO_API_KEY: ${{ secrets.POISKKINO_API_KEY }}
+      OMNI_POISKKINO_API_KEY_FALLBACKS: ${{ secrets.POISKKINO_API_KEY_FALLBACKS }}
+      OMNI_FILMIX_USER: ${{ secrets.FILMIX_USER }}
+      OMNI_FILMIX_PASS: ${{ secrets.FILMIX_PASS }}
+      OMNI_VAULT_TOKEN: ${{ secrets.VAULT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: subosito/flutter-action@v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtk-3-dev liblzma-dev libstdc++-12-dev
+      - name: Build Linux release
+        working-directory: apps/client
+        run: |
+          set -euo pipefail
+          flutter pub get
+          DEFINES=()
+          add_define() { if [ -n "${2:-}" ]; then DEFINES+=("--dart-define=$1=$2"); fi; }
+          add_define OMNI_TMDB_API_KEY "${OMNI_TMDB_API_KEY:-}"
+          add_define OMNI_KODIK_TOKEN "${OMNI_KODIK_TOKEN:-}"
+          add_define OMNI_COLLAPS_TOKEN "${OMNI_COLLAPS_TOKEN:-}"
+          add_define OMNI_ALLOHA_TOKEN "${OMNI_ALLOHA_TOKEN:-}"
+          add_define OMNI_ALLOHA_TOKEN_FALLBACKS "${OMNI_ALLOHA_TOKEN_FALLBACKS:-}"
+          add_define OMNI_ALLOHA_SECRET_TOKEN "${OMNI_ALLOHA_SECRET_TOKEN:-}"
+          add_define OMNI_ALLOHA_PUBLIC_IP "${OMNI_ALLOHA_PUBLIC_IP:-}"
+          add_define OMNI_KP_API_KEY "${OMNI_KP_API_KEY:-}"
+          add_define OMNI_TRAKT_CLIENT_ID "${OMNI_TRAKT_CLIENT_ID:-}"
+          add_define OMNI_TRAKT_ACCESS_TOKEN "${OMNI_TRAKT_ACCESS_TOKEN:-}"
+          add_define OMNI_SHIKIMORI_TOKEN "${OMNI_SHIKIMORI_TOKEN:-}"
+          add_define OMNI_SHIKIMORI_REFRESH_TOKEN "${OMNI_SHIKIMORI_REFRESH_TOKEN:-}"
+          add_define OMNI_SHIKIMORI_CLIENT_ID "${OMNI_SHIKIMORI_CLIENT_ID:-}"
+          add_define OMNI_SHIKIMORI_CLIENT_SECRET "${OMNI_SHIKIMORI_CLIENT_SECRET:-}"
+          add_define OMNI_REZKA_COOKIE "${OMNI_REZKA_COOKIE:-}"
+          add_define OMNI_REZKA_LOGIN "${OMNI_REZKA_LOGIN:-}"
+          add_define OMNI_REZKA_PASSWORD "${OMNI_REZKA_PASSWORD:-}"
+          add_define OMNI_HDVB_TOKEN "${OMNI_HDVB_TOKEN:-}"
+          add_define OMNI_OMDB_API_KEY "${OMNI_OMDB_API_KEY:-}"
+          add_define OMNI_OMDB_API_KEY_FALLBACKS "${OMNI_OMDB_API_KEY_FALLBACKS:-}"
+          add_define OMNI_POISKKINO_API_KEY "${OMNI_POISKKINO_API_KEY:-}"
+          add_define OMNI_POISKKINO_API_KEY_FALLBACKS "${OMNI_POISKKINO_API_KEY_FALLBACKS:-}"
+          add_define OMNI_FILMIX_USER "${OMNI_FILMIX_USER:-}"
+          add_define OMNI_FILMIX_PASS "${OMNI_FILMIX_PASS:-}"
+          add_define OMNI_VAULT_TOKEN "${OMNI_VAULT_TOKEN:-}"
+          flutter build linux --release --build-name="$APP_VERSION" --build-number="$UPDATE_BUILD" "${DEFINES[@]}"
+      - name: Add embedded Go Hub and sidecars (Linux x64)
+        run: |
+          set -euo pipefail
+          BUNDLE="apps/client/build/linux/x64/release/bundle"
+          (cd backend && go build -trimpath -ldflags "-s -w" -o "../$BUNDLE/omnicinema-hub" ./cmd/hub)
+          cd "$BUNDLE"
+          curl -fsSL --retry 3 -o TorrServer-linux-amd64 \
+            "https://github.com/YouROK/TorrServer/releases/download/MatriX.153/TorrServer-linux-amd64"
+          echo "4F05E0A723CD40D680C4FB3DEA0D96280CF18C34BE1558A2077B9F44A6CEFE48  TorrServer-linux-amd64" | sha256sum -c -
+          chmod +x TorrServer-linux-amd64 omnicinema-hub
+          PB_ZIP="pocketbase_0.40.6_linux_amd64.zip"
+          curl -fsSL --retry 3 -o "$PB_ZIP" \
+            "https://github.com/pocketbase/pocketbase/releases/download/v0.40.6/pocketbase_0.40.6_linux_amd64.zip"
+          echo "0E1F609158ED945F809F8A02AE012AA0427129C66EBB63C1AEE76F2C0309373F  $PB_ZIP" | sha256sum -c -
+          unzip -o "$PB_ZIP" pocketbase
+          rm -f "$PB_ZIP"
+          chmod +x pocketbase
+          cp -r "$GITHUB_WORKSPACE/deploy/pocketbase/pb_migrations" ./pb_migrations
+          cp -r "$GITHUB_WORKSPACE/licenses" ./licenses
+          ls -lh
+      - name: Package Linux x64 tar.gz
+        run: |
+          set -euo pipefail
+          mkdir -p apps/client/dist
+          tar -C apps/client/build/linux/x64/release/bundle -czf apps/client/dist/OmniCinema-linux-x64.tar.gz .
+          ls -lh apps/client/dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-dist
           path: apps/client/dist/*
           if-no-files-found: error
 
@@ -443,6 +597,7 @@ jobs:
             --build-name="$APP_VERSION" --build-number="$UPDATE_BUILD"
           mkdir -p dist
           (cd build/web && zip -qr ../../dist/OmniCinema-web-pwa.zip .)
+          bash ../../scripts/package_tv_pwa.sh build/web "$APP_VERSION" dist
           ls -lh dist
       - uses: actions/upload-artifact@v7
         with:
@@ -452,7 +607,7 @@ jobs:
 
   publish:
     name: Publish Release & update manifest
-    needs: [meta, guards, hub, client-test, android, windows, web]
+    needs: [meta, guards, hub, client-test, android, windows, linux, web]
     if: >-
       github.event_name != 'pull_request' && (
         github.ref == 'refs/heads/main' ||
@@ -480,6 +635,10 @@ jobs:
           path: staging/windows
       - uses: actions/download-artifact@v8
         with:
+          name: linux-dist
+          path: staging/linux
+      - uses: actions/download-artifact@v8
+        with:
           name: web-dist
           path: staging/web
       - name: Assemble dist and generate omnicinema_update.json
@@ -488,6 +647,7 @@ jobs:
           mkdir -p dist
           cp -r staging/android/. dist/
           cp -r staging/windows/. dist/
+          cp -r staging/linux/. dist/
           cp -r staging/web/. dist/
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             RELEASE_TAG="$GITHUB_REF_NAME"

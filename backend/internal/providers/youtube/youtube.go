@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
+	"github.com/thodstein/omnicinema/backend/internal/innertube"
 	"github.com/thodstein/omnicinema/backend/internal/transport"
 	"github.com/thodstein/omnicinema/backend/internal/videocards"
 )
@@ -45,10 +46,16 @@ type Options struct {
 	ShelfTitle           string
 	SourceURLTemplate    string
 	ThumbnailURLTemplate string
-	HTTPClient           *http.Client
+	// HTTPClient is used for the Piped instances (split-tunnel/parser proxy).
+	HTTPClient *http.Client
+	// InnerTubeClient is used for the InnerTube WEB search fallback on
+	// BaseURL (SNI-fronted client when the manifest declares front_sni);
+	// nil falls back to HTTPClient.
+	InnerTubeClient *http.Client
 }
 
-// Client is a catalog.Provider backed by Piped instances.
+// Client is a catalog.Provider backed by Piped instances with an InnerTube
+// search fallback.
 type Client struct {
 	id         string
 	baseURL    string
@@ -58,6 +65,7 @@ type Client struct {
 	sourceTmpl string
 	thumbTmpl  string
 	http       *http.Client
+	innerTube  *http.Client
 	now        func() time.Time
 
 	mu        sync.Mutex
@@ -103,9 +111,19 @@ func New(opts Options) *Client {
 		sourceTmpl: strings.TrimSpace(opts.SourceURLTemplate),
 		thumbTmpl:  strings.TrimSpace(opts.ThumbnailURLTemplate),
 		http:       httpClient,
+		innerTube:  opts.InnerTubeClient,
 		now:        time.Now,
 		cooldowns:  make(map[string]time.Time),
 	}
+}
+
+// innerTubeHTTP returns the client for the InnerTube search fallback: the
+// dedicated SNI-fronted client when configured, otherwise the general one.
+func (c *Client) innerTubeHTTP() *http.Client {
+	if c.innerTube != nil {
+		return c.innerTube
+	}
+	return c.http
 }
 
 // ID implements catalog.Provider.
@@ -227,7 +245,25 @@ func (c *Client) Home(ctx context.Context, category string) ([]catalog.Shelf, er
 	return videocards.Shelves(c.id, c.shelfTitle, cards), nil
 }
 
+// searchPiped searches YouTube through the manifest Piped instances and falls
+// back to YouTube's own InnerTube WEB search when every instance fails or is
+// cooling down, so the catalog shelf survives dead Piped mirrors.
 func (c *Client) searchPiped(ctx context.Context, query string) ([]pipedSearchItem, error) {
+	items, err := c.searchPipedInstances(ctx, query)
+	if err == nil {
+		return items, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	fallback, fallbackErr := c.searchInnerTube(ctx, query)
+	if fallbackErr == nil {
+		return fallback, nil
+	}
+	return nil, errors.Join(err, fallbackErr)
+}
+
+func (c *Client) searchPipedInstances(ctx context.Context, query string) ([]pipedSearchItem, error) {
 	var lastErr error
 	for _, instance := range c.instances {
 		if c.inCooldown(instance) {
@@ -249,6 +285,31 @@ func (c *Client) searchPiped(ctx context.Context, query string) ([]pipedSearchIt
 		return nil, lastErr
 	}
 	return nil, errors.New("youtube: все Piped-инстансы временно недоступны")
+}
+
+// searchInnerTube posts a WEB search to the manifest base_url through
+// internal/innertube and maps the items to the Piped item shape. A valid
+// response without videos yields an empty slice and nil error.
+func (c *Client) searchInnerTube(ctx context.Context, query string) ([]pipedSearchItem, error) {
+	if c.baseURL == "" {
+		return nil, errors.New("youtube: base_url не задан в манифесте")
+	}
+	found, err := innertube.Search(ctx, c.innerTubeHTTP(), c.baseURL, query)
+	if err != nil {
+		return nil, fmt.Errorf("youtube: %w", transport.SafeNetworkError(err))
+	}
+	out := make([]pipedSearchItem, 0, len(found))
+	for _, item := range found {
+		out = append(out, pipedSearchItem{
+			URL:          "/watch?v=" + item.VideoID,
+			Type:         "stream",
+			Title:        item.Title,
+			UploaderName: item.Uploader,
+			Duration:     item.Duration,
+			IsShort:      item.IsShort,
+		})
+	}
+	return out, nil
 }
 
 func (c *Client) searchInstance(ctx context.Context, instance, query string) ([]pipedSearchItem, error) {

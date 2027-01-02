@@ -84,6 +84,76 @@ class SyncSnapshot {
     return latest;
   }
 
+  /// Latest write timestamp across all entries, including delete tombstones
+  /// (their absolute value is the removal time). Used by delta cursors and
+  /// realtime push/outbox ordering.
+  int get latestUpdatedAt {
+    var latest = updatedAt;
+    void bumpAbs(int value) {
+      final abs = value < 0 ? -value : value;
+      if (abs > latest) latest = abs;
+    }
+
+    favorites.values.forEach(bumpAbs);
+    watchlist.values.forEach(bumpAbs);
+    return latest;
+  }
+
+  /// Deep value comparison used to skip redundant persistence/notifications
+  /// when an incoming remote snapshot changes nothing after the LWW merge.
+  bool equivalentTo(SyncSnapshot other) {
+    if (favorites.length != other.favorites.length ||
+        watchlist.length != other.watchlist.length ||
+        settings.length != other.settings.length ||
+        settingTimes.length != other.settingTimes.length ||
+        progress.length != other.progress.length) {
+      return false;
+    }
+    for (final entry in favorites.entries) {
+      if (other.favorites[entry.key] != entry.value) return false;
+    }
+    for (final entry in watchlist.entries) {
+      if (other.watchlist[entry.key] != entry.value) return false;
+    }
+    for (final entry in settings.entries) {
+      if (other.settings[entry.key] != entry.value) return false;
+    }
+    for (final entry in settingTimes.entries) {
+      if (other.settingTimes[entry.key] != entry.value) return false;
+    }
+    for (final entry in progress.entries) {
+      final otherItem = other.progress[entry.key];
+      if (otherItem == null || otherItem.length != entry.value.length) {
+        return false;
+      }
+      for (final field in entry.value.entries) {
+        if (!_valueEquals(field.value, otherItem[field.key])) return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _valueEquals(Object? a, Object? b) {
+    if (a == b) return true;
+    if (a is num && b is num) return a == b;
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_valueEquals(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    if (a is Map && b is Map) {
+      if (a.length != b.length) return false;
+      for (final entry in a.entries) {
+        if (!b.containsKey(entry.key)) return false;
+        if (!_valueEquals(entry.value, b[entry.key])) return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
   List<String> get favoriteIds => _sortedIds(favorites);
   List<String> get watchlistIds => _sortedIds(watchlist);
 

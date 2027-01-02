@@ -23,6 +23,318 @@
 
 ## Журнал
 
+### 2027-01-02 — волна 14: выполнен мастер-план `docs/12_MASTER_PLAN.md` (манифест 1.6.0, доноры D1–D10, фичи, платформы)
+
+- **§1.1 Синхронизация realtime (PocketBase):** пакет `features/account/sync/` — `RealtimeSyncEngine` (SSE
+  `GET /api/realtime?topic=omnicinema_sync`, Authorization, переподключение с экспоненциальным backoff 1→30 с),
+  `SyncDelta`/`SyncDeltaOps` (дельты `updated > cursor`, LWW-слияние), `SyncOutbox` (офлайн-очередь в
+  `SharedPreferences`, dedupe по `updated_at`, single-flight `drain`), `PocketBaseClient.watchState/fetchState/
+pullChanges/upsertState`. `AccountController`: `setRealtimeEnabled`, `startRealtime/stopRealtime`, `schedulePush`
+  (дебаунс 800 мс), `retryOutbox`, зеркалирование в Drift; `AccountCard` показывает статус
+  «Синхронизация в реальном времени: …». Переключатель в настройках сразу применяется к контроллеру
+  (`_PlaybackToggleCard.onChanged`). Тесты: `account_realtime_sync_test.dart` (16) + `account_sync_test.dart` (4).
+- **§1.2 Vault отдельная БД + серверный Kids-scope:** клиент — `data/vault_database.dart` (Drift `VaultEntries`,
+  `schemaVersion 1`), `EncryptedVaultStore` (файл `vault_separate.db`, AES-256-GCM `cryptography`, ключ 32 байта в
+  `flutter_secure_storage`, AAD=id, fail-closed на неверном ключе, лимит 512 КБ на постер/200 записей, `wipe()` при
+  блокировке/выходе/`dispose`), Web — `MemoryVaultStore`; `VaultController` кэширует каталог/постеры в зашифрованном
+  store. Hub — пакет `internal/profiles` (`SessionManager`: HMAC-SHA256, TTL 12 ч, `Issue/Verify`, ошибки
+  `ErrInvalidToken/ErrExpiredToken/ErrDisabled/ErrInvalidScope`), `POST /api/v1/profiles/session`, middleware
+  `X-Omni-Profile`, `effectiveProfile` для catalog home/search/similar/seasons/videos/people/schedule и streams
+  resolve (kids-scope → принудительный kids-фильтр, `profile_type=standard` → 403; без заголовка поведение прежнее;
+  Vault-контракт не изменён). Клиент: `ProfileController.ensureHubScopeToken/clearHubScopeToken`,
+  `OmniHubClient.setProfileToken/createProfileSession`, выдача/обновление токена в `main.dart` при смене профиля и
+  настроек Hub. Тесты: `vault_separate_db_test` (5), `vault_isolation_test` (3), `profiles_scope_test` (6),
+  Hub `profiles` (7) + `api/profile_scope_test` (10).
+- **§1.3 AceStream:** `internal/iptv/acestream.go` (валидация content_id, `POST /ace/start|stop`, join с
+  `hls_prefix`, SSRF — локальные адреса только при совпадении origin с endpoint, `ErrAceStreamUnavailable/
+InvalidID`), `Channel.AceStreamID/HasAceStream`, M3U `acestream://`, маршрут `POST /api/v1/iptv/acestream/start`
+  (+ тесты), клиент `IptvController.startAceStream`, фолбэк в IPTV/мультиэкране («AceStream недоступен…»). Живой
+  движок — BLOCKED (нет сервиса), `enabled:false` в манифесте.
+- **§1.4 Speed monitor (FR-TOR-03):** `NetworkSpeedMonitor` (порог/гистерезис/восстановление, тесты), в
+  `PlayerController` сэмплы из реального `TorrentCacheStats.downloadSpeed` (каждые 5 с), баннер
+  `slow-network-banner` «Сеть медленная (≈ N Кбит/с) — переключить на HLS 1080p?» (`slow-network-switch/dismiss`,
+  D-Pad), настройки «Мониторинг скорости сети», порог 256..20000 Кбит/с, «Автопереключение на HLS» (один
+  автопереход с сохранением позиции). Тесты `network_monitor_test.dart` (6), плюс в `player_controller_features_test`.
+- **§1.5 VPN kill-switch:** Android `OmniVpnService` при `onRevoke`/ошибке sing-box/`serviceStop` поднимает
+  black-hole TUN (`10.255.255.1/32`, `fd00:255:255::1/128`, маршруты `0.0.0.0/0` + `::/0`, без DNS), состояние
+  `blocked` и текст «VPN отключён — сеть заблокирована до переподключения», foreground-уведомление; `VpnBridge`
+  `getKillSwitch/setKillSwitch` (`vpn_kill_switch`, default true); Dart `VpnKillSwitchPlatform`, `VpnState.blocked`,
+  `VpnController.loadKillSwitch/setKillSwitch/killSwitchSupported`, настройка «Kill-switch VPN» применяется сразу;
+  Desktop — честный `unsupported` (системный прокси очищается). Тесты `vpn_kill_switch_test.dart` (17), VPN-набор
+  40/40; полная Kotlin-компиляция `:app:compileDebugKotlin` — BUILD SUCCESSFUL. Ручной QA на телефоне не выполнялся.
+- **§1.6 Windows installer + §1.7 платформы:** `apps/client/windows/installer/omnicinema.iss` (Inno Setup:
+  `OmniCinemaSetup-<version>.exe`, ярлык Пуск, задачи рабочий стол/автозапуск, ассоциация `omnicinema://`,
+  деинсталлятор), CI-шаг в job `windows`; генератор манифеста ищет `OmniCinemaSetup-*.exe` → ассет
+  `windows_installer` (и `linux` tar.gz), апдейтер на Windows предпочитает установщик (silent-флаги
+  `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-`), fallback на zip/`apply-update.ps1`.
+  Новый job `linux` (Flutter Linux + Go Hub + TorrServer-linux-amd64 sha256 `4F05E0A7…` + pocketbase
+  `0E1F6091…` → `OmniCinema-linux-x64.tar.gz`), Tizen `.wgt`/webOS `.ipk` в job `web` через
+  `scripts/package_tv_pwa.sh` (bash -n OK), инструкция `docs/13_TV_PWA_TIZEN_WEBOS.md`; macOS/iOS исключены из
+  поставки, PRD/README синхронизированы. Тесты апдейтера: `update_windows_installer_test.dart`,
+  `update_manifest_script_test.dart`, существующий `update_service_test.dart` — 65 PASS.
+- **§1.8/§1.9 Документация и решения:** обновлены `docs/01` (FR-статусы, платформы), `docs/02` (единый
+  `media_kit`/libmpv; realtime/outbox; Vault отдельная БД + `X-Omni-Profile`), `docs/03` (§ «Манифест 1.6.0»),
+  `docs/04` (Vault/Kids), `docs/05` (shelves → `warmShelves`, M4.4 путь), `docs/08` (installer/Linux/WebOS/
+  kill-switch), `docs/09` (новые провайдеры субтитров), `docs/10` (закрыто/остатки), `docs/11` (§14 атрибуция),
+  `docs/12` (статус), `docs/13`, `README.md`, `AGENTS.md`, `docs/AGENTS-MEMORY.md`.
+- **§2 Доноры D1–D10:** D1 Filmix (`balancers/filmix.go`, декодер `#2`, mobile API + сессия сайта, `enabled:false`
+  до аккаунта), D2 прямые RU-трекеры (`torrents/direct_*.go`: rutor, megapeer, selezen, aniliberty, anidub, anistar,
+  anifilm; live 7/7 PASS с VPN), D3 AnimeGarden (`torrents/animegarden.go`), D4 bitmagnet
+  (`torrents/bitmagnet.go` + сервисы `bitmagnet`/`bitmagnet_postgres` в `docker-compose.yml`, live BLOCKED без
+  Docker), D5 Redheadsound (`balancers/rhs.go`, RU-IP BLOCKED, geo-заглушка обрабатывается), D6 AniSkip+SponsorBlock
+  (`intro/{aniskip,sponsorblock,breaker}.go`, live AniSkip `mal=21 ep=1` op/ed и SponsorBlock `aqz-KE-bpKq` outro
+  PASS), D7 субтитры (`subtitles/{subf2m,fansubs,subvault,bsplayer,ranking,convert,zip}.go`, live subf2m/Subvault/
+  BSPlayer PASS; fansubs поиск PASS, скачивание — RAR v4 → выключен), D8 Anitomy-парсер (`release/release.go`:
+  Resolution/Fansub/Group/CRC32/Source/Audio/Container/Batch/EpisodeRange*/Version/Uncensored/Complete/End, 60+
+  кейсов + FuzzParse), D9 HDR/dual subs/audio device/MediaSession (`hdr_properties.dart`, `media_session.dart`,
+  `MainActivity.kt`), D10 Xtream/Stalker/EPG-алиасы и поиск (`iptv/{xtream,stalker,epg_aliases}.go`).
+- **§3 Источники — манифест 1.6.0:** `bt4g_public`, `eztv_public`, `animegarden_public`, `direct_*` (7),
+  `animevost_adapter`+`animevost`, `wikimedia_adapter`+`wikimedia`, `nasa_adapter`+`nasa`, `vimeo_adapter`+`vimeo`,
+  `anime365`, `filmix_adapter` (выкл.), `rhs_adapter`, `subf2m`/`subvault`/`bsplayer` (+`fansubs` выкл.),
+  `intro_markers.aniskip/sponsorblock`, `epg_xmltv_urls` + epgshare01 (UK1/PL1/DE1), `iptv_lang_rus`,
+  `acestream_engine` (выкл., `hls_prefix`, `timeout_ms`). Allowlist Go (`manifest.go`) и Rust (`oc-guard/manifest.rs`)
+  расширены (типы провайдеров/агрегаторов/субтитров, `direct_*`, env `FILMIX_USER/FILMIX_PASS/XTREAM_*/STALKER_MAC`,
+  AniSkip/SponsorBlock, Xtream/Stalker, AceStream). Копии манифеста синхронизированы (`cmp`). Live-проверки:
+  BT4G/EZTV/AnimeGarden, AnimeVost (MP4 206), Wikimedia, NASA, Vimeo (HLS), Anime365, прямые трекеры 7/7, subf2m/
+  Subvault/BSPlayer, AniSkip/SponsorBlock, Filmix mobile API (без аккаунта), geo-заглушка RHS.
+- **§4 Фичи:** hero-трейлер на главной (`ui/hero_trailer.dart`, `/catalog/videos` → `youtube:<key>` resolve через
+  Hub, muted loop; на ТВ/`lowPower` жёстко выключен; настройка «Фон-трейлер на главной»), фильтры потоков
+  (4K/1080p/HDR-DV/сиды/RU-озвучка, D-Pad, счётчик, пустое состояние), `Preferences` (+10 полей: realtime sync,
+  kill-switch, hero-трейлер, HDR/тонемаппинг, dual subs, аудио-устройство, speed monitor, порог скорости,
+  автопереключение, категории SponsorBlock) с контролами в настройках, резервная копия настроек/профилей JSON
+  (`backup_service.dart` + карточка экспорт/импорт), плеер: HDR/тонемаппинг (`tone-mapping bt.2390`,
+  `target-colorspace-hint`, `deband`), вторые субтитры (`secondary-sid`), выбор аудио-устройства
+  (`audio-device-list`), MediaSession (Android), авто-синхронизация субтитров (сдвиг по корреляции + растяжение
+  VTT), авто-скип SponsorBlock-сегментов по категориям с метками «Пропущено: …», EPG-поиск в IPTV, fallback
+  AceStream. Тесты: `hero_trailer_test` (17), `stream_filters_test` (8), `network_monitor_test` (6),
+  `subtitle_sync_test` (15), `player_controller_features_test` (20), `hdr_properties_test` +
+  `player_engine_features_test` (23), `backup_service_test` (10), `playback_preferences_new_fields_test` (10),
+  `settings_wave_new_controls_test` (9), `iptv_program_search_test` (10), `iptv_ace_fallback_test` (9),
+  `hub_client_intro_test` (10).
+- **IPTV EPG-ускорение (найдено live-smoke):** `fetchEPG` теперь скачивает до 6 XMLTV-источников параллельно (20 с
+  на источник, общий контекст), `Channels` стартует EPG параллельно с плейлистами, `/iptv/channels` ждёт до 30 с
+  (клиент до 35 с), кэш EPG в SQLite сжат gzip (325k программ ≈ в 10 раз меньше) с обратной совместимостью
+  (старый JSON и bare-map декодируются); EPG-индекс: 290 каналов с программами в live-прогоне вместо 0.
+- **Live-smoke Hub (манифест 1.6.0, локальный процесс :18097, 2027-01-02):** `/health` 200 — 43 провайдера,
+  зарегистрированы `bt4g_public`, `eztv_public`, `animegarden_public`, `direct_rutor/anifilm/...`,
+  `balancer:animevost_adapter/wikimedia/nasa/vimeo/rhs`; `/sources/manifest` → 1.6.0; `/intro/markers` (AniSkip
+  `mal=21 ep=1` + SponsorBlock) → `provider=aniskip`, intro/credits + `segments`; `/profiles/session` (kids) →
+  токен 111 симв., `profile_type=standard` с `X-Omni-Profile` → **403**, kids-поиск 200 (0 карточек 18+);
+  `/catalog/search?q=matrix&profile_type=standard` → 182 карточки за 4.8 с; `/subtitles/search` → 80 кандидатов
+  (`opensubtitles_v3`, `subf2m`) за 3.5 с; `/iptv/acestream/start` → **503** «AceStream недоступен: движок не
+  запущен или не отвечает»; `/iptv/channels` → 7996 каналов (включая `iptv_lang_rus`), EPG у 145–290 каналов;
+  `/iptv/programs/search` (UTF-8: «Fix Price», «Женский взгляд») → по 5 результатов, 0.4–0.5 с.
+- **Проверки волны 14:** Go — `gofmt -l .` пусто, `go vet ./...` PASS, `go test -count=1 ./...` **56 пакетов PASS**
+  (0 FAIL), `-race` по новым/изменённым пакетам PASS (после увеличения happy-path таймаутов `internal/intro` в
+  тестах до 5 с — под `-race` на загруженной машине 1 с был флейки); Flutter — `dart format` 273 файла (0
+  изменений), `flutter analyze --no-pub` 0 issues, `flutter test --no-pub --concurrency=1` **856 тестов PASS**;
+  `node scripts/oc-guard.mjs all` — 7/7 (исправлены тестовые фикстуры: `XXX` в `bitmagnet_test.go`, короткие
+  тестовые токены/пароли в 4 тестах); `cargo test` oc-guard 8 PASS; `prettier --check` OK; `cmp` манифестов OK;
+  `bash -n scripts/package_tv_pwa.sh` OK; YAML workflow/compose валиден (js-yaml); Kotlin
+  `:app:compileDebugKotlin` BUILD SUCCESSFUL.
+
+### 2027-01-02 — волна 13: QA на реальном ТВ, мастер-план, исследование доноров и источников (`docs/12_MASTER_PLAN.md`)
+
+- **ТВ DEXP H32F8100Q снова онлайн (`192.168.0.2:5555`, Android 9, armeabi-v7a, 1280×720).** Собран и установлен
+  обновлением поверх CI-сборки 1071 (та же release-подпись, versionCode 3000, `0.4.4-qa`): TV split APK 94 МБ с
+  20 `OMNI_*`-дефайнами из `.env`; для сборки пересобраны `libomnicinema_hub.so` armeabi-v7a (NDK 28.2,
+  `armv7a-linux-androideabi29-clang`, 84,6 МБ — новый код worker-Rezka/partial) и скачан `libtorrserver.so` arm7
+  (SHA-256 `15f139fe…`). После установки: каталог 347 тайтлов / 18 витрин (embedded Hub+TorrServer работают),
+  PSS в покое **66 018 КБ** против **85 764 КБ** у сборки 1071 (−23 %).
+- **QA на устройстве (пульт/D-pad, скриншоты):** главная — фокус на «Смотреть», UP×6 → «Поиск…», OK → экран
+  «Поиск» с обновлённой подсказкой; OK на поле открывает `TvKeyboardPanel` (АБВ-раскладка, фокус на «й», ряды и
+  «Пробел/Стереть/Очистить/Найти/Закрыть» влезают в 720p без скролла); D-pad-навигация по клавишам и ввод
+  символов работают (в поле появились «й», «мптоино», фокус-ринг переходит по клавишам); аппаратная клавиатура
+  (`input text matrix`) дописывает символы → дебаунс-поиск: «Люди» + «Результаты поиска: 127»; поиск `inception`
+  → «Начало (2010)» первым результатом, D-pad DOWN/OK открывает детальный экран (постер/метаданные/кнопки).
+- **Найден и исправлен реальный ТВ-баг:** системный BACK сразу после закрытия ТВ-клавиатуры мог выйти с экрана
+  поиска с заполненным полем (на ТВ нет IME-события, `PopScope.canPop` оставался вычисленным до post-frame
+  восстановления фокуса). Фикс `search_screen.dart`: `_shouldInterceptSystemBack` сначала проверяет непустой
+  текст (всегда очищает), `_closeTvKeyboard` делает `setState` после восстановления фокуса; регрессионный
+  тест «BACK сразу после закрытия клавиатуры очищает запрос, не выходя с экрана» в `search_dpad_tv_test.dart`.
+  Пересобранный APK с фиксом установлен (`versionName 0.4.4-qa` установлена).
+- **Ограничение QA:** ТВ одновременно использовался другим процессом на машине (в logcat — adb-команды uid 2000:
+  `D:/TV/audit` с HOME/MENU/uiautomator и запуском сторонних приложений HDRezka/TV Bro), из-за чего часть
+  шагов (экран с группировкой потоков и Rezka-карточка на самом ТВ, воспроизведение, повторная проверка фикса
+  BACK на устройстве) прерывалась. Не проверено на устройстве: группировка потоков/Rezka на экране ТВ (покрыто
+  6 widget-тестами + live Hub-проверкой и телефоном), playback Rezka на ТВ (worker с ТВ отвечает 200, CDN — см.
+  риски IP-привязки). Остаток зафиксирован для следующего окна доступа к ТВ.
+- **Исследования (GitHub/интернет, 3 отчёта 2027-01-02):**
+  - _Остатки плана:_ realtime-синхронизация PocketBase (сейчас REST-снимок) и «отдельная БД» Vault + серверный
+    Kids-scope (PRD требует, код доверяет `profile_type`), AceStream (только поле в манифесте), мониторинг
+    скорости сети Mobile (FR-TOR-03), VPN kill-switch (M7), Windows installer (M6.4), Linux/macOS/iOS/Tizen/WebOS
+    вне фактической матрицы сборки, устаревшие места docs/03 (REZKA_COOKIE), docs/11 (TorrServer/PocketBase),
+    docs/05 (`internal/shelves`). TODO/FIXME/заглушек в коде нет (кроме шаблонов Flutter-плагинов).
+  - _Доноры (копирование разрешено):_ новые кандидаты — `n0madic/go-filmix` (MIT, декодер `#2`), `trinity-aml/jacred-go`
+    (GPL-3.0, Go-парсеры ~25 RU-трекеров: rutracker/rutor/kinozal/nnmclub/megapeer/toloka/lostfilm/aniliberty…),
+    `yjl9903/AnimeGarden` (API live 200), `bitmagnet-io/bitmagnet` (MIT, DHT), `lampac-nextgen` Redheadsound
+    (AGPL-3.0, RU-IP), `aniskip/aniskip-api` (live 200) + `SponsorBlock` (live 200), `LavX/bazarr-provider-catalog`
+    (fansubs/Subvault/BSPlayer), `asticode/go-astisub` (MIT), `erengy/anitomy`, `mpv-android`/`SmartTube` (HDR,
+    MediaSession, dual subs), `4gray/iptvnator` (Xtream/Stalker), `anacrolix/torrent`, `bucky` (ASR) и др.
+  - _Источники (live-пробы):_ рабочие кандидаты — `animevost` (JSON+MP4 206, RU-озвучка), `subf2m` (RU-субтитры ZIP),
+    `epgshare01` (UK1/PL1 XMLTV gzip), `bt4g_public` (RSS magnet, кириллица), `wikimedia` (Commons HLS),
+    `nasa` (MP4 public domain), `vimeo_staff_picks` (RSS+config HLS), `anime365` (metadata), `eztv_public` (JSON),
+    `iptv_lang_rus` (+555 каналов); BLOCKED/FAIL — BitSearch/SolidTorrents/TorrentGalaxy/AniDex/Zooqle, Rutracker (CF),
+    Sibnet/AnimeJoy (timeout с EU-выхода), Filmix API (нужен токен), Vibix (партнёрский API), SubDL/OpenSubtitles.com
+    (нужны ключи), TVDB/Fanart/AnimeSchedule (401), Dzen (SSO) и др.
+- **Создан полный план `docs/12_MASTER_PLAN.md`** (345 строк): §1 остатки плана проекта с DoD, §2 интеграция доноров
+  (ТОП-10 + резерв, лицензии/атрибуция), §3 расширение источников (P1–P2, P3, BLOCKED), §4 фичи, §5 качество/CI,
+  §6 дорожная карта волн 13–16, §7 матрица трассировки, §8 решения владельца. Добавлен §13 в
+  `docs/11_OPEN_SOURCE_DONORS.md` (новые доноры, лицензии, live-проверки API), ссылки в `AGENTS.md` и
+  `docs/10_BACKLOG.md`.
+- **Проверки:** `flutter analyze --no-pub` — 0 issues; `dart format` — 0 изменений; `flutter test --no-pub
+--concurrency=1` — 636 тестов PASS (включая новый регрессионный тест BACK); `prettier --check` — OK;
+  `node scripts/oc-guard.mjs all` — 7/7; Go-код не менялся (50/50 пакетов из волны 12).
+
+### 2027-01-02 — волна 12: Rezka через community-прокси, компактная выдача потоков, ТВ-клавиатура, ТВ-рендер-экономия (манифест 1.5.3)
+
+- **Rezka — бесплатный путь без Premium (манифест 1.5.3):** прямой сайт требует HDrezka Premium (бесплатный аккаунт
+  получает превью ~60 с / редирект на `/premium/`); по GitHub/интернет-поиску найден community-прокси AhueRezka
+  (`https://rezka.metrpiva.com` по Kinopoisk id + `https://kp.metrpiva.com/search?q=`, обязателен
+  `Referer: https://metrpiva.com/`). Манифест (обе копии, SHA-256 `a9e2ee9e0c932993`): `rezka_adapter` получил
+  `worker_base_url`, `worker_kp_base_url`, `worker_referer` (+ опциональные `worker_mirrors`/`worker_kp_mirrors`);
+  `manifest.HTTPBalancer`/валидация расширены и покрыты тестами. Адаптер (`balancers/rezka.go`): worker-путь первым
+  (фильм `/movie-stream`, сериал `/episodes`+`/episode-stream`), из `stream` берутся реальные 360p–1080p
+  (premium-метки `1080p Ultra`/`2K`/`4K` отбрасываются), `play_url` — HLS-вариант (прогрессивный MP4 на CDN прокси
+  отвечает 404), остальные URL в `fallback_urls`; KP id из `kp_id` запроса или поиском по названию/году; озвучки
+  перебираются последовательно до 4 (upstream периодически отдаёт `STREAM_FETCH_FAIL` на отдельную дорожку и не
+  терпит параллельных запросов по одному тайтлу), приоритет: `preferred_studio` → `defaultTranslator` → остальные;
+  при ошибке прокси (не таймауте) — прямой путь сайта с прежним `ErrNoMatch` про Premium. Кэш адаптера:
+  `/info`,`/episodes`,`/search` — 30 мин, стримы — 5 мин, готовые опции — 10 мин; цепочка идёт в фоне
+  (`context.Background` + 40 с, singleflight) и переживает дедлайн резолвера 4.5 с.
+- **Resolver и клиент — дозагрузка частичных результатов:** `Resolver.ResolveDetailed` помечает таймаутнувшие
+  балансеры, кэширует частичный результат (30 с) с их списком и не считает общий дедлайн сбоем health (circuit
+  breaker не открывается); повторный запрос после паузы 1.5 с переспрашивает только pending-балансеры (бюджет 2 с)
+  и вливает их опции в кэш (общий список реранжируется/дедуплицируется, лимит 60). API отдаёт заголовок
+  `X-Omni-Partial: 1` (задокументирован в `openapi.yaml`). Flutter: `OmniHubClient.resolveStreamsResult` читает
+  заголовок, `CatalogController` хранит `streamsPartial`, автоматически делает до 3 тихих top-up запросов с шагом
+  2.5 с (только пока открыт экран тайтла, без `resolving`-спиннера и без перестройки списка при неизменных опциях,
+  отмена при `closeCard`/смене Hub/начале воспроизведения); секция потоков показывает подсказку
+  `detail-streams-topup` «Догружаем медленные источники…».
+- **Компактная выдача потоков (R9):** `MediaDetailStreamsSection` группирует опции по
+  `provider+voiceStudio+title`, внутри группы — чипы качества (`stream-quality-<g>-<quality>`, сортировка
+  4K→1440p→1080p→720p→SD, дубли сворачиваются) и D-Pad ←/→ с сохранением фокуса; ключи
+  `stream-play/download/copy-<idx>` указывают на выбранный вариант в исходном списке; одно-вариантная группа
+  выглядит как раньше; фильтры/состояния/`detail-streams-*` сохранены. Новые тесты `streams_section_test.dart` (6).
+- **ТВ-клавиатура поиска (R7):** новый `ui/tv_keyboard.dart` (`TvKeyboardPanel`: раскладки АБВ/ABC/123, «Стереть»,
+  «Очистить», «Найти», «Закрыть», стартовый фокус, видимый focus-ring, клавиши ≥44 px, без скролла на 1280×720);
+  `SearchScreen` в ТВ-режиме (`tvHints ?? AppConfig.isTvVariant`) держит поле `readOnly` (IME не вызывается), OK/тап
+  открывает панель, Back/Escape закрывает с сохранением текста, аппаратная клавиатура (печатные символы,
+  Backspace, Enter) продолжает работать, подсказка обновлена (`OK — клавиатура · Вниз — к результатам · Назад —
+очистить/к поиску`). Тесты `tv_keyboard_test.dart` (новый) + `search_dpad_tv_test.dart` (обновлён).
+- **ТВ-рендер-экономия:** `OmniTheme.lowPower` (`AppConfig.isTvVariant`, override для тестов): `OmniAmbientBackground`
+  рисует только базовый градиент; `OmniGlassPanel` — плоский Container без sheen/CustomPaint/теней;
+  `glassDecoration`/`focusGlow`/кнопочные градиенты без `BoxShadow`; `PosterArtwork`/`CardSourceBadge`/`_RankBadge`/
+  `MediaPosterCard` без теней и focus-glow, `MediaPosterCard` на экономии — мгновенный `Transform.scale` +
+  `RepaintBoundary` вместо `AnimatedScale`, `AnimatedOpacity` постера и `AnimatedContainer` (ring, карточки
+  библиотеки/коллекций) — `Duration.zero`; статичный фон/скелетоны и ТВ-hero из волны 5 сохранены. 4 новых теста в
+  `tv_performance_test.dart`.
+- **Проверки:** `go test -p 1 -count=1 ./...` — 50 пакетов PASS; `go test -race` по `internal/{balancers,streams,api,manifest}`
+  PASS; `go vet`/`gofmt` чисто; `flutter analyze --no-pub` — 0 issues; `flutter test --no-pub --concurrency=1` —
+  635 тестов PASS; `node scripts/oc-guard.mjs all` — 7/7 PASS; `prettier --check` PASS; `cmp` манифестов OK.
+  Живые проверки: `TestLiveRezkaWorker` — «Начало» (4 опции, 1080p HLS) и «Игра престолов» S01E01 (4 опции);
+  локальный Hub (порт 18096) `POST /streams/resolve` («Начало»): первый ответ 4.50 с, `X-Omni-Partial: 1`,
+  33 опции, 4 Rezka (1080p/720p/SD×2 HLS, `has_ru_subs=true`); повторные запросы 2.0 с с тем же набором (Rezka из
+  кэша). Ограничения: CDN-токены привязаны к IP запросившего (встроенный Hub — тот же IP; датацентр-VPN на ПК
+  получает 404 от CDN); upstream прокси периодически (rate limit/тайтл) отдаёт `STREAM_FETCH_FAIL` — «Матрица»
+  KP 301 в момент проверки не отдавалась, «Начало»/«Игра престолов» работали; ТВ DEXP офлайн (re-profile невозможен).
+  `.env` и GitHub Secret `REZKA_LOGIN` переключены на свежий аккаунт `michaelg.eburt.u.z@gmail.com` (пароль без
+  изменений; вход `{"success":true}`).
+- **Остаточные внешние ограничения:** без изменений (Docker локально, физическое arm64-устройство, ключи
+  владельца, ТВ офлайн, волатильность community-прокси Rezka).
+
+### 2027-01-02 — Rezka с аккаунтом (Premium-лок сайта) и YouTube через VISIONOS/InnerTube (манифест 1.5.2)
+
+- **Rezka — аккаунт зарегистрирован:** форма `/registration/` (шаг 1 email+пароль+правила, шаг 2 письмо с
+  6-значным кодом через emailnator Gmail, шаг 3 `verify_code` + `rules=1`) → аккаунт
+  (uid 3364612; логин/пароль — только `.env`/GitHub Secrets), `POST /ajax/login/` с этим аккаунтом работает (`success:true`),
+  cookie-jar держит `dle_user_id`/`dle_password`. Креды: `.env` (`REZKA_LOGIN`/`REZKA_PASSWORD`), GitHub Secrets
+  `REZKA_LOGIN`/`REZKA_PASSWORD`; в `.env` очищен мёртвый `PARSER_PROXY_URL` (VPN TUN включён).
+- **Ограничение сайта — HDrezka Premium:** бесплатный аккаунт видит на премиум-тайтле оверлей `#b-post__prem_holder`
+  («Перейти на Premium и смотреть»), сериалы редиректят на `/premium/` (`<title>HDrezka Premium…`), а
+  `POST /ajax/get_cdn_series/` (`get_movie`/`get_stream`) отвечает `success:true` с одинаковым ~60-секундным
+  фрагментом (7 949 309 байт, HLS ≈ 11 сегментов; проверено на «Матрице», «Игре престолов» и 10 тайтлах каталога).
+  `/payments/`: 25 €/6 мес., 45 €/год, пробного периода нет.
+- **Rezka adapter:** `base_url` манифеста → `https://rezka.fi`, `mirrors = [rezka.ag, rezka-ua.tv, hdrezka.me]`;
+  `isRezkaPremiumLocked` (заголовок «HDrezka Premium» или видимый `#b-post__prem_holder`) → `ErrNoMatch` с причиной
+  «контент доступен только с подпиской HDrezka Premium» (health не падает); `parseRezkaLinks` сворачивает
+  одинаковые URL под разными метками качества в одну опцию с лучшей меткой (ранг метки: разрешение, `2K`→1440,
+  `4K`→2160, `Ultra` +100); флаги озвучек `data-camrip/data-ads/data-director` уходят в форму `get_movie`
+  (`is_camrip/is_ads/is_director`); `normalizeQuality("2K")` → `1080p`. Тесты: `TestRezkaRepeatedFileKeepsBestQualityLabel`,
+  `TestRezkaTranslatorFlagsEchoedInForm`, `TestRezkaPremiumLockDetectionAndNoMatch`, обновлён `TestLiveRezka`
+  (movie+series, `NewRezkaWithOptions` с логином; при Premium-локе логирует причину и PASS).
+- **Live (VPN, 2027-01-02):** `TestLiveRezka` → «account works, title is Premium-locked» для фильма и сериала;
+  локальный Hub (`:18098`) `POST /api/v1/streams/resolve`: «Матрица» (1999) → 16 опций (YTS, VK Video, RuTube,
+  YouTube, OK.ru, Internet Archive, Collaps), «Игра престолов» s1e1 → 19 опций (YouTube, Alloha, Collaps, VK Video);
+  Rezka-опций нет (Premium-лок), лог: `rezka_adapter` зарегистрирован.
+- **YouTube (по мотивам BloodyTube, https://github.com/harshabuddala/bloodytube):** в `youtubeClients` первым —
+  `VISIONOS` (guest, Safari-UA, `clientVersion 0.1`), для него `guestVisitorData` (`POST /youtubei/v1/visitor_id`,
+  WEB-контекст, кэш 6 ч, сброс и один повтор при HTTP 400); `hlsManifestUrl` даёт master-плейлист до 4K с отдельной
+  аудиодорожкой, качество опции — по max `height` adaptive-форматов (`2160` → `4K`); `ANDROID_VR`/`ANDROID`/`IOS`
+  остались фолбэками (muxed MP4). Поиск: Piped-инстансы → при отказе всех InnerTube `POST /youtubei/v1/search`
+  (WEB, `hl=ru`, `gl=RU`) в `youtube_adapter` и в `providers/youtube` (`parseYouTubeSearchResults`/
+  `parseInnerTubeSearch`: videoRenderer → items, shorts по `reelWatchEndpoint` отсеиваются, `lengthText` → секунды).
+  Тесты: `TestYouTubeVisionOSGuestHLSAndVisitorCache`, `TestYouTubeVisionOSRetriesFreshVisitorOnRejectedToken`,
+  `TestYouTubeInnerTubeSearchFallback` (балансер и провайдер); live `TestLiveYouTube` расширен InnerTube-поиском и
+  пробой HLS; живой прогон: Piped 20 id, InnerTube 14 id, `youtube:dQw4w9WgXcQ` → `4K hls`, HLS-цепочка (master →
+  вариант 2160p → видеосегмент; audio-плейлист → аудиосегмент) — `200`.
+- **Правки по ревью:** `isRezkaPremiumLocked` анализирует весь открывающий тег (порядок атрибутов/кавычки, скрытые
+  `display:none`/`visibility:hidden`/`hidden`, `<script>`/комментарии игнорируются); фолбэк на page-config только
+  при явно распознанной озвучке по умолчанию; `source_id` `4K` без дубля slug; `VISIONOS`-ретрай только на HTTP
+  400, `invalidateVisitorData` compare-and-clear, `guestVisitorData` — single-flight с учётом `ctx` (мьютекс не на
+  время сети); InnerTube-поиск вынесен в общий `backend/internal/innertube` (валидный пустой ответ — не ошибка,
+  ошибки Piped+InnerTube объединяются `errors.Join`), провайдер `youtube` получает SNI-фронтированный клиент из
+  `front_sni` записи `youtube_adapter`; `.gitignore` — `shikimori_token.json`; доки/память уточнены.
+- **Проверки:** см. итоговый блок ниже (Go/Flutter/guard/prettier) — прогон после всех правок.
+
+### 2027-01-02 — Shikimori OAuth: скробблинг заработал, автообновление токена, манифест 1.5.1
+
+- **Токены Shikimori:** OAuth-приложение (`client_id f6f9ff07…`, redirect `urn:ietf:wg:oauth:2.0:oob`) авторизовано
+  в Chrome; код обменян на `access_token` + `refresh_token` (scope `user_rates comments topics friends`,
+  `expires_in` 86400 с), владелец — whoami id 1923246. Токены сохранены в локальный `.env` и GitHub Secrets:
+  `SHIKIMORI_TOKEN`, `SHIKIMORI_REFRESH_TOKEN`, `SHIKIMORI_CLIENT_ID`, `SHIKIMORI_CLIENT_SECRET`.
+- **Hub (`internal/scrobble/shikimori_auth.go`):** refresh через `POST /oauth/token` (`grant_type=refresh_token`,
+  client_secret) — проактивно по `expires_at` и один раз после 401/403; single-flight; ротированная пара атомарно
+  пишется в `SHIKIMORI_TOKEN_FILE` (по умолчанию `shikimori_token.json` рядом с `CACHE_DB_PATH`, gitignored), файл
+  имеет приоритет над env и переживает рестарт; токены не логируются и не попадают в ошибки. `POST /api/v2/user_rates`
+  требует `user_id` (live: 422 без него) — при отсутствии в запросе Hub резолвит его через `GET /api/users/whoami`
+  и кэширует. `config.Config` + `main.go` пробрасывают `SHIKIMORI_REFRESH_TOKEN/CLIENT_ID/CLIENT_SECRET/TOKEN_FILE`;
+  `docker-compose.yml`, `.env.example`, workflow (android/windows `OMNI_SHIKIMORI_*`) обновлены.
+- **Манифест 1.5.1:** `shikimori.one` → `shikimori.io` (308-редирект); `shikimori_base_url` и `base_url` провайдера;
+  обе копии манифеста синхронны; `providers/shikimori` default URL; openapi — описания `shikimori_id`/`shikimori_user_id`.
+- **Клиент:** `_scrobbleEligible` пропускает карточки `shikimori:<id>` (dorama, без IMDb/TMDB) —
+  `_shikimoriIdFromCard > 0`; embedded Hub прокидывает `SHIKIMORI_REFRESH_TOKEN/CLIENT_ID/CLIENT_SECRET`
+  из `--dart-define=OMNI_*`.
+- **Тесты:** Go `internal/scrobble` — 8 новых тестов (refresh по 401 + запись файла + перезапуск, проактивный
+  refresh по `expires_at`, refresh-only конфиг, whoami-резолв и кэш, 401 whoami без refresh, отклонённый refresh
+  без утечки секретов, конкурентный refresh single-flight, битый token-файл); `config` — `ShikimoriTokenPath`;
+  манифест-тест 1.5.1. Flutter — проба `shikimori:16498` в eligibility-тесте; `flutter analyze` 0;
+  `flutter test --no-pub --concurrency=1` — 613/613 PASS.
+- **Live (2027-01-02, локальный Hub + shikimori.io):** `/scrobble/status` → `shikimori.configured=true`;
+  `POST /scrobble` (stop, episode 3, `shikimori_id 16498`, без `shikimori_user_id`) →
+  `{"provider":"shikimori","sent":true}`; в `user_rates` запись `watching/episodes=3` (удалена после проверки);
+  сценарий «невалидный access + валидный refresh» → 401 → `POST /oauth/token` 200 → повтор 200 → token-файл
+  (64+64 симв., `expires_at` +86400 с), `whoami` новым токеном 200; `.env`/Secrets обновлены ротированной парой.
+- **Rezka (2027-01-02, порт `hdrezka-api` в Go + сетевые находки):** разобрана причина 404 CDN: `stream.voidboost.one`
+  принимает только «жилые» IP — с RU-IP (92.37.142.8) токены, выданные через `hdrezka.me` AJAX (SNI-фронтинг с decoy
+  `www.google.com`, `POST /ajax/get_cdn_series/`, `get_movie` id 981 translator 56), дают `302` →
+  `tornado.stream.voidboost.one` → `206 video/mp4` (Range) и `200 #EXTM3U`, т.е. потоки реально играются; с
+  датацентр-выходов (DE/NL/PL/Берлин) CDN отдаёт `404` даже на токен, выданный тому же IP (Chrome-плеер —
+  `SRC_NOT_SUPPORTED`); все домены Rezka DPI-блокируются с RU-IP (TLS timeout), кроме `hdrezka.sb`; страницы тайтлов
+  на всех зеркалах для RU-IP → `301 hdrezka.sb` (login-портал), `rezka.ag` после Anubis — тоже; `hdrzk.org` с
+  APK-заголовками — главная/списки/поиск `200`, страницы `403`. В `rezka_adapter` портирована логика hdrezka-api:
+  plain `streams` (`[label]url or url`, премиум `<span class="pjs-prem-quality">1080p Ultra…`), `initCDN*Events` с
+  `is_fullmode` (JSON по балансу скобок, переводчик по умолчанию из арг. №2, сезон/серия из арг. №3–4),
+  `play_url` = прогрессивный `.mp4`, `fallback_urls` = HLS/зеркала, фолбэк на `streams`/`url` страницы при
+  сбое/пустом AJAX (только для озвучки по умолчанию), анонимный `favs` = UUID. Манифест: `base_url` rezka_adapter →
+  `https://hdrezka.me`, `mirrors = [rezka.ag, rezka-ua.tv]`. Тесты: `TestRezkaHdrezkaMePageConfigFallbackAndPlainStreams`,
+  `TestRezkaPageConfigFallbackOnlyForDefaultTranslator`, `TestRezkaSeriesInitArgsEpisodeAndPlainAjaxStreams`,
+  `TestRezkaParseInitCallAndPlainLinkParsing` (+ существующие). Проверки: `go test ./internal/balancers/ ./internal/manifest/`
+  PASS; `oc-guard all` 7/7. Живые пробы — временные Go-бинарники для Android arm64 на телефоне OPPO (adb), в
+  репозиторий не входят. **Итог по Rezka:** без аккаунта Rezka на RU-IP страницы недоступны (портал), а на
+  датацентр-VPN — CDN 404; рабочие варианты — аккаунт Rezka или прокси с жилым не-RU выходом для страницы + прямой
+  RU-IP для AJAX/CDN (см. `docs/10_BACKLOG.md`).
+
 ### 2027-01-01 — Волна 5: производительность на слабом ТВ и удобное D-Pad-управление
 
 - **Диагностика слабого ТВ (DEXP H32F8100Q, Android 9/API 28, armeabi-v7a, 1280×720, 991 МБ RAM, 4 ядра):**

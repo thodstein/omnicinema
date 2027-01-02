@@ -24,6 +24,7 @@ class PosterArtwork extends StatefulWidget {
     this.showAgeBadge = true,
     this.showScrim = true,
     this.shimmerAnimated,
+    this.lowPower,
   });
 
   final MediaCard card;
@@ -38,6 +39,10 @@ class PosterArtwork extends StatefulWidget {
   /// Overrides the loading shimmer sweep; defaults to the platform decision
   /// (`!AppConfig.isTvVariant`), which keeps the TV build static.
   final bool? shimmerAnimated;
+
+  /// Economy profile override (defaults to [AppConfig.isTvVariant]) — drops
+  /// the blurred badge shadows on the artwork.
+  final bool? lowPower;
 
   @override
   State<PosterArtwork> createState() => _PosterArtworkState();
@@ -69,6 +74,7 @@ class _PosterArtworkState extends State<PosterArtwork> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final palette = OmniTheme.paletteOf(context);
+    final economy = OmniTheme.lowPower(lowPower: widget.lowPower);
     final card = widget.card;
     final width = widget.width;
     final height = widget.height;
@@ -93,7 +99,10 @@ class _PosterArtworkState extends State<PosterArtwork> {
             gaplessPlayback: true,
             frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
               if (frame != null || wasSynchronouslyLoaded) _markSettled();
-              if (wasSynchronouslyLoaded) return child;
+              if (wasSynchronouslyLoaded ||
+                  OmniTheme.lowPower(lowPower: widget.lowPower)) {
+                return child;
+              }
               return AnimatedOpacity(
                 opacity: frame == null ? 0 : 1,
                 duration: OmniMotion.medium,
@@ -171,6 +180,7 @@ class _PosterArtworkState extends State<PosterArtwork> {
                   left: 7,
                   child: _ArtworkBadge(
                     palette: palette,
+                    economy: economy,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
                       vertical: 4,
@@ -206,6 +216,7 @@ class _PosterArtworkState extends State<PosterArtwork> {
                   right: 7,
                   child: _ArtworkBadge(
                     palette: palette,
+                    economy: economy,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 6,
                       vertical: 3,
@@ -357,12 +368,14 @@ class _ArtworkBadge extends StatelessWidget {
     required this.padding,
     required this.radius,
     required this.child,
+    this.economy = false,
   });
 
   final OmniPalette palette;
   final EdgeInsetsGeometry padding;
   final double radius;
   final Widget child;
+  final bool economy;
 
   @override
   Widget build(BuildContext context) {
@@ -372,13 +385,15 @@ class _ArtworkBadge extends StatelessWidget {
         color: palette.badgeBackground,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: palette.badgeBorder, width: 0.8),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: palette.panelShadow.withValues(alpha: 0.45),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        boxShadow: economy
+            ? const <BoxShadow>[]
+            : <BoxShadow>[
+                BoxShadow(
+                  color: palette.panelShadow.withValues(alpha: 0.45),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
       child: child,
     );
@@ -448,6 +463,7 @@ class MediaPosterCard extends StatefulWidget {
     this.titleMaxLines = 2,
     this.highlight = false,
     this.rank,
+    this.lowPower,
   });
 
   final MediaCard card;
@@ -461,6 +477,11 @@ class MediaPosterCard extends StatefulWidget {
 
   /// Optional chart position (1..10) rendered as an expressive rank badge.
   final int? rank;
+
+  /// Economy profile override (defaults to [AppConfig.isTvVariant]): the
+  /// focus/highlight glow shadows and badge shadows are dropped; the ring
+  /// border still marks focus.
+  final bool? lowPower;
 
   @override
   State<MediaPosterCard> createState() => _MediaPosterCardState();
@@ -478,26 +499,121 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
     final rank = widget.rank;
     final showRank = rank != null && rank >= 1 && rank <= 10;
     final source = CardSource.forId(widget.card.id);
+    final economy = OmniTheme.lowPower(lowPower: widget.lowPower);
     final hoveredInteractive = _hovered && widget.onTap != null;
     final ringColor = _focused
         ? palette.focusRing
         : hoveredInteractive
         ? theme.colorScheme.primary.withValues(alpha: 0.62)
         : Colors.transparent;
-    final displayGlow = _focused
-        ? OmniTheme.focusGlow(palette)
-        : (hoveredInteractive || widget.highlight)
-        ? <BoxShadow>[
-            BoxShadow(
-              color: theme.colorScheme.primary.withValues(
-                alpha: widget.highlight ? 0.42 : 0.30,
+    final List<BoxShadow>? displayGlow;
+    if (economy) {
+      displayGlow = null;
+    } else if (_focused) {
+      displayGlow = OmniTheme.focusGlow(palette);
+    } else if (hoveredInteractive || widget.highlight) {
+      displayGlow = <BoxShadow>[
+        BoxShadow(
+          color: theme.colorScheme.primary.withValues(
+            alpha: widget.highlight ? 0.42 : 0.30,
+          ),
+          blurRadius: 22,
+          offset: const Offset(0, 8),
+          spreadRadius: -4,
+        ),
+      ];
+    } else {
+      displayGlow = null;
+    }
+    final scale = _focused ? 1.045 : (hoveredInteractive ? 1.025 : 1.0);
+    // On the TV economy profile the scale snaps instead of animating: a
+    // per-frame scale of a poster card (image + ring + badges) is the most
+    // visible D-Pad navigation cost on weak TV GPUs, while the ring border
+    // still marks focus. Off-TV the smooth AnimatedScale stays.
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            RepaintBoundary(
+              child: PosterArtwork(
+                card: widget.card,
+                width: widget.width,
+                height: height,
+                progress: widget.progress,
+                lowPower: widget.lowPower,
               ),
-              blurRadius: 22,
-              offset: const Offset(0, 8),
-              spreadRadius: -4,
             ),
-          ]
-        : null;
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedContainer(
+                  key: ValueKey('media-card-ring-${widget.card.id}'),
+                  duration: economy ? Duration.zero : OmniMotion.fast,
+                  curve: OmniMotion.standard,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(OmniTheme.posterRadius),
+                    border: Border.all(
+                      color: ringColor,
+                      width: _focused
+                          ? OmniSizes.focusRingWidthStrong
+                          : OmniSizes.focusRingWidth,
+                    ),
+                    boxShadow: displayGlow,
+                  ),
+                ),
+              ),
+            ),
+            if (showRank)
+              Positioned(
+                left: 0,
+                bottom: 0,
+                child: _RankBadge(
+                  key: ValueKey('media-card-rank-${widget.card.id}'),
+                  rank: rank,
+                  economy: economy,
+                ),
+              ),
+            if (source != null)
+              Positioned(
+                right: 6,
+                bottom: 6,
+                child: IgnorePointer(
+                  child: CardSourceBadge(
+                    key: ValueKey('media-card-source-${widget.card.id}'),
+                    source: source,
+                    lowPower: widget.lowPower,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(
+          widget.card.title,
+          maxLines: widget.titleMaxLines,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.1,
+            height: 1.28,
+          ),
+        ),
+        if (widget.meta != null && widget.meta!.trim().isNotEmpty) ...[
+          const SizedBox(height: 3),
+          Text(
+            widget.meta!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              height: 1.3,
+            ),
+          ),
+        ],
+      ],
+    );
     return SizedBox(
       width: widget.width,
       child: InkWell(
@@ -509,93 +625,19 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
         onFocusChange: (value) {
           if (_focused != value) setState(() => _focused = value);
         },
-        child: AnimatedScale(
-          scale: _focused ? 1.045 : (hoveredInteractive ? 1.025 : 1.0),
-          duration: OmniMotion.fast,
-          curve: OmniMotion.emphasized,
-          alignment: Alignment.center,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  PosterArtwork(
-                    card: widget.card,
-                    width: widget.width,
-                    height: height,
-                    progress: widget.progress,
-                  ),
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: AnimatedContainer(
-                        key: ValueKey('media-card-ring-${widget.card.id}'),
-                        duration: OmniMotion.fast,
-                        curve: OmniMotion.standard,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(
-                            OmniTheme.posterRadius,
-                          ),
-                          border: Border.all(
-                            color: ringColor,
-                            width: _focused
-                                ? OmniSizes.focusRingWidthStrong
-                                : OmniSizes.focusRingWidth,
-                          ),
-                          boxShadow: displayGlow,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (showRank)
-                    Positioned(
-                      left: 0,
-                      bottom: 0,
-                      child: _RankBadge(
-                        key: ValueKey('media-card-rank-${widget.card.id}'),
-                        rank: rank,
-                      ),
-                    ),
-                  if (source != null)
-                    Positioned(
-                      right: 6,
-                      bottom: 6,
-                      child: IgnorePointer(
-                        child: CardSourceBadge(
-                          key: ValueKey('media-card-source-${widget.card.id}'),
-                          source: source,
-                        ),
-                      ),
-                    ),
-                ],
+        child: economy
+            ? Transform.scale(
+                scale: scale,
+                alignment: Alignment.center,
+                child: content,
+              )
+            : AnimatedScale(
+                scale: scale,
+                duration: OmniMotion.fast,
+                curve: OmniMotion.emphasized,
+                alignment: Alignment.center,
+                child: content,
               ),
-              const SizedBox(height: 10),
-              Text(
-                widget.card.title,
-                maxLines: widget.titleMaxLines,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.1,
-                  height: 1.28,
-                ),
-              ),
-              if (widget.meta != null && widget.meta!.trim().isNotEmpty) ...[
-                const SizedBox(height: 3),
-                Text(
-                  widget.meta!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    height: 1.3,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -607,9 +649,10 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
 /// reads on both light and dark themes and over any poster art. The badge is
 /// positioned inside the artwork stack and does not change card geometry.
 class _RankBadge extends StatelessWidget {
-  const _RankBadge({super.key, required this.rank});
+  const _RankBadge({super.key, required this.rank, this.economy = false});
 
   final int rank;
+  final bool economy;
 
   @override
   Widget build(BuildContext context) {
@@ -639,13 +682,15 @@ class _RankBadge extends StatelessWidget {
                 color: palette.focusRing.withValues(alpha: 0.6),
                 width: 1,
               ),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: palette.panelShadow.withValues(alpha: 0.6),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
-                ),
-              ],
+              boxShadow: economy
+                  ? const <BoxShadow>[]
+                  : <BoxShadow>[
+                      BoxShadow(
+                        color: palette.panelShadow.withValues(alpha: 0.6),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
             ),
             child: Text(
               '$rank',
@@ -656,9 +701,11 @@ class _RankBadge extends StatelessWidget {
                 height: 1.0,
                 letterSpacing: -0.5,
                 fontFeatures: const [FontFeature.tabularFigures()],
-                shadows: const <Shadow>[
-                  Shadow(color: Color(0xCC000000), blurRadius: 4),
-                ],
+                shadows: economy
+                    ? null
+                    : const <Shadow>[
+                        Shadow(color: Color(0xCC000000), blurRadius: 4),
+                      ],
               ),
             ),
           ),
@@ -703,13 +750,15 @@ class SectionHeader extends StatelessWidget {
               end: Alignment.bottomCenter,
               colors: [theme.colorScheme.secondary, theme.colorScheme.primary],
             ),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: theme.colorScheme.primary.withValues(alpha: 0.32),
-                blurRadius: 10,
-                spreadRadius: -2,
-              ),
-            ],
+            boxShadow: OmniTheme.lowPower()
+                ? const <BoxShadow>[]
+                : <BoxShadow>[
+                    BoxShadow(
+                      color: theme.colorScheme.primary.withValues(alpha: 0.32),
+                      blurRadius: 10,
+                      spreadRadius: -2,
+                    ),
+                  ],
           ),
         ),
         Expanded(
@@ -994,9 +1043,12 @@ class _StaticShimmer extends StatelessWidget {
 /// Видео, RuTube, ...). Uses theme colors only; hidden for cards without a
 /// known source (`yts`, `tmdb`, ...). Never intercepts taps/focus.
 class CardSourceBadge extends StatelessWidget {
-  const CardSourceBadge({super.key, required this.source});
+  const CardSourceBadge({super.key, required this.source, this.lowPower});
 
   final CardSource source;
+
+  /// Economy profile override; defaults to [AppConfig.isTvVariant].
+  final bool? lowPower;
 
   @override
   Widget build(BuildContext context) {
@@ -1019,14 +1071,16 @@ class CardSourceBadge extends StatelessWidget {
                 color: accent.withValues(alpha: 0.62),
                 width: 0.9,
               ),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: OmniTheme.paletteOf(context).panelShadow
-                      .withValues(alpha: 0.4),
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
-                ),
-              ],
+              boxShadow: OmniTheme.lowPower(lowPower: lowPower)
+                  ? const <BoxShadow>[]
+                  : <BoxShadow>[
+                      BoxShadow(
+                        color: OmniTheme.paletteOf(context).panelShadow
+                            .withValues(alpha: 0.4),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,

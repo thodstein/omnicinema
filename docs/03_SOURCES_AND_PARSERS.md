@@ -32,7 +32,7 @@
 | Секция              | Провайдер (приоритет)                                       | Параметры                                                                                                                        |
 | ------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `movies_and_series` | `tmdb` (1), `kinopoisk_unofficial` (2), `trakt` (3)         | `base_url`: `https://api.themoviedb.org/3`, `https://kinopoiskapiunofficial.tech/api`, `https://api.trakt.tv`; язык TMDB `ru-RU` |
-| `doramas`           | `tmdb_asia` (1), `mydramalist_adapter` (2), `shikimori` (3) | `origin_countries`: `KR`, `JP`, `CN`, `TW`, `TH`; Shikimori `base_url`: `https://shikimori.one/api`                              |
+| `doramas`           | `tmdb_asia` (1), `mydramalist_adapter` (2), `shikimori` (3) | `origin_countries`: `KR`, `JP`, `CN`, `TW`, `TH`; Shikimori `base_url`: `https://shikimori.io/api`                               |
 | `ai_series`         | `curated_ai_catalog` (1)                                    | `mode: rss_and_json_feeds`                                                                                                       |
 | `kids`              | `tmdb_kids` (1)                                             | `certifications_allowlist`: `0+`, `6+`, `G`, `PG`, `TV-Y`, `TV-Y7`, `TV-G`; `genres_include`: `16`, `10751` (анимация, семейное) |
 
@@ -68,12 +68,12 @@
 
 ### 1.4 `http_balancers`
 
-| ID                | Приоритет | Категории                     | Возможности                                     | base_url (манифест)                     | env                                                |
-| ----------------- | --------- | ----------------------------- | ----------------------------------------------- | --------------------------------------- | -------------------------------------------------- |
-| `kodik`           | 1         | doramas, series, movies, kids | `supports_dub_selection`, `supports_subtitles`  | `https://kodik-api.com`                 | `KODIK_TOKEN`                                      |
-| `rezka_adapter`   | 2         | movies, series, doramas, kids | `supports_dub_selection`, `mirror_auto_resolve` | `https://rezka.ag` + `mirrors`          | `REZKA_COOKIE`, `REZKA_SNI_FRONTING` (опционально) |
-| `collaps_adapter` | 3         | movies, series, kids          | `supports_hls`                                  | `https://api.bhcesh.me` + `embed_host`  | `COLLAPS_TOKEN`                                    |
-| `alloha_adapter`  | 4         | movies, series                | `supports_hls`                                  | `https://apbugall.org/v2` + `link_host` | `ALLOHA_TOKEN`, `ALLOHA_SECRET_TOKEN`              |
+| ID                | Приоритет | Категории                     | Возможности                                     | base_url (манифест)                     | env                                                                    |
+| ----------------- | --------- | ----------------------------- | ----------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------- |
+| `kodik`           | 1         | doramas, series, movies, kids | `supports_dub_selection`, `supports_subtitles`  | `https://kodik-api.com`                 | `KODIK_TOKEN`                                                          |
+| `rezka_adapter`   | 2         | movies, series, doramas, kids | `supports_dub_selection`, `mirror_auto_resolve` | `https://rezka.fi` + `mirrors`          | `REZKA_LOGIN`/`REZKA_PASSWORD` (+`REZKA_COOKIE`), `REZKA_SNI_FRONTING` |
+| `collaps_adapter` | 3         | movies, series, kids          | `supports_hls`                                  | `https://api.bhcesh.me` + `embed_host`  | `COLLAPS_TOKEN`                                                        |
+| `alloha_adapter`  | 4         | movies, series                | `supports_hls`                                  | `https://apbugall.org/v2` + `link_host` | `ALLOHA_TOKEN`, `ALLOHA_SECRET_TOKEN`                                  |
 
 Все внешние адреса (`base_url`, `mirrors`, `player_host`, `link_host`, `embed_host`, `origin`) задаются в манифесте;
 токены/секреты — только через env (имена переменных указаны в манифесте как `token_env`, `secret_token_env`, `cookie_env`).
@@ -196,7 +196,7 @@ Score = (Seeds × 1.5) + Resolution_Weight + (Dub_Match × 50) − (Latency_MS /
 | Trakt.tv                             | Тренды/рекомендации/история (при наличии `TRAKT_CLIENT_ID`)                                                                                                                                                                                                                                                                                                                                                           | `TRAKT_CLIENT_ID`                                                                       |
 | TMDB Asia (`tmdb_asia`)              | Дорамы по странам KR/JP/CN/TW/TH                                                                                                                                                                                                                                                                                                                                                                                      | TMDB                                                                                    |
 | MyDramaList-адаптер                  | Поиск по HTML `mydramalist.com/search?adv=titles&q=` + best-effort детали (Native Title, Content Rating для top-2); `base_url` из манифеста, без ключа; работает через `split.Proxied()`                                                                                                                                                                                                                              | TTL каталога; ключ не нужен                                                             |
-| Shikimori                            | Аниме/дорамы (API `https://shikimori.one/api`)                                                                                                                                                                                                                                                                                                                                                                        | —                                                                                       |
+| Shikimori                            | Аниме/дорамы (API `https://shikimori.io/api`)                                                                                                                                                                                                                                                                                                                                                                         | —                                                                                       |
 | Jikan (MyAnimeList v4)               | Key-free аниме/дорамы: `GET https://api.jikan.moe/v4/anime?q=&limit=&sfw=true`; русское название из `titles`                                                                                                                                                                                                                                                                                                          | без ключа; HTTP 429 возвращается ошибкой                                                |
 | TVMaze                               | Key-free сериалы: `GET https://api.tvmaze.com/search/shows?q=` (название, год, постер, IMDB id)                                                                                                                                                                                                                                                                                                                       | без ключа; сеть с машины разработки блокируется без VPN/прокси                          |
 | iTunes fallback                      | Публичный iTunes Search API (фильмы/сериалы), без ключа                                                                                                                                                                                                                                                                                                                                                               | fallback, если API доступен                                                             |
@@ -294,19 +294,50 @@ torrent_indexers` из выдачи и кэша; `category=adult` в `/streams/r
 
 Актуальные эндпоинты и форматы (сверено с живыми ответами и текущими `lampac-nextgen`/`alpac_source`):
 
-| Адаптер           | Приоритет | Что делает и какие запросы использует                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kodik`           | 1         | `GET {base_url}/search?token=&with_episodes=true&title=/imdb_id=` → iframe плеера → `app.player_single.<hash>.js` → `POST {player_host}/ftor`; декодирование rot18+base64, выбор серии/озвучки; строгая фильтрация результатов по точному совпадению `title`/`original_title`/`title_orig` (чужие тайтлы не воспроизводятся — при отсутствии совпадения ошибка); живьём проверено                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `rezka_adapter`   | 2         | `GET /engine/ajax/search.php?q=` (live-search, без Anubis/HTML-лимитов; fallback `GET /search/`) → карточка `/{id}-slug.html` → `POST /ajax/get_cdn_series/` (`action=get_movie`/`get_stream`), base64-декодирование с мусорными маркерами (`#` + APK-алгоритм 21 символов), авто-перебор `mirrors` при 403/429/5xx/сетевой ошибке. Anubis v1.27.0: решение PoW `fast` (`sha256(randomData+nonce)`, ведущие нули) + `pass-challenge` с cookie-jar. Гео/антибот Rezka: `ctrl_token_id` содержит `geo`; при не-CIS geo `get_cdn_series` отдаёт `url:false`, а RU-IP после Anubis получает `301` на login-портал `hdrezka.sb` (нужен RU/CIS-прокси без VPN-флага либо cookie аккаунта). Для SNI-блокировки у провайдера — опциональный `REZKA_SNI_FRONTING` (decoy-SNI, Host исходного домена, проверка сертификата по реальному хосту). На автономном Android-Hub (2026-12-30) live-проверка через DoH отдавала 5 потоков (1080p/720p/SD)                                                                                                                                                                                                                                                       |
-| `collaps_adapter` | 3         | `GET {base_url}/list?token=&name=` → `iframe_url` (приоритет manifest `embed_host`/`embed/movie/{id}`) → разбор `makePlayer({...})`/`seasons: [...]`; `hls`/`dash`, озвучки, субтитры; запросы идут с полным набором браузерных заголовков (`Referer`, `Origin`, `sec-ch-ua`, `Accept-Language`, `sec-fetch-*`), поток получает `StreamOption.headers`. С RU-IP напрямую embed отдаёт HTTP 422 — нужен прокси/VPN (`PARSER_PROXY_URL` или встроенный VPN); через DE-выход локального SOCKS5 работает 200                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `alloha_adapter`  | 4         | `GET {base_url}/movies/name/list?name=` / `/movies/search?imdb=` с `Authorization: Bearer` → iframe перевода (`translations[].iframe`) → `GET` embed-страницы (браузерные заголовки) → разбор `<meta name="viewporti">` challenge (три обратимые перестановки `gE`/`gg`/`gz`, портированы в `alloha_borth.go`) и параметров (`token`, `refToken`, `loadId`, numeric id) → `POST {origin}/bnsi/movies/{id}` с `Borth: <64 нуля>\|<payload>` и браузерными `sec-ch-ua`/`sec-fetch-*`; ответ `hlsSource[].quality` (эталоны качества и `tracks`). Один rich-ответ содержит все озвучки; при однотрековом ответе опрашивается следующий перевод (до 3), выбор перевода — приоритет «Дубл./многоголос.», на дорожку берутся 2 лучших качества, лимит опций 40. Каждое качество может содержать несколько зеркал через `or`: первое становится `play_url`, остальные — `fallback_urls`. Ответы кэшируются адаптером 5 минут (ключ title/original/imdb/preferred/year/season/episode). `StreamOption.headers` = `Origin`/`Referer` (origin iframe)/браузерный `User-Agent`/`Accept`/`Accept-Language` — CDN без `Origin` отдаёт 403. Сериалы используют numeric id выбранной серии из embed-страницы |
+| Адаптер           | Приоритет | Что делает и какие запросы использует                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kodik`           | 1         | `GET {base_url}/search?token=&with_episodes=true&title=/imdb_id=` → iframe плеера → `app.player_single.<hash>.js` → `POST {player_host}/ftor`; декодирование rot18+base64, выбор серии/озвучки; строгая фильтрация результатов по точному совпадению `title`/`original_title`/`title_orig` (чужие тайтлы не воспроизводятся — при отсутствии совпадения ошибка); живьём проверено                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `rezka_adapter`   | 2         | `GET /engine/ajax/search.php?q=` (live-search, без Anubis/HTML-лимитов; fallback `GET /search/`) → карточка `/{id}-slug.html` → `POST /ajax/get_cdn_series/` (`action=get_movie`/`get_stream`), base64-декодирование с мусорными маркерами (`#` + APK-алгоритм 21 символов), авто-перебор `mirrors` при 403/429/5xx/сетевой ошибке. Anubis v1.27.0: решение PoW `fast` (`sha256(randomData+nonce)`, ведущие нули) + `pass-challenge` с cookie-jar. Гео/антибот Rezka: `ctrl_token_id` содержит `geo`; при не-CIS geo `get_cdn_series` отдаёт `url:false`, а RU-IP после Anubis получает `301` на login-портал `hdrezka.sb` (нужен RU/CIS-прокси без VPN-флага либо cookie аккаунта). Для SNI-блокировки у провайдера — опциональный `REZKA_SNI_FRONTING` (decoy-SNI, Host исходного домена, проверка сертификата по реальному хосту). На автономном Android-Hub (2026-12-30) live-проверка через DoH отдавала 5 потоков (1080p/720p/SD). Новый формат `hdrezka.me` (2027-01-02): `streams` в player-config — открытый текст `[label]url or url,...` (метка премиум-качества завёрнута в `<span class="pjs-prem-quality">1080p Ultra<img></span>`, первый URL — HLS `<mp4>:hls:manifest.m3u8`, второй — прогрессивный `.mp4`; в `play_url` идёт `.mp4`, остальные — в `fallback_urls`, метка Ultra даёт slug `1080p-ultra` в `source_id`); `sof.tv.initCDNMoviesEvents/initCDNSeriesEvents` теперь содержат доп. флаг `is_fullmode` перед JSON — `parseRezkaInitCall` находит JSON по балансу скобок, берёт `translator_id` по умолчанию из аргумента №2, а `season`/`episode` сериала — из аргументов №3–4 (фолбэк, если в разметке нет `data-season_id/data-episode_id`); при сбое/пустом ответе AJAX-эндпоинта потоки берутся из `streams`/`url` страницы (только для озвучки по умолчанию — страница рендерится под неё), `subtitle` оттуда же. `get_cdn_series` работает анонимно (favs из страницы, иначе случайный UUID); озвучки — якоря `a[data-translator_id]`, серии — `[data-season_id][data-episode_id]`. Live 2027-01-02 с RU-IP (92.37.142.8) через SNI-фронтинг на `hdrezka.me`: `POST /ajax/get_cdn_series/` (`get_movie` 981, translator 56) → `success:true`, потоки для RU-IP; CDN `stream.voidboost.one` → `302` → `tornado.stream.voidboost.one` → `Range` `206` `video/mp4` (HLS `200` `#EXTM3U`). Ограничения сети: с RU-IP HTML-страницы всех зеркал (и `rezka.ag` после Anubis) отвечают `301` на login-портал `hdrezka.sb` (озвучки/серии без аккаунта недоступны), а с датацентр-VPN (DE/NL/PL) страница открывается, но CDN отдаёт `404` на выданные токены; `hdrzk.org` с APK-заголовками из РФ отдаёт главную/списки/поиск `200`, но страницы тайтлов — `403`. |
+| `collaps_adapter` | 3         | `GET {base_url}/list?token=&name=` → `iframe_url` (приоритет manifest `embed_host`/`embed/movie/{id}`) → разбор `makePlayer({...})`/`seasons: [...]`; `hls`/`dash`, озвучки, субтитры; запросы идут с полным набором браузерных заголовков (`Referer`, `Origin`, `sec-ch-ua`, `Accept-Language`, `sec-fetch-*`), поток получает `StreamOption.headers`. С RU-IP напрямую embed отдаёт HTTP 422 — нужен прокси/VPN (`PARSER_PROXY_URL` или встроенный VPN); через DE-выход локального SOCKS5 работает 200                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `alloha_adapter`  | 4         | `GET {base_url}/movies/name/list?name=` / `/movies/search?imdb=` с `Authorization: Bearer` → iframe перевода (`translations[].iframe`) → `GET` embed-страницы (браузерные заголовки) → разбор `<meta name="viewporti">` challenge (три обратимые перестановки `gE`/`gg`/`gz`, портированы в `alloha_borth.go`) и параметров (`token`, `refToken`, `loadId`, numeric id) → `POST {origin}/bnsi/movies/{id}` с `Borth: <64 нуля>\|<payload>` и браузерными `sec-ch-ua`/`sec-fetch-*`; ответ `hlsSource[].quality` (эталоны качества и `tracks`). Один rich-ответ содержит все озвучки; при однотрековом ответе опрашивается следующий перевод (до 3), выбор перевода — приоритет «Дубл./многоголос.», на дорожку берутся 2 лучших качества, лимит опций 40. Каждое качество может содержать несколько зеркал через `or`: первое становится `play_url`, остальные — `fallback_urls`. Ответы кэшируются адаптером 5 минут (ключ title/original/imdb/preferred/year/season/episode). `StreamOption.headers` = `Origin`/`Referer` (origin iframe)/браузерный `User-Agent`/`Accept`/`Accept-Language` — CDN без `Origin` отдаёт 403. Сериалы используют numeric id выбранной серии из embed-страницы                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+
+**Rezka: бесплатный путь через community-прокси (манифест 1.5.3).** Прямой путь `rezka_adapter` упирается в
+HDrezka Premium (бесплатный аккаунт получает превью-фрагмент ~60 с или редирект на `/premium/`). Манифест
+объявляет `worker_base_url` = `https://rezka.metrpiva.com` (AhueRezka, Cloudflare Worker поверх HDrezka по
+Kinopoisk id), `worker_kp_base_url` = `https://kp.metrpiva.com` (поиск `GET /search?q=` → `{films:[{filmId,
+nameRu,nameEn,year}]}`), `worker_referer` = `https://metrpiva.com/` (+ опциональные `worker_mirrors`/
+`worker_kp_mirrors`). Адаптер сначала идёт в прокси: `GET /info?id={kp}` (`translators`, `defaultTranslator`,
+`hasSeasons`) → для фильма `GET /movie-stream?id={kp}&translator_id={t}`, для сериала
+`GET /episodes?id={kp}&translator_id={t}` (`seasons`, `episodes:{"1":[{id,title}]}`) →
+`GET /episode-stream?id={kp}&translator_id={t}&s=&e=`. Без заголовка `Referer: https://metrpiva.com/` Cloudflare
+отдаёт HTML-челлендж (403), поэтому `Accept: application/json` + `Referer` + браузерный `User-Agent` шлются
+всегда. `kp_id` берётся из запроса (`ResolveRequest.kp_id`), иначе ищется через `worker_kp_base_url`.
+Строка `stream` разбирается существующим `parseRezkaLinks`; премиум-метки (`1080p Ultra`, `2K`, `4K`) отбрасываются
+(в бесплатном прокси это превью-заглушка), остаются реальные 360p/480p/720p/1080p; `play_url` — HLS-вариант
+`<mp4>:hls:manifest.m3u8` (прогрессивный `.mp4` на CDN прокси отвечает 404), остальные URL — в `fallback_urls`,
+`source_id` содержит `:worker:<kp>:<translator>:<quality>[:s<season>:e<episode>]`. Ошибки прокси JSON `{code,error}`
+(`FILM_INFO_FETCH_FAIL`, `INVALID_PARAMS`, `STREAM_FETCH_FAIL`, `SEASONS_EPISODES_FETCH_FAIL`) отдают понятный текст;
+`ErrNoMatch` — когда не найден KP id/озвучки/серии. При ошибке прокси (не таймауте) остаётся прямой путь сайта с
+его `ErrNoMatch` про Premium. Ответы прокси кэшируются в адаптере: `/info`, `/episodes`, `/search` — 30 мин,
+`/movie-stream`/`/episode-stream` — 5 мин, готовые опции — 10 мин, с singleflight на цепочку. Цепочка прокси занимает
+5–8 с (медленнее общего дедлайна 4.5 с), поэтому она выполняется в фоне с собственным таймаутом 25 с: Resolver
+возвращает частичный результат с `X-Omni-Partial: 1`, а повторный запрос (клиент делает top-up через ~2.5 с)
+получает уже прогретый Rezka из кэша и вливает его опции в список (см. `docs/02_ARCHITECTURE.md`). Живая проверка
+2027-01-02: `TestLiveRezkaWorker` (Матрица/Игра престолов сезон 1 серия 1 — 4 опции, 1080p HLS) и сквозной
+`POST /streams/resolve` через локальный Hub (первый ответ 4.5 с `X-Omni-Partial: 1` без Rezka, top-up через 3 с —
+54 опции, из них 4 Rezka: 1080p/720p/SD×2). Ограничение CDN: токены `stream.voidboost.one` привязаны к IP
+запросившего — ссылки, выданные прокси по запросу Hub, воспроизводятся только с того же IP (встроенный Hub на
+телефоне/ТВ — тот же IP устройства; Hub за датацентр-VPN/в Docker на сервере получит 404 на CDN). HLS/MP4
+проверено с телефона (RU residential IP): `302 → 200 application/vnd.apple.mpegurl`, `#EXTM3U` 66 КБ.
 
 Общие правила:
 
 - Все запросы парсинга/метаданных — через прокси-контур (`split.Proxied()`); клиент получает прямой URL потока.
-- `REZKA_SNI_FRONTING=<decoy-sni>` (например `example.com`) переключает `rezka_adapter` на прямой SNI-фронтинг в обход
+- `REZKA_SNI_FRONTING=<decoy-sni>` (например `www.google.com`) переключает `rezka_adapter` на прямой SNI-фронтинг в обход
   SNI-блокировки провайдера: TLS-SNI = decoy, Host = домен из манифеста, сертификат проверяется по реальному хосту
-  (`transport.NewSNIFrontedClient`); при пустом значении используется обычный `PARSER_PROXY_URL`/direct.
+  (`transport.NewSNIFrontedClient`; `hdrezka.me` отдаёт валидный сертификат `CN=hdrezka.me` при decoy-SNI и пускает
+  AJAX-эндпоинты из РФ, но HTML-страницы для RU-IP отвечают `301` на login-портал `hdrezka.sb`); при пустом значении
+  используется обычный `PARSER_PROXY_URL`/direct.
 - Ответы нормализуются в `StreamOption` (`source_type: hls|mp4|dash`, `voice_studio`, `has_ru_subs`, `quality` из enum
   `4K/1080p/720p/SD/Auto`, `headers` — обязательные для CDN HTTP-заголовки, `fallback_urls` — зеркала потока);
   контракт `openapi.yaml` расширен значением `dash` для DASH-потоков Collaps, полями `headers` и `fallback_urls`.
@@ -522,9 +553,11 @@ timeout_ms, cache_ttl_minutes}`. Hub проксирует `GET {base_url}/media?
 - **Ключи/токены (в `.env`, GitHub Secrets и `--dart-define=OMNI_*` встроенного Hub):** `KP_API_KEY` (Kinopoisk API
   Unofficial, 200 LIVE), `TRAKT_CLIENT_ID` (Trakt API v2, 200 LIVE), `ALLOHA_TOKEN` (рабочий публичный токен,
   embed-flow Alloha: 14 опций / HLS 206 LIVE), `HDVB_TOKEN` (HDVB, 1080p/720p HLS LIVE), `ALLOHA_PUBLIC_IP`;
-  `KP_API_KEY`, `TRAKT_CLIENT_ID`, `ALLOHA_SECRET_TOKEN`, `ALLOHA_PUBLIC_IP`, `REZKA_COOKIE`, `HDVB_TOKEN`
-  прокидываются в `embeddedProviderEnvironment()` (`apps/client/lib/core/embedded_hub.dart`) и в CI (`android`/`windows`).
-  `ALLOHA_SECRET_TOKEN` не используется текущим embed-путём; `REZKA_COOKIE` остаётся внешним блокером (аккаунт Rezka).
+  `KP_API_KEY`, `TRAKT_CLIENT_ID`, `ALLOHA_SECRET_TOKEN`, `ALLOHA_PUBLIC_IP`, `REZKA_LOGIN`/`REZKA_PASSWORD`, `HDVB_TOKEN`
+  прокидываются в `embeddedProviderEnvironment()` (`apps/client/lib/core/embedded_hub.dart`) и в CI (`android`/`windows`/`linux`).
+  `ALLOHA_SECRET_TOKEN` не используется текущим embed-путём; `REZKA_COOKIE` — необязательный legacy-путь (вход
+  выполняется по `REZKA_LOGIN`/`REZKA_PASSWORD`, а каталог/потоки Rezka резолвятся через community-прокси и worker;
+  без аккаунта доступно только ~60-секундное Premium-превью).
 - **HDVB (`hdvb_adapter`, priority 5, `https://apivb.com`, `HDVB_TOKEN`):** `GET /api/videos.json?token=&id_kp=`
   (поиск по названию/оригиналу или `id_kp` из xref) → `iframe_url` (SSRF-валидация `validateEmbedURL`) → HTML
   `p2aCon {href,key,file}` → `POST https://<playlist_host_prefix>.<href>/playlist/<file>.txt` с `Origin`/`Referer`
@@ -601,12 +634,19 @@ Overview/Genres/IMDb/TMDB/KP/PosterURL/SourceURL`, классификация fi
   с fallback на поиск по названию. SepiaSearch из РФ: TLS 1.2, без keep-alive, страницы по 3 (до 4 страниц).
 - **YouTube (`youtube` metadata-провайдер + `youtube_adapter`):**
   - поиск/метаданные — Piped API (`instances`: `api.piped.private.coffee`, `pipedapi.ducks.party`; failover +
-    60-секундный cooldown), карточки `youtube:<video_id>`, постер `i.ytimg.com/vi/<id>/hqdefault.jpg` и
+    60-секундный cooldown); когда все Piped-инстансы недоступны/в cooldown, провайдер и балансер падают в
+    InnerTube `POST <base_url>/youtubei/v1/search?prettyPrint=false` (WEB-клиент, `hl=ru`, `gl=RU`,
+    `clientVersion 2.20261201.01.00`), карточки `youtube:<video_id>`, постер `i.ytimg.com/vi/<id>/hqdefault.jpg` и
     `source_url` по шаблонам манифеста;
   - потоки — InnerTube `POST https://www.youtube.com/youtubei/v1/player?prettyPrint=false` через
     `transport.NewSNIFrontedChainClient` (decoy-SNI `front_sni=www.google.com` из манифеста, проверка цепочки/срока/EKU
-    сертификата против системных корней без hostname); клиенты `ANDROID_VR` → `ANDROID` → `IOS`; muxed MP4 (`formats`)
-    и `hlsManifestUrl`; SABR/`LOGIN_REQUIRED`/`UNPLAYABLE` → `ErrNoMatch` (не сбой health); kids отклоняются;
+    сертификата против системных корней без hostname); клиенты `VISIONOS` → `ANDROID_VR` → `ANDROID` → `IOS`.
+    `VISIONOS` (guest, Safari UA, `clientVersion 0.1`, `deviceModel RealityDevice14,1`, `visionOS 1.3.21O771`)
+    требует гостевой `visitorData` из `POST /youtubei/v1/visitor_id` (WEB-контекст; кэш 6 ч, при HTTP 400 токен
+    сбрасывается и запрос повторяется один раз с новым гостем) и отдаёт adaptive-форматы + `hlsManifestUrl` — HLS
+    master-плейлист до 4K с отдельной аудиодорожкой (`#EXT-X-MEDIA TYPE=AUDIO`), качество опции берётся из
+    максимального `height` adaptive-форматов; `ANDROID_VR/ANDROID/IOS` дают muxed MP4 (`formats`) и HLS-фолбэк;
+    SABR/`LOGIN_REQUIRED`/`UNPLAYABLE` → `ErrNoMatch` (не сбой health); kids отклоняются;
   - **воспроизведение требует VPN:** с РФ `googlevideo` (GGC `92.50.230.x`) блокируется на TLS при любом SNI.
     В приложении с включённым встроенным VPN: Android — TUN маршрутизирует Hub и плеер; desktop — системный прокси
     sing-box пробрасывается в mpv (`http-proxy`) и Dart HTTP (`findProxy`) только для внешних URL (loopback/LAN —
@@ -628,11 +668,22 @@ Overview/Genres/IMDb/TMDB/KP/PosterURL/SourceURL`, классификация fi
   `/embed/movie/{id}` → `/embed/imdb/{digits}` → `/embed/kp/{kp_id}` (`kp_id` добавлен в `POST /streams/resolve` и
   openapi), 422/406/403/5xx — ошибка хоста (перебор, не `ErrNoMatch`), одинаковые UA/Origin/Referer/sec-ch/sec-fetch
   для embed и потока, качество из HLS master (`RESOLUTION=`). Live из РФ без прокси: 1 опция HLS 200.
-- **Rezka (`rezka_adapter`):** зеркала `mirrors = [hdrzk.org, rezka-ua.tv]`; для `app_headers_hosts` (`hdrzk.org`) —
-  APK-заголовки (`X-Hdrezka-Android-App: 1`, `...-Version: 2.2.5`, `X-Requested-With`, APK-cookies), логин
-  `POST /ajax/login/` через env `REZKA_LOGIN`/`REZKA_PASSWORD` (`login_env`/`password_env`), random UUID `favs`,
-  классификация `login-портал`/`403 (105/403)`/`session-expired`/`405` с понятными русскими ошибками без утечки
-  кредов. Live: поиск `hdrzk.org` с APK-заголовками — 5 элементов; потоки требуют аккаунт (см. `docs/10_BACKLOG.md`).
+- **Rezka (`rezka_adapter`):** `base_url = https://rezka.fi` + `mirrors = [rezka.ag, rezka-ua.tv, hdrezka.me]`
+  (rezka.fi — зеркало, принимающее вход/аккаунт и отдающее страницу тайтла и AJAX); для `app_headers_hosts`
+  (`hdrzk.org`) — APK-заголовки (`X-Hdrezka-Android-App: 1`, `...-Version: 2.2.5`, `X-Requested-With`, APK-cookies);
+  логин `POST /ajax/login/` (`login_name`, `login_password`, `login_not_save=0`) через env
+  `REZKA_LOGIN`/`REZKA_PASSWORD` (`login_env`/`password_env`), cookie-jar держит `dle_user_id`/`dle_password`,
+  `ctrl_favs` из страницы (иначе случайный UUID), флаги озвучки `data-camrip/data-ads/data-director` уходят в
+  `get_movie` (`is_camrip/is_ads/is_director`), классификация `login-портал`/`403 (105/403)`/`session-expired`/`405` с
+  понятными русскими ошибками без утечки кредов. **Premium-ограничение сайта (2027-01-02):** бесплатный аккаунт
+  получает на странице премиум-тайтла оверлей `#b-post__prem_holder` («Перейти на Premium»), а премиум-сериалы —
+  редирект на `/premium/` (заголовок «HDrezka Premium»); `get_cdn_series` при этом отвечает `success:true` с
+  одинаковым ~60-секундным превью (7 949 309 байт) на все качества. Адаптер распознаёт лок (`isRezkaPremiumLocked`)
+  и возвращает `ErrNoMatch` с причиной «контент доступен только с подпиской HDrezka Premium» (health не страдает);
+  для аккаунта с Premium лок не срабатывает и потоки отдаются как раньше. Повторяющиеся URL одного файла под
+  разными метками качества (`[360p]…[1080p Ultra]`, `[2K]`, `[4K]`) сворачиваются в одну опцию с лучшей меткой.
+  Live 2027-01-02 (VPN, аккаунт зарегистрирован): `POST /ajax/login/` → `success:true`, страница/сериал → лок
+  Premium, `GET /ajax/get_cdn_series/` вручную → потоки, CDN — превью 60 с (см. `docs/10_BACKLOG.md`).
 - **Dailymotion:** `player_base_url` → `https://cdndirector.dailymotion.com` (метаданные 200 из РФ); плеерный HLS из
   РФ по-прежнему 403 `E005` (гео-блок, воспроизведение при VPN).
 - **TorrServer и PocketBase в автономной поставке:** Windows zip несёт `TorrServer-windows-amd64.exe` (MatriX.153,
@@ -687,11 +738,14 @@ Overview/Genres/IMDb/TMDB/KP/PosterURL/SourceURL`, классификация fi
   `[from−1д, from+days−1]` + TMDB `airing_today`/`on_the_air`; kids fail-closed). Все ответы кэшируются (TTL 5 мин,
   namespace манифеста), лимиты и русские ошибки 400/413/502/503, контракт — в `openapi.yaml`.
 - **Скробблинг (`scrobbling` в манифесте):** `enabled`, `trakt_base_url`, `shikimori_base_url`, `timeout_ms`; токены —
-  только env: `TRAKT_ACCESS_TOKEN` (+ `TRAKT_CLIENT_ID`), `SHIKIMORI_TOKEN`. `POST /api/v1/scrobble`
+  только env: `TRAKT_ACCESS_TOKEN` (+ `TRAKT_CLIENT_ID`), `SHIKIMORI_TOKEN` (+ `SHIKIMORI_REFRESH_TOKEN`,
+  `SHIKIMORI_CLIENT_ID`, `SHIKIMORI_CLIENT_SECRET`, `SHIKIMORI_TOKEN_FILE`). `POST /api/v1/scrobble`
   (`start/pause/stop`) → Trakt `POST /scrobble/{action}` (409 duplicate и 422 ignored-progress — не ошибки) и Shikimori
-  `POST /api/v2/user_rates` (status=1 watching, только episode+stop); не настроенный провайдер → `skipped:not_configured`
-  без сети; `GET /api/v1/scrobble/status` отдаёт только факт configured (без секретов). Kids/Vault не скробблятся
-  (проверка на клиенте, профиль kids запрещён к отправке). Hot reload пересоздаёт сервис через `ScrobbleHolder`.
+  `POST /api/v2/user_rates` (status=1 watching, только episode+stop; `user_id` обязателен и при отсутствии в запросе
+  определяется через `GET /api/users/whoami` по Bearer-токену и кэшируется); не настроенный провайдер →
+  `skipped:not_configured` без сети; `GET /api/v1/scrobble/status` отдаёт только факт configured (без секретов).
+  Kids/Vault не скробблятся (проверка на клиенте, профиль kids запрещён к отправке). Hot reload пересоздаёт сервис
+  через `ScrobbleHolder`.
 - **SyncPlay (`/api/v1/syncplay/rooms`):** in-memory комнаты (ID 6 символов без 0/O/1/I, host key 32 hex только в ответе
   создания, TTL 2 ч, idle-таймаут, до 16 участников, до 200 комнат, versioned state play/pause/seek/media/progress);
   эндпоинты create/get/state/join/leave/delete, 400/403/404/409, host key сравнивается constant-time и не попадает в
@@ -729,3 +783,180 @@ sort: TIME) { airingAt episode media { id title { english romaji native } isAdul
 - **Проверки:** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test ./... -count=1` PASS (49 пакетов),
   `go test -race ./...` PASS (локально MinGW GCC 16.2); guard `manifest`/`openapi` PASS; live-смоук AniList
   (`OMNICINEMA_LIVE_ANILIST=1`) — API доступен (200, в локальном окне дат эпизодов не было).
+
+## Манифест 1.5.1 (2027-01-02): Shikimori OAuth, автообновление токена и скробблинг
+
+- **Домен Shikimori:** `https://shikimori.one` отвечает 308 → `https://shiki-mori.com`; канонический API и OAuth —
+  `https://shikimori.io` (гайд `https://shikimori.io/oauth`). В манифесте обновлены `shikimori_base_url` и
+  `base_url` провайдера `shikimori` (`https://shikimori.io/api`), `manifest_version` = `1.5.1`.
+- **OAuth и refresh (`internal/scrobble/shikimori_auth.go`):** access-токен Shikimori живёт `expires_in`
+  (у выданного приложения — 86400 с), refresh-токен ротируется. При наличии `SHIKIMORI_REFRESH_TOKEN` +
+  `SHIKIMORI_CLIENT_ID` (+ `SHIKIMORI_CLIENT_SECRET`) сервис сам обновляет пару через `POST /oauth/token`
+  (`grant_type=refresh_token`): проактивно при истечении `expires_at` и один раз после 401/403, после чего
+  повторяет запрос. Новый pair атомарно пишется в `SHIKIMORI_TOKEN_FILE` (по умолчанию `shikimori_token.json`
+  рядом с `CACHE_DB_PATH`, вне git), переживает рестарт Hub/встроенного sidecar и имеет приоритет над
+  build-time `SHIKIMORI_TOKEN`. Параллельные запросы не дублируют refresh (single-flight). Токены не логируются
+  и не попадают в текст ошибок.
+- **`user_id` для `user_rates`:** Shikimori API v2 требует `user_id` в теле `POST /api/v2/user_rates` (без него —
+  422 `user_id, target_id, target_type required`, проверено live 2027-01-02); если клиент не прислал
+  `shikimori_user_id`, Hub резолвит его через `GET /api/users/whoami` по Bearer-токену и кэширует.
+- **Клиент:** карточки провайдера Shikimori (`shikimori:<id>` без IMDb/TMDB id) теперь проходят
+  `_scrobbleEligible`; в embedded Hub проброшены `OMNI_SHIKIMORI_REFRESH_TOKEN`, `OMNI_SHIKIMORI_CLIENT_ID`,
+  `OMNI_SHIKIMORI_CLIENT_SECRET` → env `SHIKIMORI_*` (CI-секреты `SHIKIMORI_TOKEN`, `SHIKIMORI_REFRESH_TOKEN`,
+  `SHIKIMORI_CLIENT_ID`, `SHIKIMORI_CLIENT_SECRET`).
+- **Rezka (`rezka_adapter`):** `base_url` манифеста → `https://hdrezka.me` (единственное зеркало без Anubis,
+  отдающее полную страницу/новый API; `mirrors = [https://rezka.ag, https://rezka-ua.tv]`) — в 1.5.2 `base_url`
+  заменён на `https://rezka.fi`, зеркала расширены (см. раздел «Манифест 1.5.2»). Поддержан новый формат
+  `hdrezka.me`: `streams` открытым текстом (`[label]url or url,…`, премиум-метка
+  `<span class="pjs-prem-quality">1080p Ultra<img></span>`, первый URL — HLS `<mp4>:hls:manifest.m3u8`, второй —
+  прогрессивный `.mp4` → `play_url = .mp4`, остальные в `fallback_urls`, Ultra-метка даёт `:1080p-ultra` в
+  `source_id`); `sof.tv.initCDNMoviesEvents/initCDNSeriesEvents` с доп. флагом `is_fullmode` перед JSON
+  (`parseRezkaInitCall` находит JSON по балансу скобок, берёт переводчика по умолчанию из арг. №2 и серию/сезон из
+  арг. №3–4, если в разметке нет `data-season_id/data-episode_id`); при сбое/пустом AJAX потоки берутся из
+  page-config (`streams`/`url`) только для озвучки по умолчанию; `get_cdn_series` работает анонимно и без `favs`
+  (случайный UUID), озвучки — `a[data-translator_id]`. Сетевые ограничения 2027-01-02: RU-IP → HTML-страницы всех
+  зеркал `301 hdrezka.sb` (логин-портал), но AJAX через SNI-фронтинг отдаёт потоки, которые CDN реально играет с
+  RU-IP (`302` → `tornado.stream.voidboost.one`, `206 video/mp4`, HLS `#EXTM3U`); датацентр-VPN (DE/NL/PL) → страница
+  открывается, но CDN `404` на выданные токены; `hdrzk.org` с APK-заголовками из РФ — главная/списки/поиск `200`,
+  страницы тайтлов `403`.
+- **Live-проверка (2027-01-02, локальный Hub + реальный Shikimori):** `GET /api/v1/scrobble/status` →
+  `shikimori.configured=true` (trakt не настроен); `POST /api/v1/scrobble` (shikimori, episode, stop,
+  `shikimori_id` 16498, `shikimori_user_id` не передан) → `{"provider":"shikimori","sent":true}`; в
+  `GET /api/v2/user_rates` появилась запись `status=watching, episodes=3` (user_id 1923246 определён через
+  whoami), затем удалена. Сценарий «невалидный access + валидный refresh» → 401 → `POST /oauth/token` 200 →
+  повторный `user_rates` 200 → токен-файл записан (access/refresh по 64 символа, `expires_at` = now + 86400 с),
+  `whoami` с новым токеном 200.
+
+## Манифест 1.5.2 (2027-01-02): Rezka с аккаунтом (Premium-лок) и YouTube через VISIONOS/InnerTube
+
+- **Rezka — домен и аккаунт:** `base_url` `rezka_adapter` → `https://rezka.fi` (зеркало, принимающее вход и
+  отдающее страницу тайтла/AJAX; `mirrors = [https://rezka.ag, https://rezka-ua.tv, https://hdrezka.me]`),
+  `manifest_version` = `1.5.2`. Зарегистрирован аккаунт (логин/пароль — только `REZKA_LOGIN`/`REZKA_PASSWORD` в
+  `.env`, GitHub Secrets и `--dart-define=OMNI_REZKA_*`, CI android/windows → embedded Hub). Вход
+  `POST /ajax/login/` (`login_name/login_password/login_not_save=0`) через cookie-jar (`dle_user_id`,
+  `dle_password`), повтор при портале/403/session-expired — проверено live (VPN, `https://rezka.fi`).
+  `app_headers_hosts` (`hdrzk.org`) сохранён для APK-профиля и live-проверок, в текущие `base_url`/`mirrors` не
+  входит (страницы тайтлов с APK-заголовками отвечают `403`).
+- **Premium-ограничение сайта:** бесплатный аккаунт видит на премиум-тайтле оверлей `#b-post__prem_holder`
+  («Перейти на Premium»), премиум-сериалы редиректят на `/premium/`; `get_cdn_series` (`action=get_movie`/
+  `get_stream`) отвечает `success:true`, но `url` — одинаковый для всех тайтлов ~60-секундный фрагмент
+  (7 949 309 байт; HLS-плейлист ≈ 11 сегментов). Адаптер распознаёт лок (`isRezkaPremiumLocked`) и возвращает
+  `ErrNoMatch` с причиной «контент доступен только с подпиской HDrezka Premium» (health-трекер считает ответ
+  успешным, резолвер переходит к другим балансерам). Лок — это видимый оверлей: маркер ищется только как значение
+  атрибута `id`/`class` (одинарные/двойные кавычки, любой порядок атрибутов), из страницы вырезаются
+  `<script>`/`<style>`/HTML-комментарии, а `display:none`/`visibility:hidden`/атрибут `hidden` (в т.ч. последним
+  перед `>`) не считаются локом; редирект на `/premium/` ловится по `<title>HDrezka Premium…`.
+  Тарифы — `/payments/` (от 25 €/6 мес.), бесплатного пробного периода нет. Для Premium-аккаунта код готов без
+  изменений: лок не срабатывает, потоки отдаются.
+- **Формат потоков и озвучки:** `streams` — открытый текст `[label]url or url,…`; один и тот же файл приходит под
+  несколькими метками (`[360p]…[1080p Ultra]`, у части тайтлов `[2K]`/`[4K]`) — `parseRezkaLinks` сворачивает их в
+  одну опцию, оставляя лучшую метку (ранг: 4K=2160, 2K=1440, 1080p Ultra=1080+100; пример — один файл
+  `…/zrkms.mp4` получает `1080p`/`1080p-ultra`), fallback-URL объединяются без дублей; `source_id` метки `4K` — без
+  дублирующего slug (сравнение регистронезависимое). Озвучки — `li.b-translator__item[data-translator_id]` с
+  флагами `data-camrip/data-ads/data-director`, которые уходят в форму `get_movie`
+  (`is_camrip/is_ads/is_director`). `normalizeQuality("2K")` → `1080p`. Фолбэк на page-config при сбое AJAX
+  работает только для озвучки по умолчанию, причём её id должен быть явно распознан из `initCDN*Events`.
+- **Live Rezka (VPN, 2027-01-02, локальный Hub):** `POST /api/v1/streams/resolve` «Матрица» (1999) и «Игра
+  престолов» (s1e1) → 16 и 19 опций (YTS, VK Video, RuTube, YouTube, OK.ru, Internet Archive, Collaps, Alloha),
+  Rezka-опций нет (Premium-лок); лог Hub — `rezka_adapter` зарегистрирован, `TestLiveRezka` (movie+series) PASS с
+  сообщением о Premium-локе.
+- **YouTube — VISIONOS и InnerTube-поиск (по мотивам BloodyTube; `https://github.com/harshabuddala/bloodytube`):**
+  в `youtubeClients` первым добавлен `VISIONOS` (guest + гостевой `visitorData` из `POST /youtubei/v1/visitor_id`,
+  кэш 6 ч; запрос токена — single-flight, ожидающие учитывают `ctx`, мьютекс на время сети не держится; после
+  ошибки `visitor_id` — короткий cooldown 2 с; при HTTP 400 отклонённый токен сбрасывается compare-and-clear и
+  делается один повтор с новым гостем; Safari-UA как в BloodyTube); его `hlsManifestUrl` — master-плейлист до 4K
+  (`RESOLUTION=3840x2160`) с отдельной аудиодорожкой
+  (`#EXT-X-MEDIA TYPE=AUDIO`), качество опции — по максимальному `height` adaptive-форматов (`2160` → `4K`).
+  Прежние `ANDROID_VR`/`ANDROID`/`IOS` остаются фолбэками (muxed MP4). Поиск: Piped-инстансы (`instances`) с
+  cooldown, при отказе всех — InnerTube `POST /youtubei/v1/search` (WEB, `hl=ru`, `gl=RU`) через общий пакет
+  `internal/innertube` (videoRenderer → items, shorts через `reelWatchEndpoint` отсеиваются, длительность из
+  `lengthText`) и в провайдере `youtube`, и в `youtube_adapter`; валидный пустой ответ — не ошибка (0 items /
+  `ErrNoMatch`), при отказе обоих путей ошибки объединяются (`errors.Join`). Провайдер `youtube` получает
+  отдельный `InnerTubeClient` — SNI-фронтированный клиент из `front_sni` записи `youtube_adapter` манифеста —
+  только для InnerTube-поиска; Piped-запросы идут прежним split-tunnel `HTTPClient`. Live:
+  `TestLiveYouTube` — Piped 20 id, InnerTube 14 id, `youtube:dQw4w9WgXcQ` → `4K hls`, HLS-цепочка (master → вариант
+  2160p → видеосегмент; audio-плейлист → аудиосегмент) — `200`; `TestLiveYouTubeProvider` — 5 карточек +
+  InnerTube-поиск 14 items. Живой Piped периодически рвёт соединение (первый запуск провайдера — timeout), фолбэк
+  InnerTube это закрывает.
+- **Проверки:** Go `gofmt -l .` пусто, `go vet ./...` PASS, `go test -p 1 -count=1 ./...` PASS (51 пакет, включая
+  новый `internal/innertube`); Flutter `flutter analyze --no-pub` 0 issues, `flutter test --no-pub --concurrency=1`
+  613/613 PASS; `node scripts/oc-guard.mjs all` 7/7; `prettier --check` PASS; манифесты backend/client
+  байт-идентичны (SHA-256 `ead13ff9f4fb0a10…`, `manifest_version` 1.5.2).
+
+## Манифест 1.6.0 (2027-01-02, волны 13–16): новые источники, доноры и фичи
+
+Версия манифеста **1.6.0**; копия `apps/client/assets/hub/sources.manifest.json` синхронизирована (`cmp`).
+
+### Новые торрент-агрегаторы (`torrent_providers.aggregators`)
+
+- `bt4g_public` (`type: bt4g`, `https://bt4gprx.com`): `GET /search?q=&page=rss` — RSS с magnet; размер парсится
+  из описания; сиды неизвестны (0 → опция не удаляется, а попадает в низший tier скоринга); фильтр adult-мусора;
+  кириллические запросы поддерживаются.
+- `eztv_public` (`type: eztv`, `https://eztvx.to`): `GET /api/get-torrents?limit=100&page=N` (до 2 страниц,
+  локальный AND-фильтр по токенам запроса; серверного поиска нет), сиды/размер из ответа.
+- `animegarden_public` (`type: animegarden`, `https://api.animes.garden`): `GET /resources?page=&pageSize=&search=`
+  (пагинация до 2 страниц, base32/hex info-hash).
+- `bitmagnet_local` (`type: bitmagnet`, `http://bitmagnet:3333`, по умолчанию **выключен** — нужен Docker-сервис):
+  GraphQL `query.torrentContent.search(input:)` по схеме `bitmagnet-io/bitmagnet`, `xxx` исключается.
+- Прямые RU-трекеры (порт `trinity-aml/jacred-go`, GPL-3.0; без JacRed): `direct_rutor` (`https://rutor.is`),
+  `direct_megapeer` (`https://megapeer.vip`), `direct_selezen` (`https://use.selezen.club`),
+  `direct_aniliberty` (`https://aniliberty.top`), `direct_anidub` (`https://tr.anidub.com`),
+  `direct_anistar` (`https://anistar.org`), `direct_anifilm` (`https://anifilm.pro`). Общий реестр —
+  `torrents.NewDirectTracker(name, baseURL, id, client)`; CP1251-декодирование (`golang.org/x/text`), `.torrent`
+  bencode → info-hash/magnet, same-host резолв ссылок, Cloudflare/403 → ошибка без ретраев, лимит 50 результатов.
+  Заблокированы гостевые kinozal/bitru/nnmclub/toloka/lostfilm (Cloudflare/логин — см. `docs/12` §3).
+
+### Новые балансеры и metadata-провайдеры
+
+- `animevost_adapter` + провайдер `animevost` (`https://api.animevost.org`, player host `https://animevost.org`):
+  GetInfo → `frame5.php` → Playerjs-ссылки `std/hd.miskuzi.link` (MP4 480/720p, RU-озвучка `AnimeVost (RU)`);
+  цепочка 4–6 с разрешается в фоне (singleflight, кэш 5/30 мин), резолвер получает результат через partial top-up.
+- `wikimedia_adapter` + провайдер `wikimedia` (`https://commons.wikimedia.org`): `videoinfo` derivatives
+  (HLS/WebM, сортировка по высоте), обязательный User-Agent `OmniCinema/0.4`, retry на `cirrussearch-too-busy-error`.
+- `nasa_adapter` + провайдер `nasa` (`https://images-api.nasa.gov`): поиск `media_type=video` → коллекция ассетов →
+  MP4 (предпочтение medium→large→small, `~orig` только если нет производных).
+- `vimeo_adapter` + провайдер `vimeo` (`https://player.vimeo.com`, RSS `https://vimeo.com/channels/staffpicks/videos/rss`):
+  `video/{id}/config` → HLS master (Referer/Origin обязательны), progressive fallback; unlisted — `vimeo:<id>:<hash>`.
+- `filmix_adapter` (порт `n0madic/go-filmix`, MIT; **enabled: false** до появления аккаунта): декодер `#2`,
+  mobile API `/api/v2`, сессия сайта, `player-data`; регистрируется только при `FILMIX_USER`/`FILMIX_PASS` (env
+  allowlist Go+Rust), без кредов — `ErrNoMatch` без сети. `login_env`/`password_env` уже в записи манифеста.
+- `rhs_adapter` (порт `lampac-nextgen` Redheadsound, AGPL-3.0): поиск на зеркалах (`redheadsound1..3.top`), карточка
+  → `ladoni`/`lat/{id}` → `window.playerData` → master m3u8; RU-IP only (geo-заглушка → ошибка источника).
+- `anime365` провайдер (`https://smotret-anime.online/api`): metadata-only (поток не подтверждён), поиск/полка серий
+  с рейтингом MyAnimeList; `isHentai` пропускается.
+
+### Субтитры и маркеры
+
+- `subtitle_sources` + типы: `subf2m` (HTML-поиск → `/russian` → ZIP/CP1251; Referer/UA), `subvault` (JSON API),
+  `bsplayer` (SOAP, требует `video_hash`+`file_size`), `fansubs` (`http://fansubs.ru`, RU-IP; в манифесте
+  **выключен** — live-скачивание отдаёт RAR v4 solid, неподдерживаемый без внешнего распаковщика; ZIP/raw-путь
+  покрыт тестами). `/subtitles/search` принимает опциональные `video_hash`, `file_size`, `language`,
+  `release_name`, `original_title`, `tvdb_id`; результат ранжируется `RankCandidates`
+  (hash → release-name ≥ 85% → язык ru/en) и дедуплицируется. ZIP-распаковка ограничена `MaxZipEntries=64`,
+  `max_subtitle_bytes` (4 МиБ по умолчанию), защита от path traversal/zip-bomb. Конвертеры `ASS→SRT/VTT`
+  (`internal/subtitles/convert.go`) готовы к использованию.
+- `intro_markers.aniskip` (`https://api.aniskip.com`, `mal_id`+`episode`+`episode_length`, 404 = пусто) и
+  `intro_markers.sponsorblock` (`https://sponsor.ajay.app`, `youtube_id` 11 симв., sha256[:4], категории из
+  манифеста или query `categories=`); цепочка TheIntroDB → AniSkip → SponsorBlock, ответ `/intro/markers` содержит
+  `segments[{start_ms,end_ms,category}]`; кэш SQLite + circuit breaker (3 ошибки → 30 мин cooldown).
+
+### IPTV
+
+- `epg_xmltv_urls`: добавлены `epgshare01.online` (`epg_ripper_UK1/PL1/DE1.xml.gz`; `ALL_SOURCES` 219 МБ не берётся).
+- Плейлист `iptv_lang_rus`: `https://iptv-org.github.io/iptv/languages/rus.m3u` (+555 RU-язычных каналов).
+- `iptv_sources.acestream_engine`: `enabled:false` (движка нет), `endpoint`, `hls_prefix`, `timeout_ms`; адаптер
+  `internal/iptv/acestream.go` (+ маршрут `POST /api/v1/iptv/acestream/start`), каналы `acestream://<id>` получают
+  `ace_stream_id`/`has_acestream`.
+- Xtream Codes и Stalker Portal (D10): `iptv_sources.xtream_sources` (`username_env: XTREAM_USERNAME`,
+  `password_env: XTREAM_PASSWORD`) и `stalker_sources` (`mac_env: STALKER_MAC`); env-имена в allowlist Go+Rust;
+  в манифесте 1.6.0 записи не добавлены (нет провайдеров у владельца) — формат описан в `docs/12` §4.
+- EPG-алиасы (`NormalizeChannelName`, встроенные RU/EN-алиасы, транслитерация) и поиск по программам
+  `GET /api/v1/iptv/programs/search?q=&limit=` (`Service.SearchPrograms`).
+
+### Проверки волн 13–16
+
+- Go: см. `PROGRESS.md` (волна 14); `-race` по новым пакетам (`torrents`, `balancers`, `subtitles`, `intro`,
+  `release`, `iptv`, `profiles`, `api`, `manifest`, новым `providers/*`).
+- Flutter: новые наборы тестов (настройки/бэкап, Vault separate DB, realtime sync, VPN kill-switch, движок и
+  контроллер плеера, hero-трейлер, фильтры потоков, IPTV-поиск/AceStream, апдейтер installer) — см. `PROGRESS.md`.
+- Guard: `node scripts/oc-guard.mjs all` 7/7; `cmp` манифестов; `prettier --check`.

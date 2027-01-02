@@ -21,6 +21,7 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/iptv"
 	"github.com/thodstein/omnicinema/backend/internal/localization"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
+	"github.com/thodstein/omnicinema/backend/internal/profiles"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 	"github.com/thodstein/omnicinema/backend/internal/subtitles"
 	"github.com/thodstein/omnicinema/backend/internal/syncplay"
@@ -42,6 +43,7 @@ type Deps struct {
 	Intro           *intro.Service
 	Scrobble        *ScrobbleHolder
 	SyncPlay        *syncplay.Service
+	Profiles        *profiles.SessionManager // HMAC profile scope sessions (X-Omni-Profile); nil => derived from Token
 	Logger          *zap.Logger
 	HealthProviders []string
 	// HealthProvidersFunc, when set, replaces HealthProviders on every call so
@@ -63,12 +65,19 @@ func NewRouter(deps Deps) *gin.Engine {
 	if len(deps.HealthProviders) == 0 && deps.HealthProvidersFunc == nil {
 		deps.HealthProviders = []string{"torrserver", "prowlarr", "jacred", "pocketbase"}
 	}
+	if deps.Profiles == nil && strings.TrimSpace(deps.Token) != "" {
+		deps.Profiles = profiles.NewSessionManager(deps.Token, profiles.DefaultTTL)
+	}
 	router := gin.New()
 	router.Use(gin.Recovery())
 	h := &handlers{deps: deps}
 
 	v1 := router.Group("/api/v1")
 	v1.Use(requireBearer(deps.Token))
+	// Session issuance stays outside the X-Omni-Profile scope middleware so a
+	// client with a stale or expired session can always request a new token.
+	v1.POST("/profiles/session", h.profileSession)
+	v1.Use(profileScopeMiddleware(deps.Profiles))
 	v1.GET("/health", h.health)
 	v1.GET("/sources/manifest", h.sourcesManifest)
 	v1.GET("/catalog/home", h.catalogHome)
@@ -83,6 +92,8 @@ func NewRouter(deps Deps) *gin.Engine {
 	v1.GET("/torrents/stats", h.torrentStats)
 	v1.POST("/torrents/stop", h.torrentStop)
 	v1.GET("/iptv/channels", h.iptvChannels)
+	v1.GET("/iptv/programs/search", h.iptvProgramSearch)
+	v1.POST("/iptv/acestream/start", h.iptvAceStreamStart)
 	v1.GET("/subtitles/search", h.subtitlesSearch)
 	v1.POST("/subtitles/translate", h.subtitlesTranslate)
 	v1.GET("/localization/config", h.localizationConfig)
@@ -108,10 +119,11 @@ func NewRouter(deps Deps) *gin.Engine {
 func (h *handlers) introMarkers(c *gin.Context) {
 	if h.deps.Intro == nil || !h.deps.Intro.Enabled() {
 		c.JSON(http.StatusOK, gin.H{
-			"enabled": false,
-			"type":    "movie",
-			"intro":   []intro.Segment{},
-			"credits": []intro.Segment{},
+			"enabled":  false,
+			"type":     "movie",
+			"intro":    []intro.Segment{},
+			"credits":  []intro.Segment{},
+			"segments": []intro.Segment{},
 		})
 		return
 	}
@@ -139,9 +151,55 @@ func (h *handlers) introMarkers(c *gin.Context) {
 	if !ok {
 		return
 	}
+	malID, ok := parsePositive("mal_id", 10_000_000)
+	if !ok {
+		return
+	}
+	episodeLength, ok := parsePositive("episode_length", 86400)
+	if !ok {
+		return
+	}
+	youtubeID := strings.TrimSpace(c.Query("youtube_id"))
+	if youtubeID != "" {
+		valid := len(youtubeID) == 11
+		for _, r := range youtubeID {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "некорректный параметр youtube_id"})
+			return
+		}
+	}
+	var categories []string
+	var unknownCategories []string
+	if raw := strings.TrimSpace(c.Query("categories")); raw != "" {
+		parts := make([]string, 0, 4)
+		for _, part := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		categories, unknownCategories = intro.NormalizeSponsorBlockCategories(parts)
+		if len(unknownCategories) > 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "неизвестные категории SponsorBlock: " + strings.Join(unknownCategories, ", ")})
+			return
+		}
+	}
 	ctx, cancel := contextWithTimeout(c, 5*time.Second)
 	defer cancel()
-	markers, err := h.deps.Intro.Markers(ctx, c.Query("imdb_id"), tmdbID, season, episode)
+	markers, err := h.deps.Intro.MarkersFor(ctx, intro.MarkerRequest{
+		IMDBID:           c.Query("imdb_id"),
+		TMDBID:           strconv.Itoa(tmdbID),
+		MALID:            malID,
+		Season:           season,
+		Episode:          episode,
+		EpisodeLengthSec: episodeLength,
+		YouTubeID:        youtubeID,
+		Categories:       categories,
+	})
 	if err != nil {
 		if errors.Is(err, intro.ErrInvalidQuery) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -149,10 +207,11 @@ func (h *handlers) introMarkers(c *gin.Context) {
 		}
 		if errors.Is(err, intro.ErrDisabled) {
 			c.JSON(http.StatusOK, gin.H{
-				"enabled": false,
-				"type":    "movie",
-				"intro":   []intro.Segment{},
-				"credits": []intro.Segment{},
+				"enabled":  false,
+				"type":     "movie",
+				"intro":    []intro.Segment{},
+				"credits":  []intro.Segment{},
+				"segments": []intro.Segment{},
 			})
 			return
 		}
@@ -160,12 +219,17 @@ func (h *handlers) introMarkers(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "не удалось получить маркеры интро и титров"})
 		return
 	}
+	segments := markers.Segments
+	if segments == nil {
+		segments = []intro.Segment{}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"enabled":  true,
 		"type":     markers.Type,
 		"provider": markers.Provider,
 		"intro":    markers.Intro,
 		"credits":  markers.Credits,
+		"segments": segments,
 	})
 }
 
@@ -219,7 +283,9 @@ func (h *handlers) iptvChannels(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "IPTV-источники не настроены"})
 		return
 	}
-	ctx, cancel := contextWithTimeout(c, 25*time.Second)
+	// Cold refresh downloads 13+ playlists and 6 large EPG archives in
+	// parallel; the client waits up to 35s for this response.
+	ctx, cancel := contextWithTimeout(c, 30*time.Second)
 	defer cancel()
 	channels, err := h.deps.IPTV.Channels(ctx)
 	if err != nil {
@@ -289,12 +355,54 @@ func (h *handlers) subtitlesSearch(c *gin.Context) {
 	if !ok {
 		return
 	}
+	tvdbID, ok := parseInt("tvdb_id", 100_000_000)
+	if !ok {
+		return
+	}
+	var fileSize int64
+	if raw := strings.TrimSpace(c.Query("file_size")); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 || value > 1<<50 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "некорректный параметр file_size"})
+			return
+		}
+		fileSize = value
+	}
+	videoHash := strings.TrimSpace(c.Query("video_hash"))
+	if videoHash != "" {
+		valid := len(videoHash) >= 8 && len(videoHash) <= 64
+		for _, r := range videoHash {
+			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "некорректный параметр video_hash"})
+			return
+		}
+	}
+	language := strings.TrimSpace(c.Query("language"))
+	if len(language) > 16 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "некорректный параметр language"})
+		return
+	}
+	releaseName := strings.TrimSpace(c.Query("release_name"))
+	if len(releaseName) > 256 {
+		releaseName = releaseName[:256]
+	}
 	q := subtitles.Query{
-		IMDBID:  strings.TrimSpace(c.Query("imdb_id")),
-		Title:   strings.TrimSpace(c.Query("title")),
-		Year:    year,
-		Season:  season,
-		Episode: episode,
+		IMDBID:        strings.TrimSpace(c.Query("imdb_id")),
+		Title:         strings.TrimSpace(c.Query("title")),
+		OriginalTitle: strings.TrimSpace(c.Query("original_title")),
+		ReleaseName:   releaseName,
+		Language:      language,
+		VideoHash:     videoHash,
+		FileSize:      fileSize,
+		TVDBID:        tvdbID,
+		Year:          year,
+		Season:        season,
+		Episode:       episode,
 	}
 	if q.IMDBID == "" && q.Title == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "укажите imdb_id или title"})
@@ -430,17 +538,28 @@ func (h *handlers) streamsResolve(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": validationErr})
 		return
 	}
+	scopedProfile, allowed := effectiveProfile(c, req.ProfileType)
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": profileKidsDeniedMessage})
+		return
+	}
+	req.ProfileType = scopedProfile
 	if h.deps.Resolver == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "резолвер потоков не настроен"})
 		return
 	}
 	ctx, cancel := contextWithTimeout(c, 6*time.Second)
 	defer cancel()
-	options, err := h.deps.Resolver.Resolve(ctx, req)
+	options, partial, err := h.deps.Resolver.ResolveDetailed(ctx, req)
 	if err != nil {
 		h.deps.Logger.Warn("streams resolve failed", zap.Error(err))
 		c.JSON(http.StatusBadGateway, gin.H{"error": "не удалось получить потоки"})
 		return
+	}
+	if partial {
+		// Some balancers were cut off by the 4.5 s deadline; the client may
+		// re-request shortly after, when the slow source has warmed its cache.
+		c.Header("X-Omni-Partial", "1")
 	}
 	c.JSON(http.StatusOK, options)
 }
@@ -706,7 +825,12 @@ func (h *handlers) sourcesManifest(c *gin.Context) {
 }
 
 func (h *handlers) catalogHome(c *gin.Context) {
-	profileType, ok := parseProfile(c.Query("profile_type"), true)
+	requestedProfile, allowed := effectiveProfile(c, c.Query("profile_type"))
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": profileKidsDeniedMessage})
+		return
+	}
+	profileType, ok := parseProfile(requestedProfile, true)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type обязателен: standard или kids"})
 		return
@@ -728,6 +852,13 @@ func (h *handlers) catalogHome(c *gin.Context) {
 }
 
 func (h *handlers) catalogSearch(c *gin.Context) {
+	// Profile scope is checked before parameter validation: a kids session
+	// asking for profile_type=standard is always denied with 403.
+	requestedProfile, allowed := effectiveProfile(c, c.Query("profile_type"))
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": profileKidsDeniedMessage})
+		return
+	}
 	query := strings.TrimSpace(c.Query("q"))
 	if query == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "параметр q обязателен"})
@@ -737,7 +868,7 @@ func (h *handlers) catalogSearch(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "слишком длинный запрос"})
 		return
 	}
-	profileType, ok := parseProfile(c.Query("profile_type"), false)
+	profileType, ok := parseProfile(requestedProfile, false)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type должен быть standard или kids"})
 		return
@@ -759,7 +890,12 @@ func (h *handlers) catalogSearch(c *gin.Context) {
 }
 
 func (h *handlers) catalogSimilar(c *gin.Context) {
-	profileType, ok := parseProfile(c.Query("profile_type"), true)
+	requestedProfile, allowed := effectiveProfile(c, c.Query("profile_type"))
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": profileKidsDeniedMessage})
+		return
+	}
+	profileType, ok := parseProfile(requestedProfile, true)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type обязателен: standard или kids"})
 		return

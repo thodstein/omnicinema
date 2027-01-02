@@ -113,6 +113,11 @@ class UpdateService {
       } else if (installed >= 1000 && installed < 2000) {
         candidates.insert(0, 'android_armv7');
       }
+    } else if (_platformKey == 'windows') {
+      // Prefer the Inno Setup installer when the release publishes it; the
+      // portable zip (`windows`) stays the fallback for older releases and
+      // for the PowerShell apply flow.
+      candidates.insert(0, UpdateManifest.windowsInstallerKey);
     }
     for (final key in candidates) {
       if (manifest.assetFor(key) != null) return key;
@@ -269,17 +274,90 @@ class UpdateService {
       );
     }
 
+    if (_platformKey == 'windows' &&
+        assetKey == UpdateManifest.windowsInstallerKey) {
+      final zipAsset = manifest.assetFor('windows');
+      final runner = _installer is WindowsInstallerRunner
+          ? _installer as WindowsInstallerRunner
+          : null;
+      if (runner == null) {
+        // No native setup capability: keep updating through the portable zip.
+        if (zipAsset == null) {
+          throw UpdateException(
+            'В обновлении ${manifest.version} нет сборки для «windows», '
+            'а запуск установщика недоступен.',
+          );
+        }
+        return _downloadAndInstallAsset(manifest, zipAsset, onProgress);
+      }
+      // The installer is downloaded and SHA-256 verified before execution; a
+      // download/checksum failure throws and never starts the setup.
+      final downloaded = await _downloadWithMirrors(
+        asset,
+        manifest.build,
+        onProgress,
+      );
+      try {
+        final install = await runner.installInstaller(downloaded.path);
+        if (!install.installed) {
+          throw UpdateException(install.message);
+        }
+        return DownloadOutcome(
+          asset: asset,
+          sourceUrl: downloaded.url,
+          usedMirror: asset.url.isNotEmpty && downloaded.url != asset.url,
+          install: install,
+        );
+      } on WindowsInstallerLaunchException catch (error) {
+        // The setup process could not be created at all: fall back to the
+        // portable zip flow when it is available, otherwise surface the error.
+        if (zipAsset == null) {
+          throw UpdateException(error.message);
+        }
+        return _downloadAndInstallAsset(manifest, zipAsset, onProgress);
+      } on UnsupportedError {
+        if (zipAsset == null) {
+          throw UpdateException(
+            'Установщик обновления недоступен, а портативной сборки «windows» '
+            'нет в обновлении ${manifest.version}.',
+          );
+        }
+        return _downloadAndInstallAsset(manifest, zipAsset, onProgress);
+      }
+    }
+    return _downloadAndInstallAsset(manifest, asset, onProgress);
+  }
+
+  Future<DownloadOutcome> _downloadAndInstallAsset(
+    UpdateManifest manifest,
+    UpdateAsset asset,
+    DownloadProgressCallback? onProgress,
+  ) async {
+    final downloaded = await _downloadWithMirrors(
+      asset,
+      manifest.build,
+      onProgress,
+    );
+    final install = await _installer.installFile(asset, downloaded.path);
+    return DownloadOutcome(
+      asset: asset,
+      sourceUrl: downloaded.url,
+      usedMirror: asset.url.isNotEmpty && downloaded.url != asset.url,
+      install: install,
+    );
+  }
+
+  Future<({String url, String path})> _downloadWithMirrors(
+    UpdateAsset asset,
+    int build,
+    DownloadProgressCallback? onProgress,
+  ) async {
     final candidates = asset.candidateUrls(_mirrorTemplates);
     final errors = <String>[];
     for (final candidate in candidates) {
       try {
-        final outcome = await _downloadFrom(
-          candidate,
-          asset,
-          manifest.build,
-          onProgress,
-        );
-        return outcome;
+        final path = await _downloadFrom(candidate, asset, build, onProgress);
+        return (url: candidate, path: path);
       } on TimeoutException {
         errors.add('$candidate: таймаут');
       } catch (error) {
@@ -291,7 +369,7 @@ class UpdateService {
     );
   }
 
-  Future<DownloadOutcome> _downloadFrom(
+  Future<String> _downloadFrom(
     String url,
     UpdateAsset asset,
     int build,
@@ -334,12 +412,6 @@ class UpdateService {
       await deleteUpdateFileIfExists(partPath);
       rethrow;
     }
-    final install = await _installer.installFile(asset, targetPath);
-    return DownloadOutcome(
-      asset: asset,
-      sourceUrl: url,
-      usedMirror: asset.url.isNotEmpty && url != asset.url,
-      install: install,
-    );
+    return targetPath;
   }
 }

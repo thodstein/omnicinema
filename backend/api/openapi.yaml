@@ -2,7 +2,11 @@ openapi: 3.1.0
 info:
   title: OmniCinema Personal Hub API
   version: 1.0.0
-  description: Unified REST API connecting the OmniCinema Go Aggregator Hub with Flutter Mobile, Desktop, and TV clients.
+  description: |
+    Unified REST API connecting the OmniCinema Go Aggregator Hub with Flutter Mobile, Desktop, and TV clients.
+    Optional header `X-Omni-Profile` carries a signed profile-scope token issued by `POST /profiles/session`
+    (HMAC, TTL 12h). When a `kids` scope token is present the Hub forces kids filtering server-side and rejects
+    explicit `profile_type=standard` requests with 403. Vault routes keep their separate `X-Vault-Token` contract.
 
 servers:
   - url: http://localhost:8080/api/v1
@@ -412,8 +416,14 @@ components:
         episode: { type: integer, minimum: 0 }
         progress: { type: number, minimum: 0, maximum: 100 }
         duration: { type: integer, minimum: 0 }
-        shikimori_id: { type: integer, minimum: 0 }
-        shikimori_user_id: { type: integer, minimum: 0 }
+        shikimori_id:
+          type: integer
+          minimum: 0
+          description: Shikimori anime id (target_id) for provider=shikimori.
+        shikimori_user_id:
+          type: integer
+          minimum: 0
+          description: Optional; when omitted the Hub resolves the token owner id via GET /api/users/whoami.
 
     ScrobbleResult:
       type: object
@@ -626,7 +636,15 @@ paths:
                 preferred_studio: { type: string, maxLength: 120 }
       responses:
         "200":
-          description: Ranked list of StreamOption objects with TorrServer-ready stream URLs and HTTP fallbacks.
+          description: |
+            Ranked list of StreamOption objects with TorrServer-ready stream URLs and HTTP fallbacks.
+            When the `X-Omni-Partial` header is `1`, a balancer was cut off by the 4.5 s resolve deadline;
+            repeating the same request after ~2 s re-queries only the timed-out sources and merges their
+            options into the cached partial list (the header disappears once every source has answered).
+          headers:
+            X-Omni-Partial:
+              description: Present with value `1` when slow balancers were cut off by the 4.5 s resolve deadline.
+              schema: { type: string, enum: ["1"] }
 
   /torrents/stream:
     post:
@@ -703,7 +721,81 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Channel list with backup URLs, EPG entries (current_program, next_program and programs window for the EPG grid) and catch-up metadata (catchup.enabled/type/days/source/timeshift_hours).
+          description: Channel list with backup URLs, EPG entries (current_program, next_program and programs window for the EPG grid), catch-up metadata (catchup.enabled/type/days/source/timeshift_hours), source label and AceStream fields (ace_stream_id, has_acestream).
+
+  /iptv/programs/search:
+    get:
+      summary: Full-text search over the merged EPG schedule using normalized channel aliases
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 120 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 30 }
+      responses:
+        "200":
+          description: Program hits sorted by start (items[] with channel_id, channel_name, title, description, start, stop).
+        "400":
+          description: Invalid query length or limit.
+        "502":
+          description: IPTV sources unavailable.
+
+  /iptv/acestream/start:
+    post:
+      summary: Start an AceStream engine session and return its HLS/HTTP playback URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string, minLength: 16, maxLength: 64 }
+      responses:
+        "200":
+          description: Engine session started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [play_url]
+                properties:
+                  play_url: { type: string }
+        "400":
+          description: Invalid content id or malformed body.
+        "503":
+          description: AceStream engine is disabled or unavailable.
+
+  /profiles/session:
+    post:
+      summary: Issue a signed profile-scope session token for the X-Omni-Profile header
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [profile_type]
+              properties:
+                profile_type: { type: string, enum: [standard, kids] }
+      responses:
+        "200":
+          description: Signed session token (HMAC, TTL 12h); send it in X-Omni-Profile on subsequent requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, profile_type, expires_at]
+                properties:
+                  token: { type: string }
+                  profile_type: { type: string, enum: [standard, kids] }
+                  expires_at: { type: string, format: date-time }
+        "400":
+          description: Invalid profile_type or malformed body.
+        "503":
+          description: Profile sessions are disabled (Hub token not configured).
 
   /subtitles/search:
     get:
@@ -724,9 +816,30 @@ paths:
         - name: episode
           in: query
           schema: { type: integer }
+        - name: original_title
+          in: query
+          schema: { type: string }
+        - name: release_name
+          in: query
+          description: Release/file name hint for ranking (similarity >= 85% priority).
+          schema: { type: string, maxLength: 256 }
+        - name: language
+          in: query
+          schema: { type: string, maxLength: 16 }
+        - name: video_hash
+          in: query
+          description: OpenSubtitles-style video hash hint (8..64 hex chars) for hash matching and BSPlayer queries.
+          schema: { type: string, pattern: "^[0-9a-fA-F]{8,64}$" }
+        - name: file_size
+          in: query
+          description: Video file size in bytes (BSPlayer queries and ranking).
+          schema: { type: integer, minimum: 0 }
+        - name: tvdb_id
+          in: query
+          schema: { type: integer, minimum: 1 }
       responses:
         "200":
-          description: Ranked subtitle candidates (Russian first, then English)
+          description: Ranked subtitle candidates (hash match → release-name similarity ≥ 85% → language priority; Russian preferred)
           content:
             application/json:
               schema:
@@ -897,9 +1010,25 @@ paths:
         - name: episode
           in: query
           schema: { type: integer, minimum: 1 }
+        - name: mal_id
+          in: query
+          description: MyAnimeList id for the AniSkip provider (intro/outro segments).
+          schema: { type: integer, minimum: 1 }
+        - name: episode_length
+          in: query
+          description: Episode length in seconds for AniSkip.
+          schema: { type: integer, minimum: 1, maximum: 86400 }
+        - name: youtube_id
+          in: query
+          description: 11-character YouTube video id for SponsorBlock skip segments.
+          schema: { type: string, pattern: "^[A-Za-z0-9_-]{11}$" }
+        - name: categories
+          in: query
+          description: Comma-separated SponsorBlock categories (override of manifest defaults).
+          schema: { type: string }
       responses:
         "200":
-          description: Skip markers in milliseconds; enabled=false when the provider is disabled in the manifest.
+          description: Skip markers in milliseconds (intro/credits and SponsorBlock/AniSkip segments with category); enabled=false when disabled in the manifest.
         "400":
           description: Invalid query parameters.
 

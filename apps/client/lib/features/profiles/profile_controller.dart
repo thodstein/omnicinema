@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../api/hub_models.dart';
 import '../../core/biometric_verifier.dart';
 import '../../core/secret_store.dart';
 
@@ -33,8 +34,44 @@ class ProfileController extends ChangeNotifier {
   bool initialized = false;
   String? error;
 
+  String? _hubScopeToken;
+  String? _hubScopeProfile;
+
   bool get isKids => activeProfile == kidsProfile;
   bool get isStandard => activeProfile == standardProfile;
+
+  /// Cached Hub profile scope token (`X-Omni-Profile`) for [activeProfile].
+  String? get hubScopeToken => _hubScopeToken;
+
+  /// Returns a Hub profile scope token for [activeProfile], reusing the cached
+  /// one until the profile changes. [issue] performs the Hub call
+  /// (`POST /api/v1/profiles/session`); failures return `null` and never throw.
+  Future<String?> ensureHubScopeToken({
+    required Future<ProfileSession> Function(String profileType) issue,
+  }) async {
+    final profile = activeProfile;
+    final cached = _hubScopeToken;
+    if (cached != null && _hubScopeProfile == profile) return cached;
+    try {
+      final session = await issue(profile);
+      final token = session.token.trim();
+      if (token.isEmpty) return null;
+      // Profile switched while the request was in flight: never cache or use
+      // a token issued for a different profile.
+      if (activeProfile != profile) return null;
+      _hubScopeToken = token;
+      _hubScopeProfile = profile;
+      return token;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Drops the cached Hub profile scope token; the next call asks the Hub.
+  void clearHubScopeToken() {
+    _hubScopeToken = null;
+    _hubScopeProfile = null;
+  }
 
   Future<void> init() async {
     final saved = preferences.getString(activeKey);
@@ -46,6 +83,7 @@ class ProfileController extends ChangeNotifier {
       activeProfile = standardProfile;
       await preferences.setString(activeKey, activeProfile);
     }
+    clearHubScopeToken();
     initialized = true;
     notifyListeners();
   }
@@ -107,6 +145,7 @@ class ProfileController extends ChangeNotifier {
       return 'Сначала задайте PIN — без него детский профиль нельзя будет закрыть';
     }
     activeProfile = kidsProfile;
+    clearHubScopeToken();
     await preferences.setString(activeKey, activeProfile);
     error = null;
     notifyListeners();
@@ -120,6 +159,7 @@ class ProfileController extends ChangeNotifier {
     final ok = await verifyPin(pin);
     if (!ok) return 'Неверный PIN';
     activeProfile = standardProfile;
+    clearHubScopeToken();
     await preferences.setString(activeKey, activeProfile);
     error = null;
     notifyListeners();
@@ -157,6 +197,7 @@ class ProfileController extends ChangeNotifier {
     );
     if (!ok) return 'Биометрическая аутентификация не пройдена';
     activeProfile = standardProfile;
+    clearHubScopeToken();
     await preferences.setString(activeKey, activeProfile);
     error = null;
     notifyListeners();
@@ -165,5 +206,6 @@ class ProfileController extends ChangeNotifier {
 
   void lock() {
     activeProfile = standardProfile;
+    clearHubScopeToken();
   }
 }

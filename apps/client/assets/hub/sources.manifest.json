@@ -1,5 +1,5 @@
 {
-  "manifest_version": "1.5.0",
+  "manifest_version": "1.6.0",
   "auto_update_interval_hours": 12,
   "failover_policy": {
     "healthcheck_interval_minutes": 15,
@@ -148,13 +148,39 @@
         "source_url_template": "https://www.youtube.com/watch?v={video_id}",
         "thumbnail_url_template": "https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
         "enabled": true
+      },
+      {
+        "id": "wikimedia",
+        "type": "wikimedia",
+        "priority": 40,
+        "base_url": "https://commons.wikimedia.org",
+        "collections": [
+          "Videos"
+        ],
+        "shelf_title": "Викисклад",
+        "enabled": true
+      },
+      {
+        "id": "nasa",
+        "type": "nasa",
+        "priority": 41,
+        "base_url": "https://images-api.nasa.gov",
+        "query": "space",
+        "shelf_title": "NASA",
+        "enabled": true
       }
     ],
     "doramas": [
       {
         "id": "tmdb_asia",
         "priority": 1,
-        "origin_countries": ["KR", "JP", "CN", "TW", "TH"],
+        "origin_countries": [
+          "KR",
+          "JP",
+          "CN",
+          "TW",
+          "TH"
+        ],
         "enabled": true
       },
       {
@@ -166,7 +192,7 @@
       {
         "id": "shikimori",
         "priority": 3,
-        "base_url": "https://shikimori.one/api",
+        "base_url": "https://shikimori.io/api",
         "enabled": true
       },
       {
@@ -195,6 +221,22 @@
         "priority": 7,
         "base_url": "https://graphql.anilist.co",
         "enabled": true
+      },
+      {
+        "id": "animevost",
+        "type": "animevost",
+        "priority": 40,
+        "base_url": "https://api.animevost.org",
+        "shelf_title": "AnimeVost",
+        "enabled": true
+      },
+      {
+        "id": "anime365",
+        "type": "anime365",
+        "priority": 41,
+        "base_url": "https://smotret-anime.online/api",
+        "shelf_title": "Anime365",
+        "enabled": true
       }
     ],
     "ai_series": [
@@ -220,7 +262,10 @@
           "TV-Y7",
           "TV-G"
         ],
-        "genres_include": [16, 10751],
+        "genres_include": [
+          16,
+          10751
+        ],
         "enabled": true
       },
       {
@@ -279,6 +324,15 @@
         "player_base_url": "https://cdndirector.dailymotion.com",
         "query": "music video",
         "enabled": true
+      },
+      {
+        "id": "vimeo_staff_picks",
+        "type": "vimeo",
+        "priority": 10,
+        "base_url": "https://vimeo.com/channels/staffpicks/videos/rss",
+        "player_base_url": "https://player.vimeo.com",
+        "shelf_title": "Vimeo Staff Picks",
+        "enabled": true
       }
     ]
   },
@@ -289,14 +343,25 @@
         "type": "jacred",
         "priority": 1,
         "enabled": true,
-        "categories": ["movies", "series", "doramas", "kids"]
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids"
+        ]
       },
       {
         "id": "prowlarr_local",
         "type": "prowlarr",
         "priority": 2,
         "enabled": true,
-        "categories": ["movies", "series", "doramas", "kids", "adult"]
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids",
+          "adult"
+        ]
       },
       {
         "id": "knaben_public",
@@ -304,7 +369,13 @@
         "base_url": "https://api.knaben.org",
         "priority": 3,
         "enabled": true,
-        "categories": ["movies", "series", "doramas", "kids", "anime"]
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids",
+          "anime"
+        ]
       },
       {
         "id": "apibay_public",
@@ -312,7 +383,11 @@
         "base_url": "https://apibay.org",
         "priority": 4,
         "enabled": true,
-        "categories": ["movies", "series", "kids"]
+        "categories": [
+          "movies",
+          "series",
+          "kids"
+        ]
       },
       {
         "id": "torrents_csv_public",
@@ -320,13 +395,159 @@
         "base_url": "https://torrents-csv.com",
         "priority": 5,
         "enabled": true,
-        "categories": ["movies", "series", "doramas", "kids", "anime"]
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids",
+          "anime"
+        ]
+      },
+      {
+        "id": "bt4g_public",
+        "type": "bt4g",
+        "base_url": "https://bt4gprx.com",
+        "priority": 6,
+        "enabled": true,
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids",
+          "anime"
+        ]
+      },
+      {
+        "id": "eztv_public",
+        "type": "eztv",
+        "base_url": "https://eztvx.to",
+        "priority": 7,
+        "enabled": true,
+        "categories": [
+          "series"
+        ]
+      },
+      {
+        "id": "animegarden_public",
+        "type": "animegarden",
+        "base_url": "https://api.animes.garden",
+        "priority": 8,
+        "enabled": true,
+        "categories": [
+          "anime",
+          "doramas",
+          "series"
+        ]
+      },
+      {
+        "id": "bitmagnet_local",
+        "type": "bitmagnet",
+        "base_url": "http://bitmagnet:3333",
+        "priority": 9,
+        "enabled": false,
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "anime"
+        ]
+      },
+      {
+        "id": "direct_rutor",
+        "type": "direct_rutor",
+        "base_url": "https://rutor.is",
+        "priority": 10,
+        "enabled": true,
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids",
+          "anime"
+        ]
+      },
+      {
+        "id": "direct_megapeer",
+        "type": "direct_megapeer",
+        "base_url": "https://megapeer.vip",
+        "priority": 11,
+        "enabled": true,
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids",
+          "anime"
+        ]
+      },
+      {
+        "id": "direct_selezen",
+        "type": "direct_selezen",
+        "base_url": "https://use.selezen.club",
+        "priority": 12,
+        "enabled": true,
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids",
+          "anime"
+        ]
+      },
+      {
+        "id": "direct_aniliberty",
+        "type": "direct_aniliberty",
+        "base_url": "https://aniliberty.top",
+        "priority": 13,
+        "enabled": true,
+        "categories": [
+          "anime",
+          "doramas"
+        ]
+      },
+      {
+        "id": "direct_anidub",
+        "type": "direct_anidub",
+        "base_url": "https://tr.anidub.com",
+        "priority": 14,
+        "enabled": true,
+        "categories": [
+          "anime",
+          "doramas"
+        ]
+      },
+      {
+        "id": "direct_anistar",
+        "type": "direct_anistar",
+        "base_url": "https://anistar.org",
+        "priority": 15,
+        "enabled": true,
+        "categories": [
+          "anime",
+          "doramas"
+        ]
+      },
+      {
+        "id": "direct_anifilm",
+        "type": "direct_anifilm",
+        "base_url": "https://anifilm.pro",
+        "priority": 16,
+        "enabled": true,
+        "categories": [
+          "anime",
+          "doramas"
+        ]
       }
     ],
     "preconfigured_indexers": [
       {
         "id": "rutracker",
-        "categories": ["movies", "series", "doramas", "kids"],
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids"
+        ],
         "lang": "ru",
         "priority": 1,
         "needs_auth": false,
@@ -334,7 +555,11 @@
       },
       {
         "id": "rutor",
-        "categories": ["movies", "series", "kids"],
+        "categories": [
+          "movies",
+          "series",
+          "kids"
+        ],
         "lang": "ru",
         "priority": 1,
         "needs_auth": false,
@@ -342,7 +567,12 @@
       },
       {
         "id": "kinozal",
-        "categories": ["movies", "series", "doramas", "kids"],
+        "categories": [
+          "movies",
+          "series",
+          "doramas",
+          "kids"
+        ],
         "lang": "ru",
         "priority": 2,
         "needs_auth": true,
@@ -350,7 +580,11 @@
       },
       {
         "id": "nnmclub",
-        "categories": ["movies", "series", "kids"],
+        "categories": [
+          "movies",
+          "series",
+          "kids"
+        ],
         "lang": "ru",
         "priority": 2,
         "needs_auth": false,
@@ -358,7 +592,10 @@
       },
       {
         "id": "megapeer",
-        "categories": ["movies", "series"],
+        "categories": [
+          "movies",
+          "series"
+        ],
         "lang": "ru",
         "priority": 3,
         "needs_auth": false,
@@ -366,7 +603,10 @@
       },
       {
         "id": "nyaa",
-        "categories": ["doramas", "anime"],
+        "categories": [
+          "doramas",
+          "anime"
+        ],
         "lang": "multi",
         "priority": 1,
         "needs_auth": false,
@@ -374,7 +614,10 @@
       },
       {
         "id": "1337x",
-        "categories": ["movies", "series"],
+        "categories": [
+          "movies",
+          "series"
+        ],
         "lang": "en",
         "priority": 3,
         "needs_auth": false,
@@ -382,7 +625,9 @@
       },
       {
         "id": "yts",
-        "categories": ["movies"],
+        "categories": [
+          "movies"
+        ],
         "lang": "en",
         "priority": 4,
         "needs_auth": false,
@@ -390,7 +635,10 @@
       },
       {
         "id": "torrentgalaxy",
-        "categories": ["movies", "series"],
+        "categories": [
+          "movies",
+          "series"
+        ],
         "lang": "en",
         "priority": 4,
         "needs_auth": false,
@@ -398,7 +646,9 @@
       },
       {
         "id": "pornolab",
-        "categories": ["adult"],
+        "categories": [
+          "adult"
+        ],
         "lang": "ru",
         "priority": 1,
         "isolated_vault": true,
@@ -407,7 +657,9 @@
       },
       {
         "id": "sukebei_nyaa",
-        "categories": ["adult"],
+        "categories": [
+          "adult"
+        ],
         "lang": "multi",
         "priority": 2,
         "isolated_vault": true,
@@ -420,7 +672,12 @@
     {
       "id": "kodik",
       "priority": 1,
-      "categories": ["doramas", "series", "movies", "kids"],
+      "categories": [
+        "doramas",
+        "series",
+        "movies",
+        "kids"
+      ],
       "supports_dub_selection": true,
       "supports_subtitles": true,
       "base_url": "https://kodik-api.com",
@@ -431,12 +688,26 @@
     {
       "id": "rezka_adapter",
       "priority": 2,
-      "categories": ["movies", "series", "doramas", "kids"],
+      "categories": [
+        "movies",
+        "series",
+        "doramas",
+        "kids"
+      ],
       "supports_dub_selection": true,
       "mirror_auto_resolve": true,
-      "base_url": "https://rezka.ag",
-      "mirrors": ["https://hdrzk.org", "https://rezka-ua.tv"],
-      "app_headers_hosts": ["hdrzk.org"],
+      "base_url": "https://rezka.fi",
+      "mirrors": [
+        "https://rezka.ag",
+        "https://rezka-ua.tv",
+        "https://hdrezka.me"
+      ],
+      "worker_base_url": "https://rezka.metrpiva.com",
+      "worker_kp_base_url": "https://kp.metrpiva.com",
+      "worker_referer": "https://metrpiva.com/",
+      "app_headers_hosts": [
+        "hdrzk.org"
+      ],
       "cookie_env": "REZKA_COOKIE",
       "login_env": "REZKA_LOGIN",
       "password_env": "REZKA_PASSWORD",
@@ -445,10 +716,16 @@
     {
       "id": "collaps_adapter",
       "priority": 3,
-      "categories": ["movies", "series", "kids"],
+      "categories": [
+        "movies",
+        "series",
+        "kids"
+      ],
       "supports_hls": true,
       "base_url": "https://api.bhcesh.me",
-      "mirrors": ["https://apicollaps.cc"],
+      "mirrors": [
+        "https://apicollaps.cc"
+      ],
       "embed_host": "https://api.luxembd.ws",
       "embed_hosts": [
         "https://api.datavex.ws",
@@ -465,7 +742,10 @@
     {
       "id": "alloha_adapter",
       "priority": 4,
-      "categories": ["movies", "series"],
+      "categories": [
+        "movies",
+        "series"
+      ],
       "supports_hls": true,
       "base_url": "https://apbugall.org/v2",
       "link_host": "https://torso-as.stloadi.live",
@@ -477,7 +757,10 @@
     {
       "id": "hdvb_adapter",
       "priority": 5,
-      "categories": ["movies", "series"],
+      "categories": [
+        "movies",
+        "series"
+      ],
       "supports_hls": true,
       "base_url": "https://apivb.com",
       "iframe_referer": "https://movielab.one/",
@@ -488,7 +771,12 @@
     {
       "id": "rutube_adapter",
       "priority": 6,
-      "categories": ["movies", "series", "concerts", "clips"],
+      "categories": [
+        "movies",
+        "series",
+        "concerts",
+        "clips"
+      ],
       "supports_hls": true,
       "base_url": "https://rutube.ru",
       "enabled": true
@@ -496,7 +784,12 @@
     {
       "id": "okru_adapter",
       "priority": 7,
-      "categories": ["movies", "series", "concerts", "clips"],
+      "categories": [
+        "movies",
+        "series",
+        "concerts",
+        "clips"
+      ],
       "supports_hls": true,
       "base_url": "https://ok.ru",
       "enabled": true
@@ -504,7 +797,12 @@
     {
       "id": "peertube_adapter",
       "priority": 8,
-      "categories": ["movies", "series", "concerts", "clips"],
+      "categories": [
+        "movies",
+        "series",
+        "concerts",
+        "clips"
+      ],
       "supports_hls": true,
       "base_url": "https://sepiasearch.org",
       "enabled": true
@@ -512,7 +810,12 @@
     {
       "id": "vkvideo_adapter",
       "priority": 9,
-      "categories": ["movies", "series", "concerts", "clips"],
+      "categories": [
+        "movies",
+        "series",
+        "concerts",
+        "clips"
+      ],
       "supports_hls": true,
       "base_url": "https://web.api.vk.ru",
       "auth_url": "https://login.vk.ru/?act=get_anonym_token",
@@ -522,7 +825,10 @@
     {
       "id": "ivi_adapter",
       "priority": 10,
-      "categories": ["movies", "series"],
+      "categories": [
+        "movies",
+        "series"
+      ],
       "supports_hls": false,
       "base_url": "https://api.ivi.ru",
       "iframe_referer": "http://movie.opera.ivi.ru/",
@@ -531,7 +837,12 @@
     {
       "id": "youtube_adapter",
       "priority": 11,
-      "categories": ["movies", "series", "concerts", "clips"],
+      "categories": [
+        "movies",
+        "series",
+        "concerts",
+        "clips"
+      ],
       "supports_hls": true,
       "base_url": "https://www.youtube.com",
       "instances": [
@@ -540,6 +851,89 @@
       ],
       "front_sni": "www.google.com",
       "enabled": true
+    },
+    {
+      "id": "animevost_adapter",
+      "priority": 12,
+      "categories": [
+        "doramas",
+        "movies",
+        "series"
+      ],
+      "supports_dub_selection": false,
+      "supports_subtitles": false,
+      "supports_hls": false,
+      "enabled": true,
+      "base_url": "https://api.animevost.org",
+      "player_host": "https://animevost.org"
+    },
+    {
+      "id": "wikimedia_adapter",
+      "priority": 13,
+      "categories": [
+        "movies"
+      ],
+      "supports_hls": true,
+      "enabled": true,
+      "base_url": "https://commons.wikimedia.org"
+    },
+    {
+      "id": "nasa_adapter",
+      "priority": 14,
+      "categories": [
+        "movies"
+      ],
+      "supports_hls": false,
+      "enabled": true,
+      "base_url": "https://images-api.nasa.gov"
+    },
+    {
+      "id": "vimeo_adapter",
+      "priority": 15,
+      "categories": [
+        "movies",
+        "clips"
+      ],
+      "supports_hls": true,
+      "enabled": true,
+      "base_url": "https://player.vimeo.com"
+    },
+    {
+      "id": "filmix_adapter",
+      "priority": 16,
+      "categories": [
+        "movies",
+        "series",
+        "doramas"
+      ],
+      "supports_dub_selection": true,
+      "supports_hls": true,
+      "enabled": false,
+      "base_url": "http://filmixapp.cyou/api/v2",
+      "mirrors": [
+        "https://filmix.gg",
+        "https://filmix.my"
+      ],
+      "login_env": "FILMIX_USER",
+      "password_env": "FILMIX_PASS"
+    },
+    {
+      "id": "rhs_adapter",
+      "priority": 17,
+      "categories": [
+        "movies",
+        "series",
+        "doramas"
+      ],
+      "supports_dub_selection": true,
+      "supports_hls": true,
+      "enabled": true,
+      "base_url": "https://redheadsound3.top",
+      "mirrors": [
+        "https://redheadsound1.top",
+        "https://redheadsound2.top",
+        "https://redheadsound.top"
+      ]
     }
   ],
   "ai_series_sources": {
@@ -554,7 +948,10 @@
         "id": "ai_cinema_rss_1",
         "name": "Curious Refuge — AI Cinema & Short Films",
         "type": "youtube_channel_rss",
-        "tags": ["AI Film", "AI Cinema"],
+        "tags": [
+          "AI Film",
+          "AI Cinema"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UClnFtyUEaxQOCd1s5NKYGFA"
       },
@@ -562,7 +959,10 @@
         "id": "ai_series_playlist_1",
         "name": "AI Short Films | AISTLabs — Episodic AI Series",
         "type": "youtube_playlist_rss",
-        "tags": ["AI-Series", "Episodes"],
+        "tags": [
+          "AI-Series",
+          "Episodes"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?playlist_id=PLeoqn3D1xO4M"
       },
@@ -570,7 +970,10 @@
         "id": "ai_independent_json",
         "name": "Independent AI Cinema — Curated JSON Feed",
         "type": "json_feed",
-        "tags": ["Independent", "4K"],
+        "tags": [
+          "Independent",
+          "4K"
+        ],
         "enabled": true,
         "url": "https://raw.githubusercontent.com/thodstein/omnicinema/main/backend/config/feeds/ai_independent.json"
       }
@@ -582,7 +985,10 @@
     "epg_xmltv_urls": [
       "https://iptvx.one/epg/epg.xml.gz",
       "https://epg.it999.ru/edem.xml.gz",
-      "https://www.teleguide.info/download/new3/xmltv.xml.gz"
+      "https://www.teleguide.info/download/new3/xmltv.xml.gz",
+      "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz",
+      "https://epgshare01.online/epgshare01/epg_ripper_PL1.xml.gz",
+      "https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz"
     ],
     "playlists": [
       {
@@ -680,11 +1086,21 @@
         "type": "m3u8",
         "url": "https://iptv-org.github.io/iptv/categories/animation.m3u",
         "enabled": true
+      },
+      {
+        "id": "iptv_lang_rus",
+        "name": "iptv-org: Русский язык",
+        "priority": 13,
+        "type": "m3u",
+        "url": "https://iptv-org.github.io/iptv/languages/rus.m3u",
+        "enabled": true
       }
     ],
     "acestream_engine": {
       "enabled": false,
-      "endpoint": "http://acestream:6878"
+      "endpoint": "http://acestream:6878",
+      "hls_prefix": "/ace",
+      "timeout_ms": 15000
     }
   },
   "media_feeds": {
@@ -693,7 +1109,10 @@
         "id": "yt_npr_music",
         "name": "NPR Music — Tiny Desk Concerts",
         "type": "youtube_channel_rss",
-        "tags": ["Концерты", "Live"],
+        "tags": [
+          "Концерты",
+          "Live"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC4eYXhJI4-7wSWc8UNRwD4A",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -702,7 +1121,10 @@
         "id": "yt_kexp",
         "name": "KEXP — Live Sessions",
         "type": "youtube_channel_rss",
-        "tags": ["Концерты", "Live"],
+        "tags": [
+          "Концерты",
+          "Live"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC3I2GFN_F8WudD_2jUZbojA",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -711,7 +1133,10 @@
         "id": "yt_audiotree",
         "name": "Audiotree — Live Sessions",
         "type": "youtube_channel_rss",
-        "tags": ["Концерты", "Live"],
+        "tags": [
+          "Концерты",
+          "Live"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCWjmAUHmajb1-eo5WKk_22A",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -720,7 +1145,10 @@
         "id": "yt_cercle",
         "name": "Cercle — Live DJ Sets",
         "type": "youtube_channel_rss",
-        "tags": ["Концерты", "DJ"],
+        "tags": [
+          "Концерты",
+          "DJ"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCPKT_csvP72boVX0XrMtagQ",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -729,7 +1157,10 @@
         "id": "yt_colors",
         "name": "COLORS — Live Sessions",
         "type": "youtube_channel_rss",
-        "tags": ["Концерты", "Live"],
+        "tags": [
+          "Концерты",
+          "Live"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC2Qw1dzXDBAZPwS7zm37g8g",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -738,7 +1169,10 @@
         "id": "yt_boiler_room",
         "name": "Boiler Room — Live Sets",
         "type": "youtube_channel_rss",
-        "tags": ["Концерты", "DJ"],
+        "tags": [
+          "Концерты",
+          "DJ"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCGBpxWJr9FNOcFYA5GkKrMg",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -747,7 +1181,10 @@
         "id": "yt_arte_concert",
         "name": "ARTE Concert — Live Performances",
         "type": "youtube_channel_rss",
-        "tags": ["Концерты", "Live"],
+        "tags": [
+          "Концерты",
+          "Live"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC-smeLB9AnOTeypr1YyjJ3A",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -756,7 +1193,10 @@
         "id": "yt_domino",
         "name": "Domino Recording Co. — Sessions",
         "type": "youtube_channel_rss",
-        "tags": ["Концерты", "Indie"],
+        "tags": [
+          "Концерты",
+          "Indie"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCA8xMhX1DfxA8UKsfjn9vQg",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -767,7 +1207,10 @@
         "id": "yt_postmodern_jukebox",
         "name": "Postmodern Jukebox — Music Clips",
         "type": "youtube_channel_rss",
-        "tags": ["Клипы", "Music"],
+        "tags": [
+          "Клипы",
+          "Music"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCORIeT1hk6tYBuntEXsguLg",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -776,7 +1219,10 @@
         "id": "yt_pomplamoose",
         "name": "Pomplamoose — Music Clips",
         "type": "youtube_channel_rss",
-        "tags": ["Клипы", "Music"],
+        "tags": [
+          "Клипы",
+          "Music"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCSiPjfAJBgbFlIUsxOWpK0w",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -785,7 +1231,10 @@
         "id": "yt_vevo",
         "name": "Vevo — Official Music Videos",
         "type": "youtube_channel_rss",
-        "tags": ["Клипы", "Music"],
+        "tags": [
+          "Клипы",
+          "Music"
+        ],
         "enabled": true,
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC2pmfLm7iq6Ov1UwYrWYkZA",
         "oembed_url": "https://www.youtube.com/oembed?url={url}&format=json"
@@ -806,6 +1255,34 @@
       "base_url": "https://rest.opensubtitles.org",
       "priority": 2,
       "enabled": true
+    },
+    {
+      "id": "subf2m",
+      "type": "subf2m",
+      "base_url": "https://subf2m.co",
+      "priority": 3,
+      "enabled": true
+    },
+    {
+      "id": "subvault",
+      "type": "subvault",
+      "base_url": "https://api.subvault.tv",
+      "priority": 4,
+      "enabled": true
+    },
+    {
+      "id": "bsplayer",
+      "type": "bsplayer",
+      "base_url": "http://s1.api.bsplayer-subtitles.com/v1.php",
+      "priority": 5,
+      "enabled": true
+    },
+    {
+      "id": "fansubs",
+      "type": "fansubs",
+      "base_url": "http://fansubs.ru",
+      "priority": 6,
+      "enabled": false
     }
   ],
   "localization": {
@@ -915,12 +1392,29 @@
     "provider": "theintrodb",
     "base_url": "https://api.theintrodb.org/v2",
     "timeout_ms": 4500,
-    "cache_ttl_minutes": 720
+    "cache_ttl_minutes": 720,
+    "aniskip": {
+      "enabled": true,
+      "base_url": "https://api.aniskip.com",
+      "timeout_ms": 3000
+    },
+    "sponsorblock": {
+      "enabled": true,
+      "base_url": "https://sponsor.ajay.app",
+      "timeout_ms": 3000,
+      "categories": [
+        "sponsor",
+        "selfpromo",
+        "interaction",
+        "intro",
+        "outro"
+      ]
+    }
   },
   "scrobbling": {
     "enabled": true,
     "trakt_base_url": "https://api.trakt.tv",
-    "shikimori_base_url": "https://shikimori.one",
+    "shikimori_base_url": "https://shikimori.io",
     "timeout_ms": 4500
   },
   "adult_vault_sources": {
@@ -928,8 +1422,13 @@
     "require_vault_token": true,
     "disable_disk_thumbnail_cache": true,
     "disable_global_history": true,
-    "torrent_indexers": ["pornolab", "sukebei_nyaa"],
-    "http_adapters": ["eporner_tube"],
+    "torrent_indexers": [
+      "pornolab",
+      "sukebei_nyaa"
+    ],
+    "http_adapters": [
+      "eporner_tube"
+    ],
     "tube_adapters": [
       {
         "id": "eporner_tube",

@@ -161,7 +161,12 @@ D:\OmniCinema
   Если группа балансеров уперлась в общий дедлайн 4.5 с, частичный результат кэшируется коротко (30 с), а не на
   полные 5 минут, чтобы повторный запрос мог добрать источник; успешные полные ответы Alloha дополнительно
   кэшируются адаптером (5 минут, ключ title/original/imdb/preferred/year/season/episode; неполные ответы не
-  кэшируются). Заголовки и зеркала от балансеров санитизируются Resolver'ом перед выдачей клиенту.
+  кэшируются). Частичный ответ помечается заголовком `X-Omni-Partial: 1` и помнит список таймаутнувших
+  балансеров: повторный запрос после паузы 1.5 с переспрашивает только их (бюджет 2 с) и вливает полученные опции
+  в кэшированный список, не блокируясь на остальных источниках; исчерпание общего дедлайна не считается сбоем
+  health и не открывает circuit breaker. Клиент автоматически дозапрашивает частичный результат (до 4 попыток с
+  шагом 2.5 с), пока открыт экран тайтла. Заголовки и зеркала от балансеров санитизируются Resolver'ом перед
+  выдачей клиенту.
 
 ## 4. Слой 3 — Торрент-стриминг (TorrServer Engine)
 
@@ -190,8 +195,11 @@ D:\OmniCinema
   без сети.
 - **Синхронизация:** инкрементальный обмен дельтами с PocketBase через WebSocket/SSE-события; разрешение конфликтов —
   **LWW (Last-Write-Wins)**.
-- **Изоляция:** данные Vault 18+ не попадают в общую БД и не синхронизируются; для Vault — отдельная БД и RAM-only
-  кэш. Детский профиль использует стандартную локальную БД, но с серверной и клиентской фильтрацией white-list.
+- **Изоляция:** данные Vault 18+ не попадают в общую БД и не синхронизируются; для Vault — отдельная зашифрованная
+  БД `vault_separate.db` (ключ в `flutter_secure_storage`, на Web — только RAM) с очисткой при блокировке/выходе.
+  Детский профиль использует стандартную локальную БД, но с серверной и клиентской фильтрацией white-list: Hub
+  выдаёт HMAC-подписанный токен области профиля (`POST /api/v1/profiles/session` → `X-Omni-Profile`), при активной
+  детской области сервер сам применяет kids-фильтр и отклоняет `profile_type=standard` (403).
 - **PocketBase** доступен из Hub как `http://pocketbase:8090`, с хоста — `http://localhost:8095`.
 
 ## 6. API-контракт
@@ -234,17 +242,17 @@ D:\OmniCinema
 
 ## 7. Клиентская архитектура (Flutter)
 
-| Аспект                   | Требование ТЗ                                                                                                                             | Проектное решение                                                                                                    |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Определение форм-фактора | Адаптивные лейауты Mobile / Desktop / TV                                                                                                  | `LayoutDetector` → `DeviceType {mobile, desktop, tv}` по размеру экрана, типу ввода, наличию ТВ-признаков (leanback) |
-| Ввод                     | Тач-жесты; мышь/клавиатура (Ctrl+K, Пробел, F); D-Pad                                                                                     | Адаптеры ввода на уровне оболочки и плеера; фокус-граф для ТВ                                                        |
-| Плеер                    | Desktop/Mobile — `media_kit` (libmpv); Android TV — `ExoPlayer`/`media_kit` с AFR, аппаратным декодированием, Passthrough DTS/Dolby Atmos | Единый интерфейс плеера + платформенные бэкенды; детали — M5                                                         |
-| Локальная БД             | Drift (SQLite), offline-first                                                                                                             | Версионированные миграции Drift, генерация `build_runner`; таймкоды, история, закладки, настройки                    |
-| Синхронизация            | PocketBase через WebSocket/SSE, LWW                                                                                                       | `SyncService` с дельтами и разрешением конфликтов; Vault исключён                                                    |
-| Офлайн-загрузки          | Mobile — фоновая загрузка в изолированный sandbox; Desktop — выбор директории; TV — отключено                                             | `DownloadManager` с платформенными реализациями (M5)                                                                 |
-| Язык интерфейса          | Русский язык всех строк                                                                                                                   | Все UI-строки на русском; единый слой строк                                                                          |
-| RU-локализация контента  | Автоперевод субтитров и voice-over для потоков без RU                                                                                     | `features/localization/*` + плеер: Bergamot/LLM, Piper 1.9.2/cue-клипы, `VoiceCueScheduler`, ducking 35 %, Drift v3  |
-| Встроенный VPN           | Android libbox (arm64), Desktop sidecar sing-box + системный прокси, генератор профилей (M7.6)                                            | `features/vpn/*`: `VpnController`, `vpn_warp`, `vpn_worker`, `vpn_singbox_generator` (sing-box 1.15), PAC            |
+| Аспект                   | Требование ТЗ                                                                                                                             | Проектное решение                                                                                                                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Определение форм-фактора | Адаптивные лейауты Mobile / Desktop / TV                                                                                                  | `LayoutDetector` → `DeviceType {mobile, desktop, tv}` по размеру экрана, типу ввода, наличию ТВ-признаков (leanback)                                                                                 |
+| Ввод                     | Тач-жесты; мышь/клавиатура (Ctrl+K, Пробел, F); D-Pad                                                                                     | Адаптеры ввода на уровне оболочки и плеера; фокус-граф для ТВ                                                                                                                                        |
+| Плеер                    | Desktop/Mobile — `media_kit` (libmpv); Android TV — `ExoPlayer`/`media_kit` с AFR, аппаратным декодированием, Passthrough DTS/Dolby Atmos | **Решение (2026-01-02): единый движок `media_kit`/libmpv на всех платформах**, включая Android TV (AFR, passthrough, HDR/тонемаппинг, вторые субтитры); отдельный ExoPlayer-бэкенд не поддерживается |
+| Локальная БД             | Drift (SQLite), offline-first                                                                                                             | Версионированные миграции Drift, генерация `build_runner`; таймкоды, история, закладки, настройки                                                                                                    |
+| Синхронизация            | PocketBase через WebSocket/SSE, LWW                                                                                                       | `AccountController` + `features/account/sync/` (SSE `/api/realtime`, дельты `updated > cursor`, offline-outbox, переподключение с backoff); Vault исключён                                           |
+| Офлайн-загрузки          | Mobile — фоновая загрузка в изолированный sandbox; Desktop — выбор директории; TV — отключено                                             | `DownloadManager` с платформенными реализациями (M5)                                                                                                                                                 |
+| Язык интерфейса          | Русский язык всех строк                                                                                                                   | Все UI-строки на русском; единый слой строк                                                                                                                                                          |
+| RU-локализация контента  | Автоперевод субтитров и voice-over для потоков без RU                                                                                     | `features/localization/*` + плеер: Bergamot/LLM, Piper 1.9.2/cue-клипы, `VoiceCueScheduler`, ducking 35 %, Drift v3                                                                                  |
+| Встроенный VPN           | Android libbox (arm64), Desktop sidecar sing-box + системный прокси, генератор профилей (M7.6)                                            | `features/vpn/*`: `VpnController`, `vpn_warp`, `vpn_worker`, `vpn_singbox_generator` (sing-box 1.15), PAC                                                                                            |
 
 Стек-решения, не зафиксированные ТЗ (state management, DI, структура модулей `apps/client/lib/`), принимаются на M4 и
 фиксируются в этом документе и в `docs/AGENTS-MEMORY.md`.
@@ -332,7 +340,10 @@ IP-литералы идут системным резолвером; систе
   - `POST /catalog/schedule` — расписание эпизодов TVMaze (`?embed=episodes`, окно `[from−1д, from+days−1]`) + популярные
     онгоинги TMDB; kids fail-closed;
   - `GET /scrobble/status`, `POST /scrobble` — Trakt (`/scrobble/{action}`, 409 duplicate/422 ignored-progress — не
-    ошибки) и Shikimori (`/api/v2/user_rates`, numeric status=1); токены `TRAKT_ACCESS_TOKEN`, `SHIKIMORI_TOKEN` из env;
+    ошибки) и Shikimori (`/api/v2/user_rates`, numeric status=1, обязательный `user_id` из запроса или `/api/users/whoami`);
+    токены `TRAKT_ACCESS_TOKEN`, `SHIKIMORI_TOKEN` + refresh-пара (`SHIKIMORI_REFRESH_TOKEN`, `SHIKIMORI_CLIENT_ID`,
+    `SHIKIMORI_CLIENT_SECRET`, файл `SHIKIMORI_TOKEN_FILE` рядом с `CACHE_DB_PATH`) из env/секретов; автопродление
+    access-токена через `POST /oauth/token` с сохранением ротированной пары;
     не настроенный провайдер → `skipped:not_configured` без сети; `ScrobbleHolder` пересоздаёт сервис на hot reload;
   - `POST/GET /syncplay/rooms`, `POST /syncplay/rooms/{id}/state|join|leave`, `DELETE /syncplay/rooms/{id}` —
     in-memory комнаты (TTL 2 ч, host key 32 hex только в ответе создания, constant-time сравнение, versioned state,

@@ -14,7 +14,9 @@ func TestYouTubeSearchErrorRedactsQuery(t *testing.T) {
 	httpClient := server.Client()
 	server.Close()
 
-	client := New(youtubeOptions(baseURL))
+	opts := youtubeOptions(baseURL)
+	opts.BaseURL = baseURL
+	client := New(opts)
 	client.http = httpClient
 	query := "private search phrase"
 	_, err := client.Search(context.Background(), query, 5)

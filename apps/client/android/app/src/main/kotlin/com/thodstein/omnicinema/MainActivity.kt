@@ -3,8 +3,13 @@ package com.thodstein.omnicinema
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Rational
 import android.view.Display
@@ -22,10 +27,13 @@ class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val UPDATER_CHANNEL = "com.thodstein.omnicinema/updater"
         private const val EMBEDDED_HUB_CHANNEL = "com.thodstein.omnicinema/embedded_hub"
+        private const val MEDIA_SESSION_CHANNEL = "com.thodstein.omnicinema/media_session"
     }
 
     private var embeddedHub: EmbeddedHubBridge? = null
     private var tvBridge: TvBridge? = null
+    private var mediaSession: MediaSession? = null
+    private var mediaSessionChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -128,6 +136,111 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // Android MediaSession: metadata/playback state for the notification,
+        // lock screen and TV remote transport controls.
+        val sessionChannel = MethodChannel(messenger, MEDIA_SESSION_CHANNEL)
+        mediaSessionChannel = sessionChannel
+        val session = MediaSession(this, "OmniCinema")
+        session.setCallback(
+            object : MediaSession.Callback() {
+                override fun onPlay() {
+                    sendMediaAction("play", null)
+                }
+
+                override fun onPause() {
+                    sendMediaAction("pause", null)
+                }
+
+                override fun onSeekTo(pos: Long) {
+                    sendMediaAction("seek", pos)
+                }
+
+                override fun onStop() {
+                    sendMediaAction("stop", null)
+                }
+
+                override fun onSkipToNext() {
+                    sendMediaAction("next", null)
+                }
+
+                override fun onSkipToPrevious() {
+                    sendMediaAction("previous", null)
+                }
+            },
+            Handler(Looper.getMainLooper()),
+        )
+        mediaSession = session
+        sessionChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "updateSession" -> {
+                    val active = call.argument<Boolean>("active") ?: true
+                    if (!active) {
+                        clearMediaSession(session)
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    val title = call.argument<String>("title") ?: ""
+                    val artist = call.argument<String>("artist") ?: ""
+                    val durationMs =
+                        (call.argument<Number>("durationMs") ?: 0).toLong().coerceAtLeast(0L)
+                    val positionMs =
+                        (call.argument<Number>("positionMs") ?: 0).toLong().coerceAtLeast(0L)
+                    val playing = call.argument<Boolean>("playing") ?: false
+                    val metadata =
+                        MediaMetadata
+                            .Builder()
+                            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                            .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
+                            .build()
+                    val state =
+                        PlaybackState
+                            .Builder()
+                            .setActions(
+                                PlaybackState.ACTION_PLAY or
+                                    PlaybackState.ACTION_PAUSE or
+                                    PlaybackState.ACTION_PLAY_PAUSE or
+                                    PlaybackState.ACTION_SEEK_TO or
+                                    PlaybackState.ACTION_STOP or
+                                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                                    PlaybackState.ACTION_SKIP_TO_PREVIOUS,
+                            ).setState(
+                                if (playing) {
+                                    PlaybackState.STATE_PLAYING
+                                } else {
+                                    PlaybackState.STATE_PAUSED
+                                },
+                                positionMs,
+                                if (playing) 1f else 0f,
+                            ).build()
+                    session.setMetadata(metadata)
+                    session.setPlaybackState(state)
+                    session.isActive = true
+                    result.success(null)
+                }
+                "clear" -> {
+                    clearMediaSession(session)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun sendMediaAction(
+        action: String,
+        positionMs: Long?,
+    ) {
+        val args = mutableMapOf<String, Any?>("action" to action)
+        if (positionMs != null) args["positionMs"] = positionMs
+        mediaSessionChannel?.invokeMethod("onMediaAction", args)
+    }
+
+    private fun clearMediaSession(session: MediaSession) {
+        session.isActive = false
+        session.setMetadata(null)
+        session.setPlaybackState(null)
     }
 
     @Suppress("DEPRECATION")
@@ -238,6 +351,10 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        mediaSessionChannel?.setMethodCallHandler(null)
+        mediaSessionChannel = null
+        mediaSession?.release()
+        mediaSession = null
         tvBridge?.close()
         tvBridge = null
         embeddedHub?.stop()

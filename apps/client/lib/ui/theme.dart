@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/app_config.dart';
 import 'design_tokens.dart';
 import 'theme_controller.dart';
 
@@ -734,41 +735,57 @@ class OmniTheme {
   }
 
   /// Frosted glass panel decoration used by hero bands and floating cards.
+  /// Whether the economy render profile is active: the TV build skips the
+  /// expensive decoration (blurred shadows, glass sheens, ambient beams) that
+  /// stalls weak TV GPUs. `lowPower` exists for tests — the build variant is
+  /// compile-time.
+  static bool lowPower({bool? lowPower}) => lowPower ?? AppConfig.isTvVariant;
+
   static BoxDecoration glassDecoration(
     BuildContext context, {
     double radius = OmniRadii.panel,
     Color? borderColor,
     Gradient? gradient,
+    bool? lowPower,
   }) {
     final palette = paletteOf(context);
+    final economy = OmniTheme.lowPower(lowPower: lowPower);
     return BoxDecoration(
       color: gradient == null ? palette.glassFill : null,
       gradient: gradient,
       borderRadius: BorderRadius.circular(radius),
       border: Border.all(color: borderColor ?? palette.glassBorder),
-      boxShadow: <BoxShadow>[
-        BoxShadow(
-          color: palette.panelShadow,
-          blurRadius: 24,
-          offset: const Offset(0, 12),
-          spreadRadius: -8,
-        ),
-        if (palette.surfaceTint.a > 0)
-          BoxShadow(
-            color: palette.surfaceTint,
-            blurRadius: 32,
-            offset: const Offset(0, 10),
-            spreadRadius: -14,
-          ),
-      ],
+      boxShadow: economy
+          ? const <BoxShadow>[]
+          : <BoxShadow>[
+              BoxShadow(
+                color: palette.panelShadow,
+                blurRadius: 24,
+                offset: const Offset(0, 12),
+                spreadRadius: -8,
+              ),
+              if (palette.surfaceTint.a > 0)
+                BoxShadow(
+                  color: palette.surfaceTint,
+                  blurRadius: 32,
+                  offset: const Offset(0, 10),
+                  spreadRadius: -14,
+                ),
+            ],
     );
   }
 
   /// Glow painted around focused cards for D-Pad / keyboard navigation.
+  /// The economy profile returns no shadow: the focus ring border alone
+  /// marks the focused card without a blurred shadow per focus change.
   static List<BoxShadow> focusGlow(
     OmniPalette palette, {
     double blurRadius = OmniSizes.focusGlowBlur,
+    bool? economy,
   }) {
+    if (OmniTheme.lowPower(lowPower: economy)) {
+      return const <BoxShadow>[];
+    }
     return <BoxShadow>[
       BoxShadow(
         color: palette.focusGlow,
@@ -1207,7 +1224,9 @@ class OmniTheme {
               decoration: BoxDecoration(
                 gradient: filledGradient,
                 borderRadius: BorderRadius.circular(OmniRadii.pill),
-                boxShadow: filledGlow,
+                boxShadow: OmniTheme.lowPower()
+                    ? const <BoxShadow>[]
+                    : filledGlow,
               ),
               child: child ?? const SizedBox.shrink(),
             );

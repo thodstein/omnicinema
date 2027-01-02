@@ -681,17 +681,6 @@ func TestShikimoriStopPayloadAndHeaders(t *testing.T) {
 	if !strings.Contains(raw, `"status":1`) {
 		t.Fatalf("status must be numeric in JSON: %s", raw)
 	}
-
-	// user_id is optional and must be omitted when not provided.
-	req := validShikimoriStop()
-	req.ShikimoriUserID = 0
-	if _, err := svc.Scrobble(context.Background(), req); err != nil {
-		t.Fatalf("Scrobble without user id error = %v", err)
-	}
-	raw = string(server.last(t).body)
-	if strings.Contains(raw, "user_id") {
-		t.Fatalf("body must omit user_id when zero: %s", raw)
-	}
 }
 
 func TestShikimoriSkippedCasesWithoutHTTP(t *testing.T) {

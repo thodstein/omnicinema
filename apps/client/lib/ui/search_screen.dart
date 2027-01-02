@@ -19,6 +19,7 @@ import 'media_detail_screen.dart';
 import 'media_widgets.dart';
 import 'omni_components.dart';
 import 'theme.dart';
+import 'tv_keyboard.dart';
 
 // Адаптировано из donors/fladder/lib/screens/search/search_screen.dart и
 // donors/streamyfin/components/search/TVSearchPage.tsx (docs/11_OPEN_SOURCE_DONORS.md §10)
@@ -101,6 +102,8 @@ class _SearchScreenState extends State<SearchScreen> {
 
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode(debugLabel: 'search-field');
+  bool _tvKeyboardOpen = false;
+  bool _tvHardwareTyped = false;
 
   /// Root focus node of the screen: never focusable itself, tracks whether
   /// any interactive element of the screen owns the focus (used to restore
@@ -219,6 +222,9 @@ class _SearchScreenState extends State<SearchScreen> {
         if (mounted) _focusNode.requestFocus();
       });
     }
+    if (_tvKeyboardOpen && !_tvMode) {
+      _tvKeyboardOpen = false;
+    }
   }
 
   @override
@@ -246,6 +252,8 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   bool get _isKids => _kids || _computeKids();
+
+  bool get _tvMode => widget.tvHints ?? AppConfig.isTvVariant;
 
   List<({String value, String label})> get _categories =>
       _isKids ? _kidsCategories : _standardCategories;
@@ -371,13 +379,106 @@ class _SearchScreenState extends State<SearchScreen> {
     unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
   }
 
+  /// Opens the in-panel TV keyboard ([TvKeyboardPanel]). Only used in TV mode:
+  /// the search field is read-only there, so the system IME is never summoned.
+  void _openTvKeyboard() {
+    if (!_tvMode || _tvKeyboardOpen) return;
+    _hideKeyboard();
+    _tvHardwareTyped = false;
+    setState(() => _tvKeyboardOpen = true);
+  }
+
+  /// Closes the TV keyboard and returns focus to the search field. The typed
+  /// query is always preserved.
+  void _closeTvKeyboard() {
+    if (!_tvKeyboardOpen) return;
+    setState(() => _tvKeyboardOpen = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_focusNode.context != null) _focusNode.requestFocus();
+      // The PopScope canPop value was computed before focus settled on the
+      // field; rebuild once so the next system BACK is intercepted (clear or
+      // return to the field) instead of popping the screen on a D-Pad TV where
+      // there is no IME focus event to trigger another frame.
+      if (mounted) setState(() {});
+    });
+  }
+
+  void _setSearchText(String next) {
+    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    _onChanged(next);
+  }
+
+  void _appendSearchText(String text) {
+    if (text.isEmpty) return;
+    _setSearchText('${_controller.text}$text');
+  }
+
+  void _deleteLastSearchChar() {
+    final current = _controller.text;
+    if (current.isEmpty) return;
+    _setSearchText(current.characters.skipLast(1).toString());
+  }
+
+  bool _isPrintableCharacter(String? char) {
+    if (char == null || char.isEmpty) return false;
+    for (final rune in char.runes) {
+      if (rune < 0x20 || rune == 0x7F) return false;
+    }
+    return true;
+  }
+
+  void _onFieldTap() {
+    if (!_tvMode) return;
+    _openTvKeyboard();
+  }
+
+  void _onTvKeyChar(String char) {
+    if (!_tvMode) return;
+    _appendSearchText(char);
+  }
+
+  void _onTvKeyBackspace() {
+    if (!_tvMode) return;
+    _deleteLastSearchChar();
+  }
+
+  void _onTvKeyClear() {
+    if (!_tvMode) return;
+    _clearQuery();
+  }
+
+  void _onTvKeySubmit() {
+    if (!_tvMode) return;
+    _onSubmitted(_controller.text);
+    _closeTvKeyboard();
+  }
+
+  void _onTvKeyClose() {
+    _closeTvKeyboard();
+  }
+
   void _clear() {
+    _clearQuery();
+    if (!mounted) return;
+    if (_tvKeyboardOpen) {
+      _closeTvKeyboard();
+      return;
+    }
+    _focusNode.requestFocus();
+  }
+
+  void _clearQuery() {
     _debounceTimer?.cancel();
     _searchSeq++;
     _peopleSeq++;
     _personSeq++;
     _controller.clear();
     _completedQuery = '';
+    _tvHardwareTyped = false;
     setState(() {
       _draft = '';
       _activeQuery = '';
@@ -391,12 +492,13 @@ class _SearchScreenState extends State<SearchScreen> {
     if (widget.catalog.searchQuery.trim().isNotEmpty) {
       widget.catalog.clearSearch();
     }
-    if (mounted) _focusNode.requestFocus();
   }
 
   Future<void> _runSearch(String raw, {bool forceHistory = false}) async {
     _debounceTimer?.cancel();
-    final hadFocus = _rootFocusNode.hasFocus;
+    // While the TV keyboard owns the focus, content recovery must not race
+    // with closing the panel: closing explicitly restores focus to the field.
+    final hadFocus = _rootFocusNode.hasFocus && !_tvKeyboardOpen;
     final query = raw.trim();
     final seq = ++_searchSeq;
     if (query.isEmpty) {
@@ -619,6 +721,10 @@ class _SearchScreenState extends State<SearchScreen> {
   /// already focused and empty the event is ignored so the system can close
   /// the IME or leave the screen.
   KeyEventResult _handleBackKey() {
+    if (_tvKeyboardOpen) {
+      _closeTvKeyboard();
+      return KeyEventResult.handled;
+    }
     if (!_focusNode.hasFocus) {
       _focusNode.requestFocus();
       return KeyEventResult.handled;
@@ -634,7 +740,55 @@ class _SearchScreenState extends State<SearchScreen> {
   /// interactive element of the results below (result grid → people → category
   /// chips → discovery chips → retry). Returns ignored when nothing focusable
   /// exists below so the platform handles the key.
+  ///
+  /// In TV mode the field itself is read-only: OK/Enter opens the on-screen
+  /// [TvKeyboardPanel], while a hardware keyboard (USB/BT) keeps working when
+  /// the panel is closed — printable characters are appended, Backspace
+  /// deletes the last character and Enter submits the query.
   KeyEventResult _onFieldKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        _tvMode &&
+        _focusNode.hasFocus &&
+        !_tvKeyboardOpen) {
+      final key = event.logicalKey;
+      if (key == LogicalKeyboardKey.select) {
+        _openTvKeyboard();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.numpadEnter) {
+        // After typing on a hardware keyboard Enter submits the query; on an
+        // untouched field Enter (like OK) opens the on-screen keyboard.
+        if (_tvHardwareTyped && _controller.text.isNotEmpty) {
+          _onSubmitted(_controller.text);
+        } else {
+          _openTvKeyboard();
+        }
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.backspace) {
+        _tvHardwareTyped = true;
+        _deleteLastSearchChar();
+        return KeyEventResult.handled;
+      }
+      final isNavigation =
+          key == LogicalKeyboardKey.escape ||
+          key == LogicalKeyboardKey.goBack ||
+          key == LogicalKeyboardKey.browserBack ||
+          key == LogicalKeyboardKey.arrowDown ||
+          key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight ||
+          key == LogicalKeyboardKey.tab;
+      if (!isNavigation) {
+        final char = event.character;
+        if (_isPrintableCharacter(char)) {
+          _tvHardwareTyped = true;
+          _appendSearchText(char!);
+          return KeyEventResult.handled;
+        }
+      }
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
@@ -642,6 +796,7 @@ class _SearchScreenState extends State<SearchScreen> {
       return KeyEventResult.ignored;
     }
     if (!_focusNode.hasFocus) return KeyEventResult.ignored;
+    if (_tvKeyboardOpen) return KeyEventResult.ignored;
     if (!_focusFirstBelow()) return KeyEventResult.ignored;
     _hideKeyboard();
     return KeyEventResult.handled;
@@ -842,6 +997,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final tvMode = _tvMode;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
@@ -891,7 +1047,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             child: _buildSearchField(context),
                           ),
                         ),
-                        if (widget.tvHints ?? AppConfig.isTvVariant)
+                        if (tvMode)
                           SliverPadding(
                             padding: EdgeInsets.fromLTRB(
                               side,
@@ -903,7 +1059,27 @@ class _SearchScreenState extends State<SearchScreen> {
                               child: _buildTvHint(context),
                             ),
                           ),
-                        ..._buildContentSlivers(context, side, width),
+                        if (tvMode && _tvKeyboardOpen)
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              side,
+                              OmniSpacing.md,
+                              side,
+                              OmniSpacing.xl,
+                            ),
+                            sliver: SliverToBoxAdapter(
+                              child: TvKeyboardPanel(
+                                key: const ValueKey('tv-keyboard'),
+                                onChar: _onTvKeyChar,
+                                onBackspace: _onTvKeyBackspace,
+                                onClear: _onTvKeyClear,
+                                onSubmit: _onTvKeySubmit,
+                                onClose: _onTvKeyClose,
+                              ),
+                            ),
+                          )
+                        else
+                          ..._buildContentSlivers(context, side, width),
                       ],
                     );
                   },
@@ -917,9 +1093,14 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   bool get _shouldInterceptSystemBack {
+    if (_tvKeyboardOpen) return true;
+    // A filled field always consumes BACK to clear the query, wherever focus
+    // rests while the on-screen keyboard closes (the post-frame focus restore
+    // must never let a stray BACK pop the screen with text still typed).
+    if (_controller.text.isNotEmpty || _draft.trim().isNotEmpty) return true;
     if (!_rootFocusNode.hasFocus) return false;
     if (!_focusNode.hasFocus) return true;
-    return _controller.text.isNotEmpty || _draft.trim().isNotEmpty;
+    return false;
   }
 
   Widget _buildTitle(BuildContext context) {
@@ -960,30 +1141,36 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _buildSearchField(BuildContext context) {
+    final tvMode = _tvMode;
     final showClear = _draft.trim().isNotEmpty || _controller.text.isNotEmpty;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: _onFieldKey,
-      child: TextField(
-        key: const ValueKey('search-field'),
-        controller: _controller,
-        focusNode: _focusNode,
-        textInputAction: TextInputAction.search,
-        onChanged: _onChanged,
-        onSubmitted: _onSubmitted,
-        decoration: InputDecoration(
-          hintText: 'Фильмы, сериалы, люди…',
-          prefixIcon: const Icon(Icons.search),
-          border: const OutlineInputBorder(),
-          suffixIcon: showClear
-              ? IconButton(
-                  key: const ValueKey('search-clear-button'),
-                  tooltip: 'Очистить',
-                  icon: const Icon(Icons.close),
-                  onPressed: _clear,
-                )
-              : null,
+      child: ExcludeFocus(
+        excluding: tvMode && _tvKeyboardOpen,
+        child: TextField(
+          key: const ValueKey('search-field'),
+          controller: _controller,
+          focusNode: _focusNode,
+          readOnly: tvMode,
+          textInputAction: TextInputAction.search,
+          onChanged: _onChanged,
+          onSubmitted: _onSubmitted,
+          onTap: tvMode ? _onFieldTap : null,
+          decoration: InputDecoration(
+            hintText: 'Фильмы, сериалы, люди…',
+            prefixIcon: const Icon(Icons.search),
+            border: const OutlineInputBorder(),
+            suffixIcon: showClear
+                ? IconButton(
+                    key: const ValueKey('search-clear-button'),
+                    tooltip: 'Очистить',
+                    icon: const Icon(Icons.close),
+                    onPressed: _clear,
+                  )
+                : null,
+          ),
         ),
       ),
     );
@@ -992,7 +1179,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget _buildTvHint(BuildContext context) {
     final theme = Theme.of(context);
     return Text(
-      'Вниз — к результатам · OK — открыть · Назад — очистить/к поиску',
+      'OK — клавиатура · Вниз — к результатам · Назад — очистить/к поиску',
       key: const ValueKey('search-tv-hint'),
       maxLines: 2,
       overflow: TextOverflow.ellipsis,

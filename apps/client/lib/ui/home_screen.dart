@@ -20,8 +20,10 @@ import '../features/iptv/iptv_screen.dart';
 import '../features/localization/localization_clip_cache.dart';
 import '../features/localization/localization_controller.dart';
 import '../features/localization/localization_screen.dart';
+import '../features/player/media_kit_backend.dart';
 import '../features/player/mini_player_controller.dart';
-import '../features/player/playback_backend.dart' show formatPlaybackTime;
+import '../features/player/playback_backend.dart'
+    show PlaybackBackend, PlaybackBackendFactory, formatPlaybackTime;
 import '../features/player/player_controller.dart'
     show PlaybackRequest, PlayerController;
 import '../features/player/player_opener.dart';
@@ -37,6 +39,7 @@ import 'ambient_background.dart';
 import 'brand_mark.dart';
 import 'catalog_browse_screen.dart';
 import 'design_tokens.dart';
+import 'hero_trailer.dart';
 import 'layout_detector.dart';
 import 'library_screen.dart';
 import 'media_detail_screen.dart';
@@ -75,11 +78,32 @@ class HomeScreen extends StatefulWidget {
     this.playerOpener,
     this.miniPlayer,
     this.smartDownloads,
+    this.heroTrailerEnabled,
+    this.heroTrailerResolver,
+    this.heroTrailerBackendFactory,
+    this.isTvOverride,
   });
 
   final VoidCallback onOpenSettings;
   final PlaybackPreferencesStore? playbackPreferencesStore;
   final TranslationPreferencesStore? translationPreferencesStore;
+
+  /// Overrides `PlaybackPreferences.heroTrailerEnabled` for tests/DI; when
+  /// null the value is read from [playbackPreferencesStore] (or the platform
+  /// default when no store is wired).
+  final bool? heroTrailerEnabled;
+
+  /// Test/DI hook replacing the production `/catalog/videos` →
+  /// `/streams/resolve` hero trailer lookup.
+  final HeroTrailerResolver? heroTrailerResolver;
+
+  /// Test/DI hook replacing the production `MediaKitBackend(video: true)`
+  /// factory of the muted hero trailer preview.
+  final PlaybackBackendFactory? heroTrailerBackendFactory;
+
+  /// Overrides the TV / low-power build decision for tests; when null the
+  /// build variant decides ([AppConfig.isTvVariant]).
+  final bool? isTvOverride;
 
   /// Built-in VPN controller: while connected on desktop its sidecar proxy is
   /// propagated to active players and new playback sessions.
@@ -125,7 +149,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<WatchProgressData> _continueWatching = const [];
   List<Bookmark> _bookmarks = const [];
   List<Bookmark> _watchlist = const [];
@@ -148,11 +172,17 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _homeRetryTimer;
   bool _homeRetryScheduled = false;
   PlayerOpener? _ownOpener;
+  bool _heroTrailerPrefEnabled = false;
+  int _heroTrailerPrefSeq = 0;
+  HeroTrailerController? _heroTrailer;
 
   TvPreferencesController get _tvPrefs =>
       widget.tvPreferences ?? _ownedTvPrefs!;
 
   PlayerOpener get _opener => widget.playerOpener ?? _ownOpener!;
+
+  /// TV / low-power build decision (override for tests, variant otherwise).
+  bool get _isTv => widget.isTvOverride ?? AppConfig.isTvVariant;
 
   static const _seriesTypes = {'series', 'dorama', 'anime', 'ai_series'};
   static const _kidsCategories = <(String, String)>[
@@ -184,6 +214,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.catalogController?.addListener(_onCatalogChanged);
     widget.vpnController?.addListener(_onVpnChanged);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
@@ -191,6 +222,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _lastCatalogConnected = widget.catalogController?.connected ?? false;
     _buildOwnOpener();
     _bindTvPreferences();
+    unawaited(_loadHeroTrailerPref(notify: false));
     unawaited(_reloadLibrary());
   }
 
@@ -245,9 +277,133 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Loads `PlaybackPreferences.heroTrailerEnabled` without blocking Home.
+  ///
+  /// The initial value stays `false` until the store answers: an explicit
+  /// preference off must never be raced by a trailer starting on the first
+  /// frame. TV / low-power builds never start a trailer regardless of the
+  /// stored value (hard gate in [_syncHeroTrailer]).
+  Future<void> _loadHeroTrailerPref({bool notify = true}) async {
+    final override = widget.heroTrailerEnabled;
+    if (override != null) {
+      _applyHeroTrailerPref(override, notify: notify);
+      return;
+    }
+    final store = widget.playbackPreferencesStore;
+    if (store == null) {
+      _applyHeroTrailerPref(
+        PlaybackPreferences.defaultHeroTrailerEnabled(tvVariant: _isTv),
+        notify: notify,
+      );
+      return;
+    }
+    final seq = ++_heroTrailerPrefSeq;
+    bool enabled;
+    try {
+      final prefs = await store.load();
+      enabled = prefs.heroTrailerEnabled;
+    } catch (_) {
+      enabled = PlaybackPreferences.defaultHeroTrailerEnabled(tvVariant: _isTv);
+    }
+    if (!mounted || seq != _heroTrailerPrefSeq) return;
+    if (widget.heroTrailerEnabled != null) return;
+    _applyHeroTrailerPref(enabled, notify: true);
+  }
+
+  void _applyHeroTrailerPref(bool enabled, {bool notify = true}) {
+    final changed = _heroTrailerPrefEnabled != enabled;
+    _heroTrailerPrefEnabled = enabled;
+    _syncHeroTrailer();
+    if (notify && changed && mounted) setState(() {});
+  }
+
+  /// Creates or disposes the hero trailer controller following the preference,
+  /// connection state, profile and TV economy gates.
+  void _syncHeroTrailer() {
+    final catalog = widget.catalogController;
+    final allowed =
+        !_isTv &&
+        !OmniTheme.lowPower() &&
+        _heroTrailerPrefEnabled &&
+        catalog != null &&
+        catalog.connected &&
+        catalog.profileType != 'kids' &&
+        !_kidsMode;
+    final existing = _heroTrailer;
+    if (!allowed) {
+      if (existing != null) {
+        _heroTrailer = null;
+        existing.dispose();
+      }
+      return;
+    }
+    if (existing != null) return;
+    _heroTrailer = HeroTrailerController(
+      resolveTrailer: widget.heroTrailerResolver ?? _resolveHeroTrailerForCard,
+      createBackend:
+          widget.heroTrailerBackendFactory ?? _createHeroTrailerBackend,
+    );
+  }
+
+  Future<HeroTrailerData?> _resolveHeroTrailerForCard(MediaCard card) {
+    final catalog = widget.catalogController;
+    final localization = widget.localizationController;
+    if (catalog == null || localization == null) {
+      return Future<HeroTrailerData?>.value();
+    }
+    return resolveCatalogHeroTrailer(
+      catalog: catalog,
+      settings: localization.settings,
+      card: card,
+    );
+  }
+
+  PlaybackBackend _createHeroTrailerBackend() => MediaKitBackend(video: true);
+
+  void _disposeHeroTrailer() {
+    final existing = _heroTrailer;
+    _heroTrailer = null;
+    existing?.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        unawaited(_heroTrailer?.resume() ?? Future<void>.value());
+        unawaited(_loadHeroTrailerPref());
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        unawaited(_heroTrailer?.pause() ?? Future<void>.value());
+    }
+  }
+
   @override
   void didUpdateWidget(covariant HomeScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final heroTrailerConfigChanged =
+        oldWidget.heroTrailerEnabled != widget.heroTrailerEnabled ||
+        oldWidget.heroTrailerResolver != widget.heroTrailerResolver ||
+        oldWidget.heroTrailerBackendFactory !=
+            widget.heroTrailerBackendFactory ||
+        oldWidget.isTvOverride != widget.isTvOverride ||
+        oldWidget.catalogController != widget.catalogController ||
+        oldWidget.localizationController != widget.localizationController ||
+        oldWidget.playbackPreferencesStore != widget.playbackPreferencesStore ||
+        oldWidget.profiles != widget.profiles;
+    if (heroTrailerConfigChanged) {
+      _disposeHeroTrailer();
+      _heroTrailerPrefSeq++;
+      unawaited(_loadHeroTrailerPref(notify: false));
+    } else if (widget.playbackPreferencesStore != null &&
+        widget.heroTrailerEnabled == null) {
+      // AppShell rebuilds the tab widgets when switching tabs: re-reading the
+      // store picks up a hero trailer switch changed in Settings without an
+      // app restart (asynchronously, outside this build pass).
+      unawaited(_loadHeroTrailerPref(notify: false));
+    }
     if (oldWidget.catalogController != widget.catalogController) {
       oldWidget.catalogController?.removeListener(_onCatalogChanged);
       widget.catalogController?.addListener(_onCatalogChanged);
@@ -289,12 +445,15 @@ class _HomeScreenState extends State<HomeScreen> {
     _similarLoadSeq++;
     _homeRetryTimer?.cancel();
     _homeRetryTimer = null;
+    _heroTrailerPrefSeq++;
+    WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     widget.catalogController?.removeListener(_onCatalogChanged);
     widget.vpnController?.removeListener(_onVpnChanged);
     widget.tvPreferences?.removeListener(_onTvPrefsChanged);
     _ownedTvPrefs?.removeListener(_onTvPrefsChanged);
     _ownedTvPrefs?.dispose();
+    _disposeHeroTrailer();
     _hiddenVaultTimer?.cancel();
     _iptv?.dispose();
     super.dispose();
@@ -384,6 +543,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _resetBecauseYouWatched();
       }
     }
+    _syncHeroTrailer();
     _scheduleHomeRetryIfEmpty(catalog);
     _requestCatalogRebuild();
   }
@@ -1475,7 +1635,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (featured.isEmpty) return null;
     final index = _heroIndex.clamp(0, featured.length - 1);
     final library = widget.library;
-    final isTv = AppConfig.isTvVariant;
+    final isTv = _isTv;
     return KeyedSubtree(
       key: const ValueKey('hero-banner'),
       child: SpotlightHero(
@@ -1484,8 +1644,8 @@ class _HomeScreenState extends State<HomeScreen> {
         onIndexChanged: (value) {
           if (mounted) setState(() => _heroIndex = value);
         },
-        onPlay: (card) => _openCard(card),
-        onDetails: (card) => _openCard(card),
+        onPlay: _openHeroCard,
+        onDetails: _openHeroCard,
         onBookmark: library == null ? null : _toggleHeroBookmark,
         isBookmarked: library == null
             ? null
@@ -1494,8 +1654,22 @@ class _HomeScreenState extends State<HomeScreen> {
         // Ken Burns/fade churn) and the primary action owns the initial focus.
         autoAdvanceEnabled: !isTv,
         autofocusPrimaryAction: isTv,
+        tvOptimized: isTv,
+        trailer: _heroTrailer,
       ),
     );
+  }
+
+  /// Pauses the muted hero trailer while the title detail screen sits on top
+  /// of Home and resumes it when the user returns.
+  Future<void> _openHeroCard(MediaCard card) async {
+    final trailer = _heroTrailer;
+    if (trailer != null) await trailer.pause();
+    try {
+      await _openCard(card);
+    } finally {
+      if (mounted) await _heroTrailer?.resume();
+    }
   }
 
   Future<void> _toggleHeroBookmark(MediaCard card) async {

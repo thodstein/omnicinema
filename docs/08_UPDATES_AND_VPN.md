@@ -24,8 +24,10 @@
   потребует ротации публичного ключа в сборке). Поле `channel` (`beta` для сборок main `build-<N>` и их зеркала
   `auto-latest`, `stable` для тегов `v*`) позволяет выбирать канал в настройках: «Бета (сборки main)» по умолчанию
   принимает beta+stable, «Стабильные релизы» — только stable.
-- **Все версии приложения.** Android Mobile (universal APK), Android TV (Leanback APK), Windows x64 (zip), Web/PWA
-  (кнопка открывает ссылку на скачивание в новой вкладке и предлагает обновить файлы PWA).
+- **Все версии приложения.** Android Mobile (universal APK), Android TV (Leanback APK), Windows x64 (установщик
+  `OmniCinemaSetup-<version>.exe`, при его отсутствии — portable zip), Linux x64 (tar.gz — обновление вручную),
+  Web/PWA (кнопка открывает ссылку на скачивание в новой вкладке и предлагает обновить файлы PWA), PWA-оболочки
+  Tizen (`.wgt`) и LG webOS (`.ipk`) — см. `docs/13_TV_PWA_TIZEN_WEBOS.md`.
 
 ### 1.2 Формат `omnicinema_update.json`
 
@@ -119,10 +121,15 @@
     Если пользователь не разрешил установку из OmniCinema (`INSTALL_PERMISSION_REQUIRED`) или установщик вернул
     ошибку, показывается русское сообщение с путём исправления — **без** скрытого открытия браузера; ссылка на
     скачивание используется только как fallback при отсутствии нативного канала.
-  - **Windows:** приложение скачивает zip, пишет `apply-update.ps1` и запускает его отдельным процессом: скрипт ждёт
-    завершения `omnicinema.exe` (`WaitForExit`), распаковывает архив (`Expand-Archive -Force`) в staging, копирует
-    файлы поверх каталога установки, перезапускает `omnicinema.exe` и пишет `update.log` при сбое. Приложение после
-    успешного запуска скрипта завершается, чтобы файлы не были заблокированы. **Linux/macOS:** файл сохраняется в
+  - **Windows:** если в манифесте есть ассет `windows_installer` (`OmniCinemaSetup-<version>.exe`, Inno Setup),
+    приложение скачивает его потоково с проверкой SHA-256 и запускает с флагами
+    `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-` (установка поверх `%LOCALAPPDATA%\Programs\OmniCinema`,
+    ярлык меню Пуск, опционально рабочий стол/автозапуск, ассоциация `omnicinema://`, деинсталлятор). При успехе
+    приложение завершается; при ошибке скачивания/хэша установщик не запускается, при ошибке запуска/ненулевом коде
+    выхода показывается русская ошибка с кодом. Если ассета `windows_installer` нет (старые манифесты) или запуск
+    установщика невозможен — fallback на прежний zip-поток: `apply-update.ps1` ждёт завершения `omnicinema.exe`
+    (`WaitForExit`), распаковывает архив (`Expand-Archive -Force`) в staging, копирует файлы поверх каталога
+    установки, перезапускает `omnicinema.exe` и пишет `update.log` при сбое. **Linux/macOS:** файл сохраняется в
     «Загрузки»/temp и открывается Проводником.
   - **Web/PWA:** открывается ссылка на скачивание в новой вкладке.
 - `UpdateController` — состояния: `idle → checking → available | upToDate | error`; `available → downloading → done |
@@ -151,10 +158,13 @@ error`; прогресс в процентах; русские сообщени�
 - Job'ы: `meta` (версия из pubspec, монотонный `build = pub_build + номер запуска − 1` и `update_build = build + 5000`),
   `guards` (Rust guard CLI, синтаксис плагинов, prettier), `hub` (gofmt, go vet, go test, `docker build backend`),
   `client-test` (dart format, flutter analyze/test), `android` (split APK с `--build-number=APP_BUILD` + universal и TV
-  APK с `--build-number=UPDATE_BUILD`, проверка подписи `apksigner` + `oc-guard apk-signing`), `windows` (zip, сборка с
-  `UPDATE_BUILD`), `web` (PWA zip с локальным CanvasKit, `UPDATE_BUILD`), `publish` (новый релиз `build-<N>` + алиас
-  `auto-latest` + `omnicinema_update.json` с `--build UPDATE_BUILD --build-seq APP_BUILD` + `SHA256SUMS.txt` + ветка
-  `updates` + purge jsDelivr + очистка старых `build-*`).
+  APK с `--build-number=UPDATE_BUILD`, проверка подписи `apksigner` + `oc-guard apk-signing`), `windows` (zip +
+  Inno Setup установщик `OmniCinemaSetup-<version>.exe` из `windows/installer/omnicinema.iss`, сборка с
+  `UPDATE_BUILD`), `linux` (Flutter Linux release + встроенный Go Hub + TorrServer/PocketBase (pinned SHA-256) →
+  `OmniCinema-linux-x64.tar.gz`), `web` (PWA zip с локальным CanvasKit + Tizen `.wgt` и webOS `.ipk` через
+  `scripts/package_tv_pwa.sh`, `UPDATE_BUILD`), `publish` (новый релиз `build-<N>` + алиас `auto-latest` +
+  `omnicinema_update.json` с `--build UPDATE_BUILD --build-seq APP_BUILD` + `SHA256SUMS.txt` + ветка `updates` +
+  purge jsDelivr + очистка старых `build-*`).
 - Версия берётся из `apps/client/pubspec.yaml`; номер сборки монотонно растёт с каждым запуском, поэтому установленное
   приложение видит новые сборки как обновление.
 
@@ -232,8 +242,15 @@ fps=60}]`), поэтому переключение 23.976/24/25/30/50 Гц на
   arm64-устройстве и опциональный генератор конфигов NahemVPN (см. `docs/10_BACKLOG.md`).
 - **Безопасность (M7.2 — сделано):** профиль sing-box содержит ключи/UUID и хранится в защищённом хранилище ОС
   (`flutter_secure_storage`: Android Keystore / Windows DPAPI, ключ `vpn.singbox_config`, `SecureVpnConfigStore`);
-  конфигурация не логируется; в `summary` попадают только теги outbounds; при необходимости — kill-switch/только-туннель
-  через `disallow`/`includePackage`.
+  конфигурация не логируется; в `summary` попадают только теги outbounds.
+- **Kill-switch (2026-01-02 — сделано для Android):** настройка «Kill-switch VPN» (`PlaybackPreferences.killSwitchEnabled`,
+  по умолчанию вкл.; `VpnBridge.getKillSwitch/setKillSwitch`, `vpn_kill_switch` в SharedPreferences; `VpnController.setKillSwitch`).
+  `OmniVpnService` при обрыве/отзыве (`onRevoke`), ошибке запуска sing-box или `serviceStop` поднимает блокирующий
+  TUN-интерфейс (`10.255.255.1/32` + `fd00:255:255::1/128`, маршруты `0.0.0.0/0` и `::/0`, без DNS/исключений),
+  состояние `blocked` с текстом «VPN отключён — сеть заблокирована до переподключения»; если `establish()` недоступен
+  (отозвано разрешение/другой VPN) — уведомление и остановка сервиса. Явное отключение пользователем снимает блок.
+  На Desktop (sing-box sidecar) системный прокси очищается при сбое/дисконнекте, но OS-level firewall без драйвера
+  недоступен — `killSwitchSupported=false`; на armeabi-v7a/API<29 (libbox только arm64-v8a) — `unsupported`.
 - **Генератор конфигураций NahemVPN (M7.6 — сделано 2026-12-29):** `apps/client/lib/features/vpn/vpn_warp.dart`
   (X25519, `POST https://api.cloudflareclient.com/v0a5641/reg`, ретраи 429/5xx/сеть, разбор `reserved`/IPv4/IPv6,
   AmneziaWG-пресет, UDP-probe endpoint), `vpn_worker.dart` (Cloudflare VLESS Worker: UUID/домен/ProxyIP, WS/TLS,

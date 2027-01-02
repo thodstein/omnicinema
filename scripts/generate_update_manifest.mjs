@@ -37,6 +37,35 @@ const ASSET_FILES = [
   ["web", "OmniCinema-web-pwa.zip"],
 ];
 
+// Optional Windows Inno Setup installer (`OmniCinemaSetup-<version>.exe`).
+// Published under the extra asset key `windows_installer`; the portable
+// `windows` zip stays in the manifest so older clients keep working.
+const WINDOWS_INSTALLER_KEY = "windows_installer";
+const WINDOWS_INSTALLER_PATTERN = /^OmniCinemaSetup-.*\.exe$/;
+
+function findWindowsInstaller(distDir, manifestVersion) {
+  let names;
+  try {
+    names = readdirSync(distDir);
+  } catch {
+    return null;
+  }
+  const candidates = names
+    .filter((name) => WINDOWS_INSTALLER_PATTERN.test(name))
+    .filter((name) => {
+      try {
+        return statSync(join(distDir, name)).isFile();
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+  if (candidates.length === 0) return null;
+  const exact = `OmniCinemaSetup-${manifestVersion}.exe`;
+  if (candidates.includes(exact)) return exact;
+  return candidates[0];
+}
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
@@ -120,7 +149,12 @@ const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex");
 
 const assets = {};
 const checksumLines = [];
-for (const [key, fileName] of ASSET_FILES) {
+const assetEntries = [...ASSET_FILES];
+const windowsInstaller = findWindowsInstaller(dist, version);
+if (windowsInstaller) {
+  assetEntries.push([WINDOWS_INSTALLER_KEY, windowsInstaller]);
+}
+for (const [key, fileName] of assetEntries) {
   const filePath = join(dist, fileName);
   if (!existsSync(filePath)) continue;
   const data = readFileSync(filePath);
@@ -139,7 +173,7 @@ for (const [key, fileName] of ASSET_FILES) {
 
 if (Object.keys(assets).length === 0) {
   console.error(
-    `generate_update_manifest: в ${dist} нет ни одного известного артефакта (${ASSET_FILES.map(([, f]) => f).join(", ")})`,
+    `generate_update_manifest: в ${dist} нет ни одного известного артефакта (${ASSET_FILES.map(([, f]) => f).join(", ")}, OmniCinemaSetup-*.exe)`,
   );
   process.exit(1);
 }

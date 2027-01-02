@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../api/hub_models.dart';
+import '../../api/omni_hub_client.dart';
 import '../localization/localization_controller.dart';
 import '../player/player_controller.dart';
 import 'iptv_api.dart';
@@ -27,10 +30,20 @@ class IptvController extends ChangeNotifier {
   static const int maxReminders = 100;
   static const Duration reminderRetention = Duration(days: 1);
 
+  /// Honest fallback shown when the Hub AceStream start endpoint fails without
+  /// a specific server message (503/400 messages are shown verbatim).
+  static const String aceStreamFallbackMessage = 'AceStream недоступен';
+
+  /// Server message used by the Hub when the AceStream engine is not running.
+  static const String aceStreamUnavailableMessage =
+      'AceStream недоступен: движок не запущен или не отвечает';
+
   List<IptvChannel> channels = const [];
   bool loading = false;
   bool initialized = false;
   String? error;
+  bool aceStreamStarting = false;
+  String? aceStreamError;
   String selectedGroup = '';
   String query = '';
   bool favoritesOnly = false;
@@ -337,8 +350,141 @@ class IptvController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Builds a playback request: live playback uses all mirrors in priority
-  /// order (failover), catch-up playback uses the archive template URL.
+  /// Searches EPG programmes on the Hub (`GET /iptv/programs/search`).
+  ///
+  /// Empty queries return an empty list without a network request. Transport
+  /// failures are mapped to [HubApiException] with a Russian message so the
+  /// search UI can show an honest error state with retry.
+  Future<List<ProgramHit>> searchPrograms(
+    String query, {
+    int limit = 30,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty) return const <ProgramHit>[];
+    if (!hub.settings.hasConnection) {
+      throw HubApiException('Сначала настройте подключение к Hub');
+    }
+    try {
+      return await api.searchPrograms(hub.settings, q, limit: limit);
+    } on HubApiException {
+      rethrow;
+    } on IptvApiException catch (e) {
+      throw HubApiException(e.message, statusCode: e.statusCode);
+    } on TimeoutException {
+      throw HubApiException('Hub не ответил вовремя');
+    } catch (_) {
+      throw HubApiException('Не удалось выполнить поиск по программам');
+    }
+  }
+
+  /// Asks the Hub to start an AceStream session for [contentId]
+  /// (`POST /iptv/acestream/start`).
+  ///
+  /// Returns the playback URL on success or `null` on failure; after a failure
+  /// [aceStreamError] holds the user-facing Russian message (server message
+  /// for 400/503, generic «AceStream недоступен» otherwise). Listeners are
+  /// notified when the request starts and when it finishes.
+  Future<String?> startAceStream(String contentId) async {
+    final id = contentId.trim();
+    if (id.isEmpty) {
+      aceStreamError = aceStreamFallbackMessage;
+      notifyListeners();
+      return null;
+    }
+    if (aceStreamStarting) return null;
+    aceStreamStarting = true;
+    aceStreamError = null;
+    notifyListeners();
+    try {
+      if (!hub.settings.hasConnection) {
+        aceStreamError = 'Сначала настройте подключение к Hub';
+        return null;
+      }
+      final url = (await api.startAceStream(hub.settings, id)).trim();
+      if (url.isEmpty) {
+        aceStreamError = aceStreamFallbackMessage;
+        return null;
+      }
+      aceStreamError = null;
+      return url;
+    } on HubApiException catch (e) {
+      aceStreamError = _aceStreamErrorText(e.message, e.statusCode);
+      return null;
+    } on IptvApiException catch (e) {
+      aceStreamError = _aceStreamErrorText(e.message, e.statusCode);
+      return null;
+    } catch (_) {
+      aceStreamError = aceStreamFallbackMessage;
+      return null;
+    } finally {
+      aceStreamStarting = false;
+      notifyListeners();
+    }
+  }
+
+  static String _aceStreamErrorText(String message, int statusCode) {
+    final trimmed = message.trim();
+    if (statusCode == 400 || statusCode == 503) {
+      return trimmed.isEmpty ? aceStreamFallbackMessage : trimmed;
+    }
+    if (statusCode == 502 &&
+        trimmed.isNotEmpty &&
+        trimmed.toLowerCase().contains('acestream')) {
+      return trimmed;
+    }
+    return aceStreamFallbackMessage;
+  }
+
+  /// Builds a playback request for an AceStream channel via the play URL
+  /// returned by the Hub (`sourceType` is `hls` for `.m3u8` URLs, else
+  /// `http`).
+  PlaybackRequest buildAceStreamPlaybackRequest(
+    IptvChannel channel,
+    String playUrl,
+  ) {
+    final trimmed = playUrl.trim();
+    final sourceType = trimmed.toLowerCase().contains('.m3u8') ? 'hls' : 'http';
+    return PlaybackRequest(
+      card: MediaCard(
+        id: 'iptv:${channel.id}',
+        mediaType: 'iptv',
+        category: 'iptv',
+        title: channel.name,
+        posterUrl: channel.logo,
+      ),
+      sources: <PlayableSource>[
+        PlayableSource(
+          sourceId: 'iptv:${channel.id}:acestream',
+          providerName: 'AceStream',
+          sourceType: sourceType,
+          title: '${channel.name} (AceStream)',
+          quality: 'IPTV',
+          playUrl: trimmed,
+        ),
+      ],
+      saveHistory: false,
+      autoLocalize: false,
+    );
+  }
+
+  /// Starts an AceStream session for [channel] and returns a playable request,
+  /// or `null` on failure (see [aceStreamError]).
+  Future<PlaybackRequest?> startAceStreamPlayback(IptvChannel channel) async {
+    final contentId = channel.aceStreamContentId;
+    if (contentId.isEmpty) {
+      aceStreamError = aceStreamFallbackMessage;
+      notifyListeners();
+      return null;
+    }
+    final playUrl = await startAceStream(contentId);
+    if (playUrl == null) return null;
+    return buildAceStreamPlaybackRequest(channel, playUrl);
+  }
+
+  /// Builds a playback request: live playback uses all HTTP/UDP/RTP mirrors in
+  /// priority order (failover), catch-up playback uses the archive template
+  /// URL. `acestream://` mirrors are not direct player URLs — they are resolved
+  /// through [startAceStreamPlayback].
   PlaybackRequest buildPlaybackRequest(
     IptvChannel channel, {
     IptvProgram? catchupProgram,
@@ -362,8 +508,11 @@ class IptvController extends ChangeNotifier {
       }
     }
     if (sources.isEmpty) {
+      var playableIndex = 0;
       for (var i = 0; i < channel.streams.length; i++) {
         final mirror = channel.streams[i];
+        if (!IptvChannel.isPlayableMirrorUrl(mirror.url)) continue;
+        playableIndex++;
         sources.add(
           PlayableSource(
             sourceId: 'iptv:${channel.id}:$i',
@@ -371,7 +520,7 @@ class IptvController extends ChangeNotifier {
                 ? 'IPTV'
                 : mirror.source.trim(),
             sourceType: 'iptv',
-            title: '${channel.name} (зеркало ${i + 1})',
+            title: '${channel.name} (зеркало $playableIndex)',
             quality: 'IPTV',
             playUrl: mirror.url,
             headers: mirror.headers,

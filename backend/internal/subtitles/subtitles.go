@@ -563,14 +563,44 @@ var languageMap = map[string]string{
 	"lit": "lt", "lav": "lv", "est": "et", "fas": "fa", "per": "fa", "ind": "id", "vie": "vi",
 	"tha": "th", "cat": "ca", "glg": "gl", "eus": "eu", "sqi": "sq", "alb": "sq", "mkd": "mk",
 	"isl": "is", "ice": "is", "lat": "la", "kat": "ka", "geo": "ka", "hye": "hy", "arm": "hy",
+	"aze": "az", "ben": "bn", "msa": "ms", "may": "ms", "afr": "af", "bel": "be", "kaz": "kk",
+	"uzb": "uz", "tam": "ta", "tel": "te", "mar": "mr", "urd": "ur", "swa": "sw", "amh": "am",
+	"tgl": "tl", "fil": "tl", "cnr": "sr", "mya": "my", "bur": "my", "khm": "km", "lao": "lo",
+	"nep": "ne", "sin": "si", "pus": "ps", "kur": "ku", "tuk": "tk", "tat": "tt", "bak": "ba",
 }
 
-// NormalizeLanguage canonicalizes ISO 639-1/2 codes and locale tags to a short
-// language code ("eng", "en-US" -> "en").
+// languageNameMap maps English language names (as returned by providers like
+// Subvault/Addic7ed or embedded in ZIP/file names) to short ISO 639-1 codes.
+var languageNameMap = map[string]string{
+	"russian": "ru", "english": "en", "ukrainian": "uk", "german": "de", "french": "fr",
+	"spanish": "es", "italian": "it", "portuguese": "pt", "polish": "pl", "czech": "cs",
+	"slovak": "sk", "slovenian": "sl", "dutch": "nl", "swedish": "sv", "norwegian": "no",
+	"danish": "da", "finnish": "fi", "greek": "el", "turkish": "tr", "arabic": "ar",
+	"hebrew": "he", "hindi": "hi", "japanese": "ja", "korean": "ko", "chinese": "zh",
+	"chinese (simplified)": "zh", "chinese (traditional)": "zh", "romanian": "ro",
+	"bulgarian": "bg", "serbian": "sr", "serbian (cyrillic)": "sr", "serbian (latin)": "sr",
+	"croatian": "hr", "bosnian": "bs", "hungarian": "hu", "lithuanian": "lt", "latvian": "lv",
+	"estonian": "et", "persian": "fa", "farsi": "fa", "farsi/persian": "fa", "indonesian": "id",
+	"vietnamese": "vi", "thai": "th", "catalan": "ca", "català": "ca", "galician": "gl",
+	"galego": "gl", "basque": "eu", "euskera": "eu", "albanian": "sq", "macedonian": "mk",
+	"icelandic": "is", "latin": "la", "georgian": "ka", "armenian": "hy", "azerbaijani": "az",
+	"bengali": "bn", "malay": "ms", "afrikaans": "af", "belarusian": "be", "kazakh": "kk",
+	"uzbek": "uz", "tamil": "ta", "telugu": "te", "marathi": "mr", "urdu": "ur", "swahili": "sw",
+	"amharic": "am", "tagalog": "tl", "filipino": "tl", "burmese": "my", "khmer": "km",
+	"lao": "lo", "nepali": "ne", "sinhala": "si", "pashto": "ps", "kurdish": "ku",
+	"portuguese (brazilian)": "pt", "brazilian": "pt", "brazillian portuguese": "pt",
+}
+
+// NormalizeLanguage canonicalizes ISO 639-1/2 codes, common English language
+// names and locale tags to a short language code ("eng", "en-US", "English" ->
+// "en", "rus" -> "ru", "pob" -> "pt").
 func NormalizeLanguage(raw string) string {
 	value := strings.ToLower(strings.TrimSpace(raw))
 	if value == "" {
 		return ""
+	}
+	if mapped, ok := languageNameMap[value]; ok {
+		return mapped
 	}
 	value = strings.ReplaceAll(value, "_", "-")
 	if idx := strings.IndexByte(value, '-'); idx > 0 {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, rootBundle;
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/hub_models.dart';
@@ -27,8 +28,10 @@ import '../vpn/vpn_controller.dart';
 import '../vpn/vpn_generator_controller.dart';
 import '../vpn/vpn_generator_screen.dart';
 import '../vpn/vpn_models.dart';
+import 'backup_service.dart';
 import 'playback_preferences.dart';
 import 'translation_preferences.dart';
+import 'tv_preferences.dart';
 
 /// Settings hub: explicit-button updates, built-in VPN, account/sync,
 /// appearance, playback/subtitles, TV behaviour and app info.
@@ -36,7 +39,7 @@ import 'translation_preferences.dart';
 /// Visual layout: "Aurora" obsidian ambient backdrop, a centered column
 /// (max 1100 px) of glass cards grouped into titled sections, pill switches
 /// and sliders, and D-Pad friendly focus order.
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.updateController,
@@ -73,30 +76,49 @@ class SettingsScreen extends StatelessWidget {
   final Future<ScrobbleStatus> Function()? scrobbleStatusLoader;
 
   @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  /// Bumped after a settings backup import so cards that loaded their state
+  /// earlier (playback, realtime sync, VPN kill-switch) re-read the store.
+  final ValueNotifier<int> _reloadRevision = ValueNotifier<int>(0);
+
+  @override
+  void dispose() {
+    _reloadRevision.dispose();
+    super.dispose();
+  }
+
+  void _notifyImported() {
+    _reloadRevision.value++;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (kidsMode && profileController != null) {
+    if (widget.kidsMode && widget.profileController != null) {
       return _buildKidsSettings(context);
     }
     return AnimatedBuilder(
       animation: Listenable.merge([
-        updateController,
-        vpnController,
-        accountController,
-        ?localizationController,
-        ?profileController,
+        widget.updateController,
+        widget.vpnController,
+        widget.accountController,
+        ?widget.localizationController,
+        ?widget.profileController,
       ]),
       builder: (context, _) {
         return _SettingsScaffold(
           children: [
             const _SettingsHeader(),
-            if (profileController != null)
+            if (widget.profileController != null)
               _SettingsSection(
                 title: 'Профиль и доступ',
                 subtitle: 'PIN, детский режим и защита контента',
                 children: [
                   _ProfilesCard(
                     key: const ValueKey('settings-card-profiles'),
-                    controller: profileController!,
+                    controller: widget.profileController!,
                   ),
                 ],
               ),
@@ -106,7 +128,7 @@ class SettingsScreen extends StatelessWidget {
               children: [
                 _UpdatesCard(
                   key: const ValueKey('settings-card-updates'),
-                  controller: updateController,
+                  controller: widget.updateController,
                 ),
               ],
             ),
@@ -116,19 +138,28 @@ class SettingsScreen extends StatelessWidget {
               children: [
                 _VpnCard(
                   key: const ValueKey('settings-card-vpn'),
-                  controller: vpnController,
-                  generatorControllerFactory: vpnGeneratorControllerFactory,
+                  controller: widget.vpnController,
+                  generatorControllerFactory:
+                      widget.vpnGeneratorControllerFactory,
+                ),
+                _PlaybackToggleCard(
+                  key: const ValueKey('settings-card-kill-switch'),
+                  kind: _PlaybackToggleKind.killSwitch,
+                  store: widget.playbackPreferencesStore,
+                  reloadSignal: _reloadRevision,
+                  onChanged: (value) =>
+                      unawaited(widget.vpnController.setKillSwitch(value)),
                 ),
               ],
             ),
-            if (localizationController != null)
+            if (widget.localizationController != null)
               _SettingsSection(
                 title: 'Локализация',
                 subtitle: 'Субтитры и голос на русском',
                 children: [
                   _LocalizationCard(
                     key: const ValueKey('settings-card-localization'),
-                    controller: localizationController!,
+                    controller: widget.localizationController!,
                   ),
                 ],
               ),
@@ -136,20 +167,33 @@ class SettingsScreen extends StatelessWidget {
               title: 'Синхронизация',
               subtitle: 'PocketBase, история и настройки между устройствами',
               children: [
+                _PlaybackToggleCard(
+                  key: const ValueKey('settings-card-realtime-sync'),
+                  kind: _PlaybackToggleKind.realtimeSync,
+                  store: widget.playbackPreferencesStore,
+                  reloadSignal: _reloadRevision,
+                  onChanged: widget.accountController.setRealtimeEnabled,
+                ),
                 AccountCard(
                   key: const ValueKey('settings-card-account'),
-                  controller: accountController,
+                  controller: widget.accountController,
+                ),
+                _BackupCard(
+                  key: const ValueKey('settings-card-backup'),
+                  playbackStore: widget.playbackPreferencesStore,
+                  translationStore: widget.translationPreferencesStore,
+                  onImported: _notifyImported,
                 ),
               ],
             ),
-            if (themeController != null)
+            if (widget.themeController != null)
               _SettingsSection(
                 title: 'Оформление',
                 subtitle: 'Тема интерфейса и акцентная палитра',
                 children: [
                   _AppearanceCard(
                     key: const ValueKey('settings-card-appearance'),
-                    controller: themeController!,
+                    controller: widget.themeController!,
                   ),
                 ],
               ),
@@ -159,7 +203,7 @@ class SettingsScreen extends StatelessWidget {
               children: [
                 _TranslationPreferencesCard(
                   key: const ValueKey('settings-card-translation'),
-                  store: translationPreferencesStore,
+                  store: widget.translationPreferencesStore,
                 ),
               ],
             ),
@@ -169,8 +213,9 @@ class SettingsScreen extends StatelessWidget {
               children: [
                 _PlaybackPreferencesCard(
                   key: const ValueKey('settings-card-playback'),
-                  store: playbackPreferencesStore,
-                  scrobbleStatusLoader: scrobbleStatusLoader,
+                  store: widget.playbackPreferencesStore,
+                  scrobbleStatusLoader: widget.scrobbleStatusLoader,
+                  reloadSignal: _reloadRevision,
                 ),
               ],
             ),
@@ -185,7 +230,7 @@ class SettingsScreen extends StatelessWidget {
               children: [
                 _AboutCard(
                   key: const ValueKey('settings-card-about'),
-                  version: updateController.service.currentVersion,
+                  version: widget.updateController.service.currentVersion,
                 ),
               ],
             ),
@@ -261,13 +306,14 @@ class SettingsScreen extends StatelessWidget {
               FilledButton.icon(
                 key: const ValueKey('kids-exit-button'),
                 onPressed: () =>
-                    showExitKidsDialog(context, profileController!),
+                    showExitKidsDialog(context, widget.profileController!),
                 icon: const Icon(Icons.lock_open),
                 label: const Text('Выйти из детского режима'),
               ),
               const SizedBox(height: OmniSpacing.sm),
               OutlinedButton.icon(
-                onPressed: () => showSetPinDialog(context, profileController!),
+                onPressed: () =>
+                    showSetPinDialog(context, widget.profileController!),
                 icon: const Icon(Icons.password),
                 label: const Text('Изменить PIN'),
               ),
@@ -275,7 +321,7 @@ class SettingsScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: OmniSpacing.lg),
-        _AboutCard(version: updateController.service.currentVersion),
+        _AboutCard(version: widget.updateController.service.currentVersion),
       ],
     );
   }
@@ -845,10 +891,14 @@ class _PlaybackPreferencesCard extends StatefulWidget {
     super.key,
     this.store,
     this.scrobbleStatusLoader,
+    this.reloadSignal,
   });
 
   final PlaybackPreferencesStore? store;
   final Future<ScrobbleStatus> Function()? scrobbleStatusLoader;
+
+  /// Optional signal (e.g. after a backup import) that re-reads the store.
+  final Listenable? reloadSignal;
 
   @override
   State<_PlaybackPreferencesCard> createState() =>
@@ -879,11 +929,41 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   VideoDecoderMode _decoderMode = VideoDecoderMode.auto;
   bool _lowMemoryMode = false;
   int _posterCacheLimitMb = PlaybackPreferences.defaultPosterCacheLimitMb;
+  bool _heroTrailerEnabled = true;
+  bool _hdrToneMapping = true;
+  bool _dualSubtitlesEnabled = false;
+  String _audioDevice = '';
+  bool _speedMonitorEnabled = true;
+  int _networkSpeedThresholdKbps =
+      PlaybackPreferences.defaultNetworkSpeedThresholdKbps;
+  bool _autoSwitchOnSlow = false;
+  List<String> _sponsorBlockCategories =
+      PlaybackPreferences.defaultSponsorBlockCategories;
   bool _loading = true;
   bool _saving = false;
   ScrobbleStatus? _scrobbleStatus;
   bool _scrobbleLoading = false;
   bool _scrobbleError = false;
+
+  /// Network speed threshold step in the UI slider (Kbit/s).
+  static const int _speedThresholdStepKbps = 64;
+  static final int _speedThresholdDivisions =
+      ((PlaybackPreferences.maxNetworkSpeedThresholdKbps -
+                  PlaybackPreferences.minNetworkSpeedThresholdKbps) /
+              _speedThresholdStepKbps)
+          .round();
+
+  static const Map<String, String> _sponsorBlockLabels = <String, String>{
+    'sponsor': 'Спонсор',
+    'selfpromo': 'Самореклама',
+    'interaction': 'Взаимодействие',
+    'intro': 'Интро',
+    'outro': 'Титры',
+    'preview': 'Превью',
+    'music_offtopic': 'Музыка',
+    'filler': 'Заполнитель',
+    'poi_highlight': 'Ключевые моменты',
+  };
 
   static const _qualities = <(String, String)>[
     ('', 'Авто (по рейтингу Hub)'),
@@ -932,6 +1012,7 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   void initState() {
     super.initState();
     _store = widget.store ?? MemoryPlaybackPreferencesStore();
+    widget.reloadSignal?.addListener(_onReloadSignal);
     unawaited(_load());
     if (widget.scrobbleStatusLoader != null) {
       _scrobbleLoading = true;
@@ -940,9 +1021,23 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   }
 
   @override
+  void didUpdateWidget(covariant _PlaybackPreferencesCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reloadSignal != widget.reloadSignal) {
+      oldWidget.reloadSignal?.removeListener(_onReloadSignal);
+      widget.reloadSignal?.addListener(_onReloadSignal);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.reloadSignal?.removeListener(_onReloadSignal);
     _studioController.dispose();
     super.dispose();
+  }
+
+  void _onReloadSignal() {
+    unawaited(_load());
   }
 
   Future<void> _load() async {
@@ -992,6 +1087,20 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
         _posterCacheLimitMb = PlaybackPreferences.clampPosterCacheLimitMb(
           prefs.posterCacheLimitMb,
         );
+        _heroTrailerEnabled = prefs.heroTrailerEnabled;
+        _hdrToneMapping = prefs.hdrToneMapping;
+        _dualSubtitlesEnabled = prefs.dualSubtitlesEnabled;
+        _audioDevice = prefs.audioDevice.trim();
+        _speedMonitorEnabled = prefs.speedMonitorEnabled;
+        _networkSpeedThresholdKbps =
+            PlaybackPreferences.clampNetworkSpeedThresholdKbps(
+              prefs.networkSpeedThresholdKbps,
+            );
+        _autoSwitchOnSlow = prefs.autoSwitchOnSlow;
+        _sponsorBlockCategories =
+            PlaybackPreferences.normalizeSponsorBlockCategories(
+              prefs.sponsorBlockCategories,
+            );
         _loading = false;
       });
     } catch (_) {
@@ -1033,7 +1142,15 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
     if (_saving) return;
     setState(() => _saving = true);
     var saved = true;
-    final next = PlaybackPreferences(
+    // Preserve fields owned by other cards (realtime sync, VPN kill-switch)
+    // that may have been toggled after this card loaded its snapshot.
+    PlaybackPreferences base;
+    try {
+      base = await _store.load();
+    } catch (_) {
+      base = const PlaybackPreferences();
+    }
+    final next = base.copyWith(
       preferredStudio: _studioController.text.trim(),
       preferredQuality: _quality,
       autoSkipIntro: _autoSkipIntro,
@@ -1068,6 +1185,17 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
       posterCacheLimitMb: PlaybackPreferences.clampPosterCacheLimitMb(
         _posterCacheLimitMb,
       ),
+      heroTrailerEnabled: _heroTrailerEnabled,
+      hdrToneMapping: _hdrToneMapping,
+      dualSubtitlesEnabled: _dualSubtitlesEnabled,
+      audioDevice: _audioDevice.trim(),
+      speedMonitorEnabled: _speedMonitorEnabled,
+      networkSpeedThresholdKbps: _networkSpeedThresholdKbps,
+      autoSwitchOnSlow: _autoSwitchOnSlow,
+      sponsorBlockCategories:
+          PlaybackPreferences.normalizeSponsorBlockCategories(
+            _sponsorBlockCategories,
+          ),
     );
     try {
       await _store.save(next);
@@ -1107,6 +1235,34 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
   static int _snapPosterCacheLimitMb(double value) {
     final stepped = (value / _posterCacheStepMb).round() * _posterCacheStepMb;
     return PlaybackPreferences.clampPosterCacheLimitMb(stepped);
+  }
+
+  static int _snapNetworkSpeedThresholdKbps(double value) {
+    final stepped =
+        (value / _speedThresholdStepKbps).round() * _speedThresholdStepKbps;
+    return PlaybackPreferences.clampNetworkSpeedThresholdKbps(stepped);
+  }
+
+  /// Toggles one SponsorBlock category while keeping the canonical allowed
+  /// order; the resulting list stays normalized (unknown values dropped).
+  List<String> _toggleSponsorBlockCategory(String category, bool selected) {
+    final next = <String>[
+      for (final allowed in PlaybackPreferences.allowedSponsorBlockCategories)
+        if (allowed == category
+            ? selected
+            : _sponsorBlockCategories.contains(allowed))
+          allowed,
+    ];
+    return PlaybackPreferences.normalizeSponsorBlockCategories(next);
+  }
+
+  Future<void> _editAudioDevice() async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => _AudioDeviceDialog(initialValue: _audioDevice),
+    );
+    if (result == null || !mounted) return;
+    setState(() => _audioDevice = result.trim());
   }
 
   /// Effective poster cache limit shown in the UI: capped at 96 MiB while the
@@ -1688,6 +1844,137 @@ class _PlaybackPreferencesCardState extends State<_PlaybackPreferencesCard> {
                         ),
                   ),
                 ),
+                const SizedBox(height: 8),
+                const Divider(),
+                const SizedBox(height: 8),
+                Text(
+                  'HDR, субтитры, сеть и SponsorBlock',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                _toggleTile(
+                  key: const ValueKey('playback-hero-trailer-switch'),
+                  title: 'Фон-трейлер на главной',
+                  subtitle:
+                      'Приглушённый трейлер в фоне главной (на ТВ выключен)',
+                  value: _heroTrailerEnabled,
+                  onChanged: (value) =>
+                      setState(() => _heroTrailerEnabled = value),
+                ),
+                _toggleTile(
+                  key: const ValueKey('playback-hdr-tonemapping-switch'),
+                  title: 'HDR/тонемаппинг',
+                  subtitle: 'Тонемаппинг HDR-видео для SDR-экранов',
+                  value: _hdrToneMapping,
+                  onChanged: (value) => setState(() => _hdrToneMapping = value),
+                ),
+                _toggleTile(
+                  key: const ValueKey('playback-dual-subtitles-switch'),
+                  title: 'Вторые субтитры (dual subs)',
+                  subtitle: 'Две дорожки субтитров одновременно',
+                  value: _dualSubtitlesEnabled,
+                  onChanged: (value) =>
+                      setState(() => _dualSubtitlesEnabled = value),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: OmniSpacing.xs),
+                  child: _ControlShell(
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                      ),
+                      title: const Text('Аудио-устройство'),
+                      subtitle: Text(
+                        _audioDevice.isEmpty
+                            ? 'Системное по умолчанию'
+                            : _audioDevice,
+                        key: const ValueKey('playback-audio-device-value'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: TextButton(
+                        key: const ValueKey('playback-audio-device-button'),
+                        onPressed: () => unawaited(_editAudioDevice()),
+                        child: const Text('Выбрать'),
+                      ),
+                    ),
+                  ),
+                ),
+                _toggleTile(
+                  key: const ValueKey('playback-speed-monitor-switch'),
+                  title: 'Мониторинг скорости сети',
+                  subtitle: 'Скорость и буфер в плеере; контроль деградации',
+                  value: _speedMonitorEnabled,
+                  onChanged: (value) =>
+                      setState(() => _speedMonitorEnabled = value),
+                ),
+                _sliderBlock(
+                  key: const ValueKey(
+                    'playback-network-speed-threshold-slider',
+                  ),
+                  label: 'Порог скорости: $_networkSpeedThresholdKbps Кбит/с',
+                  value: _networkSpeedThresholdKbps.toDouble(),
+                  min: PlaybackPreferences.minNetworkSpeedThresholdKbps
+                      .toDouble(),
+                  max: PlaybackPreferences.maxNetworkSpeedThresholdKbps
+                      .toDouble(),
+                  divisions: _speedThresholdDivisions,
+                  sliderLabel: '$_networkSpeedThresholdKbps Кбит/с',
+                  onChanged: (value) => setState(
+                    () => _networkSpeedThresholdKbps =
+                        _snapNetworkSpeedThresholdKbps(value),
+                  ),
+                ),
+                _toggleTile(
+                  key: const ValueKey('playback-auto-switch-slow-switch'),
+                  title: 'Автопереключение на HLS при медленной сети',
+                  subtitle: 'Ниже порога — переход на HLS-балансер',
+                  value: _autoSwitchOnSlow,
+                  onChanged: (value) =>
+                      setState(() => _autoSwitchOnSlow = value),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'SponsorBlock — пропускать отмеченные категории сегментов; '
+                  'если не выбрано ничего, функция выключена.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final category
+                        in PlaybackPreferences.allowedSponsorBlockCategories)
+                      FilterChip(
+                        key: ValueKey('playback-sponsorblock-$category'),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        label: Text(_sponsorBlockLabels[category] ?? category),
+                        selected: _sponsorBlockCategories.contains(category),
+                        onSelected: (selected) => setState(
+                          () => _sponsorBlockCategories =
+                              _toggleSponsorBlockCategory(category, selected),
+                        ),
+                      ),
+                  ],
+                ),
+                if (_sponsorBlockCategories.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      'SponsorBlock выключен: ни одна категория не выбрана',
+                      key: const ValueKey('playback-sponsorblock-empty'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
                 const SizedBox(height: 8),
                 const Divider(),
                 const SizedBox(height: 8),
@@ -2470,6 +2757,741 @@ class _LicensesDialogState extends State<_LicensesDialog> {
           key: const ValueKey('licenses-close-button'),
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Закрыть'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Dialog for entering the preferred audio output device id/name.
+///
+/// «Сбросить» returns an empty string (system default), «Сохранить» returns
+/// the trimmed text, «Отмена» returns null (no change).
+class _AudioDeviceDialog extends StatefulWidget {
+  const _AudioDeviceDialog({required this.initialValue});
+
+  final String initialValue;
+
+  @override
+  State<_AudioDeviceDialog> createState() => _AudioDeviceDialogState();
+}
+
+class _AudioDeviceDialogState extends State<_AudioDeviceDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(OmniRadii.panel),
+      ),
+      title: const Text('Аудио-устройство'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Идентификатор или имя аудио-устройства для вывода звука '
+              '(как в системе или в списке устройств плеера). Пустое '
+              'значение — системное устройство по умолчанию.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('playback-audio-device-field'),
+              controller: _controller,
+              autofocus: true,
+              maxLength: 200,
+              decoration: const InputDecoration(
+                labelText: 'Устройство',
+                hintText: 'Например: default или имя устройства',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('playback-audio-device-reset'),
+          onPressed: () => Navigator.of(context).pop(''),
+          child: const Text('Сбросить'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          key: const ValueKey('playback-audio-device-save'),
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: const Text('Сохранить'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Which playback flag a [_PlaybackToggleCard] edits.
+enum _PlaybackToggleKind { realtimeSync, killSwitch }
+
+/// Standalone settings card that persists one playback preference toggle
+/// immediately through the [PlaybackPreferencesStore] (used for realtime
+/// sync in the «Синхронизация» section and the VPN kill-switch in
+/// «VPN и сеть»).
+class _PlaybackToggleCard extends StatefulWidget {
+  const _PlaybackToggleCard({
+    super.key,
+    required this.kind,
+    this.store,
+    this.reloadSignal,
+    this.onChanged,
+  });
+
+  final _PlaybackToggleKind kind;
+  final PlaybackPreferencesStore? store;
+
+  /// Optional signal (e.g. after a backup import) that re-reads the store.
+  final Listenable? reloadSignal;
+
+  /// Called after the new value was persisted successfully so live
+  /// controllers (VPN kill-switch, realtime sync engine) apply it at once.
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  State<_PlaybackToggleCard> createState() => _PlaybackToggleCardState();
+}
+
+class _PlaybackToggleCardState extends State<_PlaybackToggleCard> {
+  late final PlaybackPreferencesStore _store;
+  PlaybackPreferences _prefs = const PlaybackPreferences();
+  bool _value = false;
+  bool _loading = true;
+  bool _saving = false;
+  bool _loadFailed = false;
+
+  bool get _isRealtime => widget.kind == _PlaybackToggleKind.realtimeSync;
+
+  String get _id => _isRealtime ? 'realtime-sync' : 'kill-switch';
+
+  @override
+  void initState() {
+    super.initState();
+    _store = widget.store ?? MemoryPlaybackPreferencesStore();
+    widget.reloadSignal?.addListener(_onReloadSignal);
+    unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(covariant _PlaybackToggleCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reloadSignal != widget.reloadSignal) {
+      oldWidget.reloadSignal?.removeListener(_onReloadSignal);
+      widget.reloadSignal?.addListener(_onReloadSignal);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.reloadSignal?.removeListener(_onReloadSignal);
+    super.dispose();
+  }
+
+  void _onReloadSignal() {
+    unawaited(_load());
+  }
+
+  bool _valueOf(PlaybackPreferences prefs) =>
+      _isRealtime ? prefs.realtimeSyncEnabled : prefs.killSwitchEnabled;
+
+  PlaybackPreferences _apply(PlaybackPreferences prefs, bool value) =>
+      _isRealtime
+      ? prefs.copyWith(realtimeSyncEnabled: value)
+      : prefs.copyWith(killSwitchEnabled: value);
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _loadFailed = false;
+    });
+    try {
+      final prefs = await _store.load();
+      if (!mounted) return;
+      setState(() {
+        _prefs = prefs;
+        _value = _valueOf(prefs);
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
+    }
+  }
+
+  Future<void> _setValue(bool value) async {
+    if (_saving) return;
+    final previous = _prefs;
+    setState(() {
+      _value = value;
+      _saving = true;
+    });
+    PlaybackPreferences? savedPrefs;
+    var saved = true;
+    try {
+      // Read-modify-write so toggling one flag never overwrites the other
+      // preferences that may have changed after this card loaded its snapshot.
+      final current = await _store.load();
+      final next = _apply(current, value);
+      await _store.save(next);
+      savedPrefs = next;
+    } catch (_) {
+      saved = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (saved && savedPrefs != null) {
+        _prefs = savedPrefs;
+        _value = _valueOf(savedPrefs);
+      } else if (!saved) {
+        _prefs = previous;
+        _value = _valueOf(previous);
+      }
+    });
+    if (!saved) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Не удалось сохранить настройку')),
+      );
+    } else {
+      widget.onChanged?.call(value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final switchTitle = _isRealtime
+        ? 'Синхронизация в реальном времени'
+        : 'Kill-switch VPN';
+    final switchSubtitle = _isRealtime
+        ? 'Обновления с сервера приходят сразу (PocketBase SSE)'
+        : 'Блокировать сеть при обрыве VPN (Android)';
+    if (_loading) {
+      return _ControlShell(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        child: LinearProgressIndicator(key: ValueKey('settings-$_id-loading')),
+      );
+    }
+    if (_loadFailed) {
+      return _ControlShell(
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        child: Row(
+          children: [
+            Icon(Icons.error_outline_rounded, size: 18, color: scheme.error),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Не удалось загрузить настройку',
+                key: ValueKey('settings-$_id-load-error'),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.error,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              key: ValueKey('settings-$_id-retry'),
+              onPressed: () => unawaited(_load()),
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('Повторить'),
+            ),
+          ],
+        ),
+      );
+    }
+    return _ControlShell(
+      child: SwitchListTile(
+        key: ValueKey('settings-$_id-switch'),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+        dense: true,
+        title: Text(switchTitle),
+        subtitle: Text(switchSubtitle),
+        secondary: _saving
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : null,
+        value: _value,
+        onChanged: _saving ? null : (value) => unawaited(_setValue(value)),
+      ),
+    );
+  }
+}
+
+enum _BackupAction { export, import }
+
+/// Card with JSON export/import of non-secret settings and profile
+/// preferences. PINs, Vault tokens and account credentials are never
+/// included (see [SettingsBackupService]).
+class _BackupCard extends StatefulWidget {
+  const _BackupCard({
+    super.key,
+    this.playbackStore,
+    required this.translationStore,
+    this.onImported,
+  });
+
+  final PlaybackPreferencesStore? playbackStore;
+  final TranslationPreferencesStore translationStore;
+  final VoidCallback? onImported;
+
+  @override
+  State<_BackupCard> createState() => _BackupCardState();
+}
+
+class _BackupCardState extends State<_BackupCard> {
+  final SettingsBackupService _service = SettingsBackupService();
+  final PlaybackPreferencesStore _fallbackPlaybackStore =
+      MemoryPlaybackPreferencesStore();
+  bool _busy = false;
+  _BackupAction? _activeAction;
+  String? _errorMessage;
+  VoidCallback? _retryAction;
+
+  PlaybackPreferencesStore get _playbackStore =>
+      widget.playbackStore ?? _fallbackPlaybackStore;
+
+  Future<void> _export() async {
+    if (_busy) return;
+    final tvController = context
+        .getInheritedWidgetOfExactType<TvPreferencesScope>()
+        ?.notifier;
+    setState(() {
+      _busy = true;
+      _activeAction = _BackupAction.export;
+      _errorMessage = null;
+      _retryAction = null;
+    });
+    try {
+      final playback = await _playbackStore.load();
+      final translation = await widget.translationStore.load();
+      final json = _service.exportJson(
+        playback: playback,
+        tvPreferences: tvController?.value.toJson(),
+        translationPreferences: <String, dynamic>{
+          'auto_translate': translation.autoTranslate,
+        },
+      );
+      if (!mounted) return;
+      var copied = true;
+      try {
+        await Clipboard.setData(ClipboardData(text: json));
+      } catch (_) {
+        copied = false;
+      }
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _activeAction = null;
+      });
+      await showDialog<void>(
+        context: context,
+        builder: (_) => _BackupExportDialog(json: json, copied: copied),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _activeAction = null;
+        _errorMessage = 'Не удалось экспортировать настройки';
+        _retryAction = () => unawaited(_export());
+      });
+    }
+  }
+
+  Future<void> _import() async {
+    if (_busy) return;
+    final tvController = context
+        .getInheritedWidgetOfExactType<TvPreferencesScope>()
+        ?.notifier;
+    if (_errorMessage != null) {
+      setState(() {
+        _errorMessage = null;
+        _retryAction = null;
+      });
+    }
+    final imported = await showDialog<SettingsBackupImport>(
+      context: context,
+      builder: (_) => _BackupImportDialog(service: _service),
+    );
+    if (imported == null || !mounted) return;
+    await _applyImport(imported, tvController);
+  }
+
+  Future<void> _applyImport(
+    SettingsBackupImport imported,
+    TvPreferencesController? tvController,
+  ) async {
+    if (!mounted) return;
+    setState(() {
+      _busy = true;
+      _activeAction = _BackupAction.import;
+      _errorMessage = null;
+      _retryAction = null;
+    });
+    try {
+      await _playbackStore.save(imported.playback);
+      final translation = imported.translation;
+      if (translation != null) {
+        final autoTranslate = translation['auto_translate'];
+        await widget.translationStore.save(
+          TranslationPreferences(
+            autoTranslate: autoTranslate is bool ? autoTranslate : false,
+          ),
+        );
+      }
+      final tv = imported.tv;
+      if (tvController != null && tv != null) {
+        await _applyTvPreferences(tvController, TvPreferences.fromJson(tv));
+      }
+      widget.onImported?.call();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _activeAction = null;
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Настройки импортированы из резервной копии'),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _activeAction = null;
+        _errorMessage = 'Не удалось импортировать настройки';
+        _retryAction = () => unawaited(_applyImport(imported, tvController));
+      });
+    }
+  }
+
+  /// Applies imported TV preferences through the public controller API
+  /// (screensaver first, then row order and visibility).
+  Future<void> _applyTvPreferences(
+    TvPreferencesController controller,
+    TvPreferences parsed,
+  ) async {
+    final clean = parsed.sanitized();
+    await controller.setScreensaverEnabled(clean.screensaverEnabled);
+    await controller.setScreensaverMinutes(clean.screensaverMinutes);
+    for (var index = 0; index < clean.rowOrder.length; index++) {
+      final row = clean.rowOrder[index];
+      final currentIndex = controller.value.rowOrder.indexOf(row);
+      if (currentIndex >= 0 && currentIndex != index) {
+        await controller.moveRow(row, index - currentIndex);
+      }
+    }
+    for (final row in TvHomeRow.values) {
+      await controller.setRowVisible(row, clean.isRowVisible(row));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return _SectionCard(
+      title: 'Резервная копия настроек и профилей',
+      subtitle: 'Экспорт и импорт через JSON (без PIN и секретов)',
+      icon: Icons.backup_outlined,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Настройки воспроизведения, перевода и ТВ одним JSON. PIN, '
+            'токены Vault и пароли не включаются.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                key: const ValueKey('settings-backup-export-button'),
+                onPressed: _busy ? null : () => unawaited(_export()),
+                icon: _busy && _activeAction == _BackupAction.export
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.file_download_outlined),
+                label: const Text('Экспортировать в JSON'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('settings-backup-import-button'),
+                onPressed: _busy ? null : () => unawaited(_import()),
+                icon: _busy && _activeAction == _BackupAction.import
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.file_upload_outlined),
+                label: const Text('Импортировать из JSON'),
+              ),
+            ],
+          ),
+          if (_busy)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: LinearProgressIndicator(
+                key: ValueKey('settings-backup-busy'),
+              ),
+            ),
+          if (_errorMessage != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.error_outline,
+                  size: 18,
+                  color: theme.colorScheme.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _errorMessage!,
+                    key: const ValueKey('settings-backup-error'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+                ),
+                if (_retryAction != null)
+                  TextButton(
+                    key: const ValueKey('settings-backup-retry'),
+                    onPressed: _busy ? null : _retryAction,
+                    child: const Text('Повторить'),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _BackupExportDialog extends StatelessWidget {
+  const _BackupExportDialog({required this.json, required this.copied});
+
+  final String json;
+  final bool copied;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(OmniRadii.panel),
+      ),
+      title: const Text('Резервная копия настроек'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  copied ? Icons.check_circle_outline : Icons.info_outline,
+                  size: 18,
+                  color: copied
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    copied
+                        ? 'JSON скопирован в буфер обмена'
+                        : 'Не удалось скопировать автоматически — '
+                              'скопируйте текст вручную',
+                    key: const ValueKey('settings-backup-export-status'),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: SingleChildScrollView(
+                key: const ValueKey('settings-backup-export-scroll'),
+                child: SelectableText(
+                  json,
+                  key: const ValueKey('settings-backup-export-json'),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'PIN, токены Vault и пароли в резервную копию не входят.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('settings-backup-copy-button'),
+          onPressed: () async {
+            var ok = true;
+            try {
+              await Clipboard.setData(ClipboardData(text: json));
+            } catch (_) {
+              ok = false;
+            }
+            if (!context.mounted) return;
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              SnackBar(
+                content: Text(
+                  ok
+                      ? 'Резервная копия скопирована в буфер обмена'
+                      : 'Не удалось скопировать в буфер обмена',
+                ),
+              ),
+            );
+          },
+          child: const Text('Скопировать'),
+        ),
+        FilledButton(
+          key: const ValueKey('settings-backup-close-button'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Закрыть'),
+        ),
+      ],
+    );
+  }
+}
+
+class _BackupImportDialog extends StatefulWidget {
+  const _BackupImportDialog({required this.service});
+
+  final SettingsBackupService service;
+
+  @override
+  State<_BackupImportDialog> createState() => _BackupImportDialogState();
+}
+
+class _BackupImportDialogState extends State<_BackupImportDialog> {
+  final TextEditingController _controller = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    try {
+      final parsed = widget.service.parse(_controller.text);
+      Navigator.of(context).pop(parsed);
+    } on BackupFormatException catch (error) {
+      setState(() => _error = error.message);
+    } catch (_) {
+      setState(() => _error = 'Не удалось разобрать резервную копию');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(OmniRadii.panel),
+      ),
+      title: const Text('Импорт из JSON'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Вставьте JSON, экспортированный кнопкой «Экспортировать в '
+              'JSON». Текущие настройки воспроизведения, перевода и ТВ '
+              'будут заменены.',
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const ValueKey('settings-backup-import-field'),
+              controller: _controller,
+              minLines: 6,
+              maxLines: 10,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                hintText: '{"format":"omnicinema-backup","version":1,...}',
+              ),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                key: const ValueKey('settings-backup-import-error'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          key: const ValueKey('settings-backup-import-confirm'),
+          onPressed: _submit,
+          child: const Text('Импортировать'),
         ),
       ],
     );

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/thodstein/omnicinema/backend/internal/innertube"
 	"github.com/thodstein/omnicinema/backend/internal/streams"
 )
 
@@ -29,6 +30,10 @@ const (
 	youtubeMinMovieSeconds  = 300
 	youtubeMaxResponseBytes = 6 << 20
 	youtubePipedCooldown    = 60 * time.Second
+	youtubeVisitorTTL       = 6 * time.Hour
+	// youtubeVisitorFailCooldown keeps a burst of resolves from hammering
+	// /youtubei/v1/visitor_id while it is failing.
+	youtubeVisitorFailCooldown = 2 * time.Second
 )
 
 var (
@@ -46,11 +51,23 @@ type youtubeClientProfile struct {
 	OSName        string
 	OSVersion     string
 	UserAgent     string
+	// NeedsVisitorData marks the guest VISIONOS client: its player request
+	// must carry a visitorData token obtained from /youtubei/v1/visitor_id.
+	NeedsVisitorData bool
 }
 
-// Clients are tried in order: ANDROID_VR usually serves playable muxed
-// formats without a PoToken, ANDROID/IOS are fallbacks.
+// Clients are tried in order. VISIONOS (guest + visitorData) serves the
+// adaptive formats and the HLS master playlist (up to 4K with a separate
+// audio group) without any signature unlocking; ANDROID_VR usually serves
+// playable muxed MP4 formats without a PoToken; ANDROID/IOS are fallbacks.
 var youtubeClients = []youtubeClientProfile{
+	{
+		Name: "VISIONOS", Version: "0.1",
+		DeviceMake: "Apple", DeviceModel: "RealityDevice14,1",
+		OSName: "visionOS", OSVersion: "1.3.21O771",
+		UserAgent:        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+		NeedsVisitorData: true,
+	},
 	{
 		Name: "ANDROID_VR", Version: "1.65.10", HeaderName: "28", HeaderVersion: "1.65.10",
 		DeviceMake: "Oculus", DeviceModel: "Quest 3", AndroidSDK: 32,
@@ -87,6 +104,12 @@ type YouTube struct {
 	mu        sync.Mutex
 	cooldowns map[string]time.Time
 	now       func() time.Time
+
+	visitorMu        sync.Mutex
+	visitorData      string
+	visitorUntil     time.Time
+	visitorWait      chan struct{}
+	visitorFailUntil time.Time
 }
 
 var (
@@ -277,7 +300,26 @@ func (y *YouTube) resolveVideo(ctx context.Context, videoID string, req streams.
 	return y.playerOptions(ctx, videoID, req)
 }
 
+// pipedSearch searches YouTube: the manifest Piped instances are tried first
+// (lightweight JSON mirrors), and when every instance fails or is cooling down
+// the InnerTube WEB search is used as a fallback, so search keeps working even
+// when the public Piped mirrors are down.
 func (y *YouTube) pipedSearch(ctx context.Context, query string) ([]youtubePipedItem, error) {
+	items, err := y.pipedSearchInstances(ctx, query)
+	if err == nil {
+		return items, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	fallback, fallbackErr := y.innertubeSearch(ctx, query)
+	if fallbackErr == nil {
+		return fallback, nil
+	}
+	return nil, errors.Join(err, fallbackErr)
+}
+
+func (y *YouTube) pipedSearchInstances(ctx context.Context, query string) ([]youtubePipedItem, error) {
 	var lastErr error
 	for _, instance := range y.instances {
 		if y.inCooldown(instance) {
@@ -299,6 +341,27 @@ func (y *YouTube) pipedSearch(ctx context.Context, query string) ([]youtubePiped
 		return nil, lastErr
 	}
 	return nil, errors.New("youtube: все Piped-инстансы временно недоступны")
+}
+
+// innertubeSearch queries YouTube's own WEB search endpoint (internal/innertube)
+// and maps the items to the same shape Piped search returns.
+func (y *YouTube) innertubeSearch(ctx context.Context, query string) ([]youtubePipedItem, error) {
+	found, err := innertube.Search(ctx, y.player, y.baseURL, query)
+	if err != nil {
+		return nil, fmt.Errorf("youtube: %w", safeNetworkError(err))
+	}
+	out := make([]youtubePipedItem, 0, len(found))
+	for _, item := range found {
+		out = append(out, youtubePipedItem{
+			URL:          "/watch?v=" + item.VideoID,
+			Type:         "stream",
+			Title:        item.Title,
+			UploaderName: item.Uploader,
+			Duration:     item.Duration,
+			IsShort:      item.IsShort,
+		})
+	}
+	return out, nil
 }
 
 func (y *YouTube) pipedSearchInstance(ctx context.Context, instance, query string) ([]youtubePipedItem, error) {
@@ -601,7 +664,28 @@ func (y *YouTube) playerOptions(ctx context.Context, videoID string, req streams
 	)
 	for i := range youtubeClients {
 		client := youtubeClients[i]
-		resp, status, err := y.innertubePlayer(ctx, videoID, client)
+		visitor := ""
+		if client.NeedsVisitorData {
+			visitor = y.guestVisitorData(ctx)
+			if visitor == "" {
+				lastErr = errors.New("youtube: не получен visitorData гостя")
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				continue
+			}
+		}
+		resp, status, err := y.innertubePlayer(ctx, videoID, client, visitor)
+		if err != nil && client.NeedsVisitorData && status == http.StatusBadRequest && ctx.Err() == nil {
+			// The VISIONOS guest occasionally rejects a freshly issued
+			// visitorData token with HTTP 400; drop only that rejected token
+			// and retry once with a new guest before falling back to the next
+			// client.
+			y.invalidateVisitorData(visitor)
+			if fresh := y.guestVisitorData(ctx); fresh != "" {
+				resp, status, err = y.innertubePlayer(ctx, videoID, client, fresh)
+			}
+		}
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -631,7 +715,112 @@ func (y *YouTube) playerOptions(ctx context.Context, videoID string, req streams
 	return nil, fmt.Errorf("youtube: %w", streams.ErrNoMatch)
 }
 
-func (y *YouTube) innertubePlayer(ctx context.Context, videoID string, profile youtubeClientProfile) (*youTubePlayerResponse, int, error) {
+// invalidateVisitorData forgets the cached guest token when it is still the
+// rejected one (compare-and-clear, so a concurrent resolve that already
+// refreshed the cache keeps its fresh token).
+func (y *YouTube) invalidateVisitorData(used string) {
+	y.visitorMu.Lock()
+	if y.visitorData == used {
+		y.visitorData = ""
+		y.visitorUntil = time.Time{}
+	}
+	y.visitorMu.Unlock()
+}
+
+// guestVisitorData returns the guest visitorData token required by the
+// VISIONOS player client. The token is kept for a few hours; concurrent
+// resolves share a single in-flight fetch (waiters honour their context) and
+// the mutex is never held during the network call. Errors are swallowed (an
+// empty string is returned) so the player loop simply falls back to the next
+// client.
+func (y *YouTube) guestVisitorData(ctx context.Context) string {
+	for {
+		y.visitorMu.Lock()
+		if y.visitorData != "" && y.now().Before(y.visitorUntil) {
+			value := y.visitorData
+			y.visitorMu.Unlock()
+			return value
+		}
+		if y.now().Before(y.visitorFailUntil) {
+			y.visitorMu.Unlock()
+			return ""
+		}
+		if wait := y.visitorWait; wait != nil {
+			y.visitorMu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return ""
+			}
+		}
+		wait := make(chan struct{})
+		y.visitorWait = wait
+		y.visitorMu.Unlock()
+
+		visitor := y.fetchVisitorData(ctx)
+
+		y.visitorMu.Lock()
+		if y.visitorWait == wait {
+			y.visitorWait = nil
+		}
+		if visitor != "" {
+			y.visitorData = visitor
+			y.visitorUntil = y.now().Add(youtubeVisitorTTL)
+			y.visitorFailUntil = time.Time{}
+		} else {
+			y.visitorFailUntil = y.now().Add(youtubeVisitorFailCooldown)
+		}
+		y.visitorMu.Unlock()
+		close(wait)
+		return visitor
+	}
+}
+
+// fetchVisitorData performs the WEB /youtubei/v1/visitor_id call.
+func (y *YouTube) fetchVisitorData(ctx context.Context) string {
+	payload := map[string]any{
+		"context": map[string]any{"client": map[string]any{
+			"clientName":    innertube.WebClientName,
+			"clientVersion": innertube.WebClientVersion,
+			"hl":            "ru",
+			"gl":            "RU",
+		}},
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	endpoint := y.baseURL + "/youtubei/v1/visitor_id?prettyPrint=false"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
+	if err != nil {
+		return ""
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Origin", y.baseURL)
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("User-Agent", innertube.WebUserAgent)
+	resp, err := y.player.Do(httpReq)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if readErr != nil || resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var parsed struct {
+		ResponseContext struct {
+			VisitorData string `json:"visitorData"`
+		} `json:"responseContext"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.ResponseContext.VisitorData)
+}
+
+func (y *YouTube) innertubePlayer(ctx context.Context, videoID string, profile youtubeClientProfile, visitor string) (*youTubePlayerResponse, int, error) {
 	clientContext := map[string]any{
 		"clientName":       profile.Name,
 		"clientVersion":    profile.Version,
@@ -657,6 +846,12 @@ func (y *YouTube) innertubePlayer(ctx context.Context, videoID string, profile y
 	if profile.UserAgent != "" {
 		clientContext["userAgent"] = profile.UserAgent
 	}
+	if profile.NeedsVisitorData {
+		if visitor == "" {
+			return nil, 0, errors.New("youtube: не получен visitorData гостя")
+		}
+		clientContext["visitorData"] = visitor
+	}
 	payload := map[string]any{
 		"context":        map[string]any{"client": clientContext},
 		"videoId":        videoID,
@@ -675,8 +870,12 @@ func (y *YouTube) innertubePlayer(ctx context.Context, videoID string, profile y
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Origin", y.baseURL)
 	httpReq.Header.Set("Accept", "application/json")
-	httpReq.Header.Set("X-YouTube-Client-Name", profile.HeaderName)
-	httpReq.Header.Set("X-YouTube-Client-Version", profile.HeaderVersion)
+	if profile.HeaderName != "" {
+		httpReq.Header.Set("X-YouTube-Client-Name", profile.HeaderName)
+	}
+	if profile.HeaderVersion != "" {
+		httpReq.Header.Set("X-YouTube-Client-Version", profile.HeaderVersion)
+	}
 	httpReq.Header.Set("User-Agent", profile.UserAgent)
 	resp, err := y.player.Do(httpReq)
 	if err != nil {

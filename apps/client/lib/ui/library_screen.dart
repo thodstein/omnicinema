@@ -1037,13 +1037,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: OmniTheme.buttonGradient(scheme),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: scheme.primary.withValues(alpha: 0.35),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
+                  boxShadow: OmniTheme.lowPower()
+                      ? const <BoxShadow>[]
+                      : <BoxShadow>[
+                          BoxShadow(
+                            color: scheme.primary.withValues(alpha: 0.35),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
                 ),
                 child: Icon(
                   Icons.play_arrow_rounded,
@@ -1328,13 +1330,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
         border: Border.all(
           color: theme.colorScheme.primary.withValues(alpha: 0.35),
         ),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: theme.colorScheme.primary.withValues(alpha: 0.22),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        boxShadow: OmniTheme.lowPower()
+            ? const <BoxShadow>[]
+            : <BoxShadow>[
+                BoxShadow(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.22),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
       ),
       child: PosterArtwork(
         card: card,
@@ -1540,7 +1544,7 @@ class _LibraryCardShellState extends State<_LibraryCardShell> {
           )
         : base;
     return AnimatedContainer(
-      duration: OmniMotion.fast,
+      duration: OmniTheme.lowPower() ? Duration.zero : OmniMotion.fast,
       curve: OmniMotion.standard,
       decoration: decoration,
       child: ClipRRect(

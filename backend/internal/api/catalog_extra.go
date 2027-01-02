@@ -58,7 +58,12 @@ func (h *handlers) writeCatalogExtraError(c *gin.Context, err error, fallback st
 
 // catalogSeasons serves GET /api/v1/catalog/seasons.
 func (h *handlers) catalogSeasons(c *gin.Context) {
-	profileType, ok := parseProfile(c.Query("profile_type"), false)
+	requestedProfile, allowed := effectiveProfile(c, c.Query("profile_type"))
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": profileKidsDeniedMessage})
+		return
+	}
+	profileType, ok := parseProfile(requestedProfile, false)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type должен быть standard или kids"})
 		return
@@ -105,7 +110,12 @@ func (h *handlers) catalogSeasons(c *gin.Context) {
 
 // catalogVideos serves GET /api/v1/catalog/videos.
 func (h *handlers) catalogVideos(c *gin.Context) {
-	profileType, ok := parseProfile(c.Query("profile_type"), false)
+	requestedProfile, allowed := effectiveProfile(c, c.Query("profile_type"))
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": profileKidsDeniedMessage})
+		return
+	}
+	profileType, ok := parseProfile(requestedProfile, false)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type должен быть standard или kids"})
 		return
@@ -167,7 +177,12 @@ func (h *handlers) catalogVideos(c *gin.Context) {
 // catalogPeople serves GET /api/v1/catalog/people (person search via q,
 // person works via id).
 func (h *handlers) catalogPeople(c *gin.Context) {
-	profileType, ok := parseProfile(c.Query("profile_type"), false)
+	requestedProfile, allowed := effectiveProfile(c, c.Query("profile_type"))
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": profileKidsDeniedMessage})
+		return
+	}
+	profileType, ok := parseProfile(requestedProfile, false)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type должен быть standard или kids"})
 		return
@@ -277,7 +292,12 @@ func (h *handlers) catalogSchedule(c *gin.Context) {
 	if rawProfile == "" {
 		rawProfile = req.ProfileType
 	}
-	profileType, ok := parseProfile(rawProfile, false)
+	requestedProfile, allowed := effectiveProfile(c, rawProfile)
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": profileKidsDeniedMessage})
+		return
+	}
+	profileType, ok := parseProfile(requestedProfile, false)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_type должен быть standard или kids"})
 		return

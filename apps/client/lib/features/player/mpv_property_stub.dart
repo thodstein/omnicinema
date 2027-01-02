@@ -6,3 +6,6 @@ Future<bool> setMpvProperty(
   String property,
   String value,
 ) async => false;
+
+/// Web/HTML backend has no libmpv properties to read.
+Future<String?> getMpvProperty(Player player, String property) async => null;

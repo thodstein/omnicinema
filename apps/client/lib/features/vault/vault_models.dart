@@ -57,4 +57,23 @@ class VaultItem {
       durationSeconds: (json['duration_seconds'] as num?)?.toInt() ?? 0,
     );
   }
+
+  /// Inverse of [VaultItem.fromJson] for the encrypted Vault cache.
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'media_type': mediaType,
+      'category': category,
+      'title': title,
+      'size_bytes': sizeBytes,
+      'seeders': seeders,
+      'magnet_uri': magnetUri,
+      'tracker': tracker,
+      'provider': provider,
+      'poster_url': posterUrl,
+      'play_url': playUrl,
+      'embed_url': embedUrl,
+      'duration_seconds': durationSeconds,
+    };
+  }
 }

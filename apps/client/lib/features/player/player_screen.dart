@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/hub_models.dart';
+import '../../core/app_config.dart';
 import '../localization/localization_models.dart';
 import 'external_player.dart';
 import 'mini_player_controller.dart';
@@ -57,6 +58,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Timer? _feedbackTimer;
   final FocusNode _rootFocus = FocusNode(debugLabel: 'player-root');
   final FocusNode _playFocus = FocusNode(debugLabel: 'player-play');
+  final FocusNode _slowNetworkSwitchFocus = FocusNode(
+    debugLabel: 'player-slow-network-switch',
+  );
+  int _seenSkippedRevision = 0;
+  bool _hadSlowSuggestion = false;
   bool _wasPlaying = false;
   bool _pipSupported = false;
   bool _systemBrightnessActive = false;
@@ -76,12 +82,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _externalPlayer = widget.externalPlayer ?? createExternalPlayerLauncher();
     _c.addListener(_onControllerChanged);
     _wasPlaying = _c.playing;
+    _seenSkippedRevision = _c.skippedCategoryRevision;
+    _hadSlowSuggestion = _c.slowNetworkSuggestion != null;
     if (_c.playing) _scheduleHide();
     // `autofocus` can lose the race with the route's focus scope when the
     // player is pushed on top of another screen; explicitly claim the root
     // focus after the first frame so D-Pad/OK handling always starts here.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_rootFocus.hasFocus) _rootFocus.requestFocus();
+      if (mounted &&
+          AppConfig.isTvVariant &&
+          _c.slowNetworkSuggestion != null) {
+        _slowNetworkSwitchFocus.requestFocus();
+      }
     });
     unawaited(
       widget.pipPlatform.isSupported().then((supported) {
@@ -103,6 +116,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
     _rootFocus.dispose();
     _playFocus.dispose();
+    _slowNetworkSwitchFocus.dispose();
     if (_immersive) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
@@ -118,6 +132,36 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void _onControllerChanged() {
     if (!mounted) return;
     final c = _c;
+    if (c.skippedCategoryRevision != _seenSkippedRevision) {
+      _seenSkippedRevision = c.skippedCategoryRevision;
+      final label = c.lastSkippedCategoryLabel;
+      if (label.isNotEmpty) {
+        _showFeedback('Пропущено: $label');
+      }
+    }
+    final hasSlowSuggestion = c.slowNetworkSuggestion != null;
+    if (hasSlowSuggestion && !_hadSlowSuggestion) {
+      _hadSlowSuggestion = true;
+      _hideTimer?.cancel();
+      if (!_controlsVisible) setState(() => _controlsVisible = true);
+      if (AppConfig.isTvVariant) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _c.slowNetworkSuggestion != null) {
+            _slowNetworkSwitchFocus.requestFocus();
+          }
+        });
+      }
+    } else if (!hasSlowSuggestion && _hadSlowSuggestion) {
+      _hadSlowSuggestion = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final primary = FocusManager.instance.primaryFocus;
+        if (primary == null || identical(primary, _slowNetworkSwitchFocus)) {
+          _rootFocus.requestFocus();
+        }
+      });
+      if (c.playing) _scheduleHide();
+    }
     if (c.playing != _wasPlaying) {
       _wasPlaying = c.playing;
       if (c.playing) {
@@ -131,7 +175,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         c.fatalError != null ||
         c.autoNextCountdown >= 0 ||
         c.stillWatchingPromptVisible ||
-        c.localizationPhase == LocalizationPhase.running) {
+        c.localizationPhase == LocalizationPhase.running ||
+        hasSlowSuggestion) {
       _hideTimer?.cancel();
       if (!_controlsVisible) setState(() => _controlsVisible = true);
     }
@@ -146,6 +191,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
           !_c.preparing &&
           _c.autoNextCountdown < 0 &&
           !_c.stillWatchingPromptVisible &&
+          _c.slowNetworkSuggestion == null &&
           _c.localizationPhase != LocalizationPhase.running &&
           _dragPosition == null) {
         setState(() => _controlsVisible = false);
@@ -267,6 +313,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
     // (right after opening, or after BACK returned focus), arrows keep their
     // TV meaning — seek and volume — and OK moves focus onto the buttons.
     final onButtons = _focusOnControls;
+    final slowSuggestionVisible = c.slowNetworkSuggestion != null;
+    if (!onButtons &&
+        !_controlsLocked &&
+        slowSuggestionVisible &&
+        (key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight ||
+            key == LogicalKeyboardKey.arrowUp ||
+            key == LogicalKeyboardKey.arrowDown)) {
+      _slowNetworkSwitchFocus.requestFocus();
+      _showControls();
+      return KeyEventResult.handled;
+    }
     if (!onButtons && !_controlsLocked) {
       if (key == LogicalKeyboardKey.arrowLeft) {
         unawaited(_seekRelative(const Duration(seconds: -10)));
@@ -293,7 +351,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
     if (confirm && !onButtons) {
       _showControls();
-      _playFocus.requestFocus();
+      if (slowSuggestionVisible) {
+        _slowNetworkSwitchFocus.requestFocus();
+      } else {
+        _playFocus.requestFocus();
+      }
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -389,6 +451,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 if (!_controlsLocked &&
                                     _c.autoNextCountdown >= 0)
                                   _buildAutoNextBanner(context),
+                                if (!_controlsLocked &&
+                                    _c.fatalError == null &&
+                                    _c.slowNetworkSuggestion != null)
+                                  _buildSlowNetworkBanner(context),
                                 if (!_controlsLocked &&
                                     !_isTrailer &&
                                     (_c.activeIntro != null ||
@@ -770,6 +836,93 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ),
       ),
     );
+  }
+
+  Widget _buildSlowNetworkBanner(BuildContext context) {
+    final suggestion = _c.slowNetworkSuggestion;
+    if (suggestion == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final target = suggestion.qualityLabel;
+    return Positioned(
+      key: const ValueKey('slow-network-banner'),
+      left: 16,
+      right: 16,
+      top: 104,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: FocusTraversalGroup(
+            child: Card(
+              color: Colors.black.withValues(alpha: 0.88),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.network_check,
+                          color: Colors.amberAccent,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Сеть медленная (≈ ${suggestion.kbps} Кбит/с) — '
+                            'переключить на $target?',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        FilledButton.icon(
+                          key: const ValueKey('slow-network-switch'),
+                          focusNode: _slowNetworkSwitchFocus,
+                          autofocus: AppConfig.isTvVariant,
+                          onPressed: () =>
+                              unawaited(_c.switchToSuggestedOnlineSource()),
+                          icon: const Icon(Icons.swap_horiz),
+                          label: const Text('Переключить'),
+                        ),
+                        OutlinedButton(
+                          key: const ValueKey('slow-network-dismiss'),
+                          onPressed: _c.dismissSlowNetworkSuggestion,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: const BorderSide(color: Colors.white38),
+                          ),
+                          child: const Text('Оставить'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _syncSubtitles() async {
+    if (_c.syncingSubtitles) return;
+    _showControls();
+    final message = await _c.autoSyncSubtitles();
+    if (!mounted) return;
+    _showSnack(message);
   }
 
   Widget _buildSkipButtons(BuildContext context) {
@@ -1278,6 +1431,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               tooltip: 'Свернуть в мини-плеер',
                               onPressed: _minimizeToMiniPlayer,
                             ),
+                          _controlButton(
+                            key: const ValueKey('player-sync-subtitles'),
+                            icon: Icons.sync,
+                            label: 'Синхронизировать субтитры',
+                            tooltip: 'Автосинхронизация субтитров',
+                            onPressed: c.syncingSubtitles
+                                ? null
+                                : () => unawaited(_syncSubtitles()),
+                          ),
                         ],
                       ),
                     ),
@@ -1295,7 +1457,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     Key? key,
     required IconData icon,
     required String label,
-    required VoidCallback onPressed,
+    required VoidCallback? onPressed,
     String? tooltip,
   }) {
     final button = TextButton.icon(

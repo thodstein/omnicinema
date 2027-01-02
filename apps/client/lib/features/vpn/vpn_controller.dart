@@ -58,6 +58,16 @@ class VpnController extends ChangeNotifier {
   bool initialized = false;
   bool busy = false;
 
+  /// Kill-switch setting: block traffic after an unexpected tunnel drop until
+  /// the user reconnects or explicitly disconnects. Android persists it in
+  /// `SharedPreferences` (`vpn_kill_switch`, default `true`); the settings
+  /// layer mirrors it via `PlaybackPreferences`.
+  bool killSwitchEnabled = true;
+
+  /// True when the current platform can enforce the kill-switch (Android with
+  /// the bundled engine). Desktop sidecar and web honestly report unsupported.
+  bool killSwitchSupported = false;
+
   /// Static privacy warnings for the active profile + platform mode.
   List<String> warnings = const [];
 
@@ -94,6 +104,9 @@ class VpnController extends ChangeNotifier {
     if (event == VpnState.error) {
       final lastError = (await platform.lastError())?.trim() ?? '';
       if (lastError.isNotEmpty) message = lastError;
+    } else if (event == VpnState.blocked) {
+      final lastError = (await platform.lastError())?.trim() ?? '';
+      message = lastError.isEmpty ? vpnKillSwitchBlockedMessage : lastError;
     } else if (event == VpnState.disconnected) {
       message = 'VPN отключён.';
     }
@@ -113,6 +126,7 @@ class VpnController extends ChangeNotifier {
 
   Future<void> init() async {
     capabilities = await platform.capabilities();
+    await _loadKillSwitch();
     final raw = await store.read();
     if (raw != null && raw.trim().isNotEmpty) {
       try {
@@ -127,6 +141,67 @@ class VpnController extends ChangeNotifier {
     _refreshWarnings();
     initialized = true;
     notifyListeners();
+  }
+
+  /// Reloads the kill-switch toggle from the platform (Android native prefs,
+  /// desktop unsupported no-op) and notifies listeners.
+  Future<void> loadKillSwitch() async {
+    await _loadKillSwitch();
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  VpnKillSwitchPlatform? get _killSwitchPlatform {
+    final current = platform;
+    return current is VpnKillSwitchPlatform
+        ? current as VpnKillSwitchPlatform
+        : null;
+  }
+
+  Future<void> _loadKillSwitch() async {
+    final killSwitch = _killSwitchPlatform;
+    if (killSwitch == null) {
+      killSwitchSupported = false;
+      return;
+    }
+    try {
+      final supported = await killSwitch.killSwitchSupported();
+      killSwitchSupported = supported && capabilities.supported;
+      killSwitchEnabled = await killSwitch.getKillSwitch();
+    } on VpnPlatformException {
+      killSwitchSupported = false;
+    } catch (_) {
+      killSwitchSupported = false;
+    }
+  }
+
+  /// Updates the kill-switch setting: stored in memory and forwarded to the
+  /// platform. Returns `true` when the platform can enforce it (Android);
+  /// `false` for unsupported no-op platforms (desktop/web).
+  Future<bool> setKillSwitch(bool enabled) async {
+    killSwitchEnabled = enabled;
+    final killSwitch = _killSwitchPlatform;
+    if (killSwitch == null || !capabilities.supported) {
+      killSwitchSupported = false;
+      if (!_disposed) notifyListeners();
+      return false;
+    }
+    try {
+      final applied = await killSwitch.setKillSwitch(enabled);
+      killSwitchSupported = applied;
+      if (!_disposed) notifyListeners();
+      return applied;
+    } on VpnPlatformException catch (error) {
+      killSwitchSupported = false;
+      message = error.message;
+      if (!_disposed) notifyListeners();
+      return false;
+    } catch (error) {
+      killSwitchSupported = false;
+      message = 'Не удалось изменить настройку kill-switch: $error';
+      if (!_disposed) notifyListeners();
+      return false;
+    }
   }
 
   void _refreshWarnings() {
@@ -183,13 +258,19 @@ class VpnController extends ChangeNotifier {
       final parsed = SingBoxConfigParser.parse(text, name: name);
       await store.write(parsed.rawJson);
       config = parsed;
-      message = null;
       _refreshWarnings();
       hubCheckOk = null;
       hubCheckMessage = null;
-      state = capabilities.supported
-          ? VpnState.disconnected
-          : VpnState.unsupported;
+      if (state == VpnState.blocked) {
+        // Keep the active kill-switch state visible: importing a profile does
+        // not release the blocking interface until connect/disconnect.
+        message = vpnKillSwitchBlockedMessage;
+      } else {
+        message = null;
+        state = capabilities.supported
+            ? VpnState.disconnected
+            : VpnState.unsupported;
+      }
       notifyListeners();
       return true;
     } on FormatException catch (error) {
@@ -202,6 +283,15 @@ class VpnController extends ChangeNotifier {
   Future<void> removeConfig() async {
     await store.delete();
     config = null;
+    if (state == VpnState.blocked) {
+      // Removing the profile must not leave the kill-switch blocking traffic
+      // without a way to reconnect: explicitly release the blocking interface.
+      try {
+        await platform.disconnect();
+      } catch (_) {
+        // The notification action «Отключить» still releases the block.
+      }
+    }
     message = null;
     warnings = const [];
     hubCheckOk = null;
@@ -223,19 +313,31 @@ class VpnController extends ChangeNotifier {
       state = VpnState.unsupported;
       return;
     }
+    final platformState = await platform.status();
     if (config == null) {
+      if (platformState == VpnState.blocked) {
+        // Kill-switch keeps blocking traffic even if the profile was removed.
+        state = VpnState.blocked;
+        final lastError = (await platform.lastError())?.trim() ?? '';
+        message = lastError.isEmpty ? vpnKillSwitchBlockedMessage : lastError;
+        return;
+      }
       state = VpnState.notConfigured;
       return;
     }
-    final platformState = await platform.status();
     switch (platformState) {
       case VpnState.unsupported:
         state = VpnState.disconnected;
       case VpnState.error:
         state = VpnState.error;
         message = await platform.lastError() ?? message ?? 'Ошибка VPN-движка';
+      case VpnState.blocked:
+        state = VpnState.blocked;
+        final lastError = (await platform.lastError())?.trim() ?? '';
+        message = lastError.isEmpty ? vpnKillSwitchBlockedMessage : lastError;
       case VpnState.connected:
         state = VpnState.connected;
+        if (message == vpnKillSwitchBlockedMessage) message = null;
       case VpnState.connecting:
         state = VpnState.connecting;
       case VpnState.disconnected:
@@ -282,6 +384,12 @@ class VpnController extends ChangeNotifier {
       }
       state = VpnState.connecting;
       notifyListeners();
+      final killSwitch = _killSwitchPlatform;
+      if (killSwitch != null) {
+        // Make sure the native side has the current toggle before the tunnel
+        // opens (VpnBridge also forwards it in the connect intent).
+        await killSwitch.setKillSwitch(killSwitchEnabled);
+      }
       await platform.connect(current);
       // The native service starts libbox asynchronously; poll its state briefly.
       for (var attempt = 0; attempt < 10; attempt++) {
@@ -290,6 +398,12 @@ class VpnController extends ChangeNotifier {
         if (platformState == VpnState.connected) {
           state = VpnState.connected;
           message = 'VPN подключён.';
+          return;
+        }
+        if (platformState == VpnState.blocked) {
+          state = VpnState.blocked;
+          final lastError = (await platform.lastError())?.trim() ?? '';
+          message = lastError.isEmpty ? vpnKillSwitchBlockedMessage : lastError;
           return;
         }
         if (platformState == VpnState.error) {
@@ -362,6 +476,8 @@ String vpnStateLabel(VpnState state) {
       return 'Подключение…';
     case VpnState.connected:
       return 'Подключён';
+    case VpnState.blocked:
+      return 'Сеть заблокирована';
     case VpnState.error:
       return 'Ошибка';
   }

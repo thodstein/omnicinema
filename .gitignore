@@ -18,6 +18,8 @@ backend/dist/
 backend/data/
 backend/.cache/
 /data/
+# Ротируемый токен-файл Shikimori (SHIKIMORI_TOKEN_FILE), вне git
+shikimori_token.json
 *.test
 *.out
 coverage.out

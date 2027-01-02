@@ -15,6 +15,8 @@ import (
 	"github.com/thodstein/omnicinema/backend/internal/catalog"
 	"github.com/thodstein/omnicinema/backend/internal/health"
 	"github.com/thodstein/omnicinema/backend/internal/manifest"
+	"github.com/thodstein/omnicinema/backend/internal/streams"
+	"go.uber.org/zap"
 )
 
 type stubProvider struct{}
@@ -344,5 +346,61 @@ func TestCatalogSearch(t *testing.T) {
 	payload := decode(t, rec)
 	if payload["total"].(float64) != 1 {
 		t.Fatalf("kids search total = %v, want 1", payload["total"])
+	}
+}
+
+type apiTestBalancer struct {
+	id      string
+	block   bool
+	options []streams.StreamOption
+}
+
+func (b *apiTestBalancer) ID() string { return b.id }
+func (b *apiTestBalancer) Search(ctx context.Context, query string) ([]streams.StreamOption, error) {
+	if b.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return b.options, nil
+}
+
+func TestStreamsResolvePartialHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fast := &apiTestBalancer{id: "fast", options: []streams.StreamOption{{
+		SourceID: "fast:1", SourceType: "hls", Title: "Fast", Quality: "720p", PlayURL: "https://cdn.example/f.m3u8",
+	}}}
+	slow := &apiTestBalancer{id: "slow", block: true}
+	resolver := streams.NewResolver(nil, nil, 40*time.Millisecond).WithBalancers(slow, fast)
+	router := NewRouter(Deps{Token: "secret-token", Resolver: resolver, Logger: zap.NewNop()})
+	body := `{"title":"Матрица","media_id":"tmdb:603","year":1999,"category":"movies"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/streams/resolve", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret-token")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("partial resolve status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Omni-Partial") != "1" {
+		t.Fatalf("X-Omni-Partial = %q, want 1 (headers=%v)", rec.Header().Get("X-Omni-Partial"), rec.Header())
+	}
+	var options []streams.StreamOption
+	if err := json.Unmarshal(rec.Body.Bytes(), &options); err != nil || len(options) != 1 {
+		t.Fatalf("partial options = %+v err=%v", options, err)
+	}
+
+	// Complete response: no partial header.
+	complete := streams.NewResolver(nil, nil, time.Second).WithBalancers(fast)
+	router = NewRouter(Deps{Token: "secret-token", Resolver: complete, Logger: zap.NewNop()})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/streams/resolve", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret-token")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete resolve status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Omni-Partial") != "" {
+		t.Fatalf("X-Omni-Partial = %q on complete response, want empty", rec.Header().Get("X-Omni-Partial"))
 	}
 }

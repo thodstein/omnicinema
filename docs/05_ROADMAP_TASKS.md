@@ -41,7 +41,7 @@
 | M1.5 | HealthChecker: периодический пинг зеркал/провайдеров, статусы, латентность, blacklist/cooldown                    | `backend/internal/health` + тесты (3 ошибки → cooldown 30 мин)         |
 | M1.6 | Split-tunnel HTTP-транспорт: SOCKS5-прокси для парсеров, direct для локальных сервисов                            | `backend/internal/transport` + тесты с подменным прокси                |
 | M1.7 | Роуты по `openapi.yaml`: `/health`, `/catalog/home`, `/catalog/search`, `/sources/manifest` + auth middleware     | `backend/internal/api/...` + unit-тесты; `openapi.yaml` актуализирован |
-| M1.8 | Автоматические витрины по Cron («Тренды недели», «Новые релизы в 4K HDR», «Онгоинги с новыми сериями»)            | `backend/internal/shelves` + тесты                                     |
+| M1.8 | Автоматические витрины по Cron («Тренды недели», «Новые релизы в 4K HDR», «Онгоинги с новыми сериями»)            | `warmShelves` в `backend/cmd/hub/main.go` + тесты каталога             |
 
 **Критерии готовности M1:**
 
@@ -99,14 +99,14 @@
 
 **Цель:** `LayoutDetector`, главные экраны, каталог, детальная карточка, поиск, Drift, синхронизация PocketBase, D-Pad.
 
-| #    | Задача                                                                                                                                | Артефакты                                             |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| M4.1 | `LayoutDetector` (Mobile/Desktop/TV), адаптивный каркас (BottomNavigationBar / NavigationRail / Leanback-карусели), тема, локализация | `apps/client/lib/.../layout`, `ui/theme.dart`, `l10n` |
-| M4.2 | Экраны: главная, каталог категории, детальная карточка, поиск, настройки, состояния loading/empty/error/retry                         | `apps/client/lib/features/...` + widget-тесты         |
-| M4.3 | Локальная БД Drift: история, закладки, таймкоды, настройки; версионированные миграции; `build_runner`                                 | `apps/client/lib/data/...` + тесты (in-memory)        |
-| M4.4 | Двусторонняя синхронизация Drift ↔ PocketBase через WebSocket/SSE, разрешение конфликтов LWW                                          | `apps/client/lib/sync/...` + тесты (fake PocketBase)  |
-| M4.5 | Навигационный стек под Android TV: фокус-граф, D-Pad-перемещение, `OK`/`Back`, восстановление фокуса после диалогов                   | виджеты + widget-тесты (D-Pad)                        |
-| M4.6 | API-клиент Hub (Bearer, обработка ошибок/таймаутов, ретраи), модели `MediaCard`/`StreamOption`                                        | `apps/client/lib/api/...` + тесты (mock HTTP)         |
+| #    | Задача                                                                                                                                | Артефакты                                                                 |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| M4.1 | `LayoutDetector` (Mobile/Desktop/TV), адаптивный каркас (BottomNavigationBar / NavigationRail / Leanback-карусели), тема, локализация | `apps/client/lib/.../layout`, `ui/theme.dart`, `l10n`                     |
+| M4.2 | Экраны: главная, каталог категории, детальная карточка, поиск, настройки, состояния loading/empty/error/retry                         | `apps/client/lib/features/...` + widget-тесты                             |
+| M4.3 | Локальная БД Drift: история, закладки, таймкоды, настройки; версионированные миграции; `build_runner`                                 | `apps/client/lib/data/...` + тесты (in-memory)                            |
+| M4.4 | Двусторонняя синхронизация Drift ↔ PocketBase через WebSocket/SSE, разрешение конфликтов LWW                                          | `apps/client/lib/features/account/sync/...` + тесты (fake PocketBase SSE) |
+| M4.5 | Навигационный стек под Android TV: фокус-граф, D-Pad-перемещение, `OK`/`Back`, восстановление фокуса после диалогов                   | виджеты + widget-тесты (D-Pad)                                            |
+| M4.6 | API-клиент Hub (Bearer, обработка ошибок/таймаутов, ретраи), модели `MediaCard`/`StreamOption`                                        | `apps/client/lib/api/...` + тесты (mock HTTP)                             |
 
 **Критерии готовности M4:**
 

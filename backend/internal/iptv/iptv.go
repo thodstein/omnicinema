@@ -49,19 +49,34 @@ type Channel struct {
 	Programs       []Program `json:"programs,omitempty"`
 	CurrentProgram *Program  `json:"current_program,omitempty"`
 	NextProgram    *Program  `json:"next_program,omitempty"`
+	Source         string    `json:"source,omitempty"`
+	AceStreamID    string    `json:"ace_stream_id,omitempty"`
+	HasAceStream   bool      `json:"has_acestream,omitempty"`
 }
 
 // Service fetches, merges and caches IPTV channels.
 type Service struct {
-	playlists  []manifest.IPTVPlaylist
-	epgURLs    []string
-	clientFor  func(rawURL string) *http.Client
-	ttl        time.Duration
-	now        func() time.Time
-	persistent *cache.Store
-	mu         sync.Mutex
-	cached     []Channel
-	fetchedAt  time.Time
+	playlists      []manifest.IPTVPlaylist
+	xtreamSources  []xtreamSource
+	stalkerSources []stalkerSource
+	aceStream      *AceStream
+	epgURLs        []string
+	clientFor      func(rawURL string) *http.Client
+	ttl            time.Duration
+	now            func() time.Time
+	persistent     *cache.Store
+	mu             sync.Mutex
+	cached         []Channel
+	channelEPG     map[string][]Program
+	fetchedAt      time.Time
+}
+
+// invalidateLocked drops the cached channel list and matched EPG. The caller
+// must hold s.mu.
+func (s *Service) invalidateLocked() {
+	s.cached = nil
+	s.channelEPG = nil
+	s.fetchedAt = time.Time{}
 }
 
 // WithCacheStore enables persistent SQLite caching for XMLTV EPG data.
@@ -93,7 +108,8 @@ func (s *Service) WithEPGURLs(urls []string) *Service {
 }
 
 // SetSources atomically replaces IPTV playlists, EPG URLs and TTL after a
-// manifest hot reload and invalidates the cached channel list.
+// manifest hot reload and invalidates the cached channel list. Separately
+// configured Xtream/Stalker sources and the AceStream engine are preserved.
 func (s *Service) SetSources(playlists []manifest.IPTVPlaylist, epgURLs []string, ttl time.Duration) {
 	active := filterPlaylists(playlists)
 	s.mu.Lock()
@@ -102,8 +118,7 @@ func (s *Service) SetSources(playlists []manifest.IPTVPlaylist, epgURLs []string
 	if ttl > 0 {
 		s.ttl = ttl
 	}
-	s.cached = nil
-	s.fetchedAt = time.Time{}
+	s.invalidateLocked()
 	s.mu.Unlock()
 }
 
@@ -126,51 +141,105 @@ func (s *Service) ActivePlaylists() int {
 	return len(s.playlists)
 }
 
-// Channels returns the merged channel list, refreshing from playlists when the TTL expires.
+// ActiveSources returns the total number of active sources across M3U
+// playlists, Xtream Codes and Stalker Portal providers.
+func (s *Service) ActiveSources() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.playlists) + len(s.xtreamSources) + len(s.stalkerSources)
+}
+
+// Channels returns the merged channel list, refreshing from playlists,
+// Xtream/Stalker sources and EPG when the TTL expires.
 func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 	s.mu.Lock()
 	playlists := append([]manifest.IPTVPlaylist(nil), s.playlists...)
+	xtream := append([]xtreamSource(nil), s.xtreamSources...)
+	stalker := append([]stalkerSource(nil), s.stalkerSources...)
 	epgURLs := append([]string(nil), s.epgURLs...)
 	ttl := s.ttl
+	engine := s.aceStream
 	if len(s.cached) > 0 && s.now().Before(s.fetchedAt.Add(ttl)) {
 		out := append([]Channel(nil), s.cached...)
 		s.mu.Unlock()
+		applyAceAvailability(out, engine)
 		return out, nil
 	}
 	s.mu.Unlock()
-	channels, err := s.fetchAll(ctx, playlists)
+	// EPG sources are large; start downloading them in parallel with the
+	// playlist refresh so the overall request stays within the HTTP timeout.
+	type epgFetch struct {
+		data *epgDataset
+		err  error
+	}
+	epgCh := make(chan epgFetch, 1)
+	go func() {
+		data, epgErr := s.fetchEPG(ctx, epgURLs, ttl)
+		epgCh <- epgFetch{data: data, err: epgErr}
+	}()
+	channels, err := s.fetchAll(ctx, playlists, xtream, stalker)
 	if err != nil {
 		return nil, err
 	}
-	if epg, epgErr := s.fetchEPG(ctx, epgURLs, ttl); epgErr == nil && len(epg) > 0 {
-		applyEPG(channels, epg, s.now())
+	epgResult := <-epgCh
+	resolvedEPG := map[string][]Program{}
+	if epgResult.err == nil && epgResult.data != nil && len(epgResult.data.Programs) > 0 {
+		resolvedEPG = applyEPGData(channels, *epgResult.data, s.now())
 	}
+	applyAceAvailability(channels, engine)
 	s.mu.Lock()
 	s.cached = channels
+	s.channelEPG = resolvedEPG
 	s.fetchedAt = s.now()
 	s.mu.Unlock()
-	return append([]Channel(nil), channels...), nil
+	out := append([]Channel(nil), channels...)
+	return out, nil
 }
 
 type fetchResult struct {
-	playlist manifest.IPTVPlaylist
 	channels []Channel
 	err      error
 }
 
-func (s *Service) fetchAll(ctx context.Context, playlists []manifest.IPTVPlaylist) ([]Channel, error) {
-	if len(playlists) == 0 {
-		return nil, fmt.Errorf("нет активных IPTV-плейлистов (выключены или содержат заглушки)")
+func (s *Service) fetchAll(ctx context.Context, playlists []manifest.IPTVPlaylist, xtream []xtreamSource, stalker []stalkerSource) ([]Channel, error) {
+	type fetchTask struct {
+		label string
+		fetch func(context.Context) ([]Channel, error)
 	}
-	results := make([]fetchResult, len(playlists))
+	tasks := make([]fetchTask, 0, len(playlists)+len(xtream)+len(stalker))
+	for _, pl := range playlists {
+		pl := pl
+		tasks = append(tasks, fetchTask{
+			label: "playlist " + pl.ID,
+			fetch: func(ctx context.Context) ([]Channel, error) { return s.fetchPlaylist(ctx, pl) },
+		})
+	}
+	for _, src := range xtream {
+		src := src
+		tasks = append(tasks, fetchTask{
+			label: "xtream " + src.source.ID,
+			fetch: func(ctx context.Context) ([]Channel, error) { return s.fetchXtream(ctx, src) },
+		})
+	}
+	for _, src := range stalker {
+		src := src
+		tasks = append(tasks, fetchTask{
+			label: "stalker " + src.source.ID,
+			fetch: func(ctx context.Context) ([]Channel, error) { return s.fetchStalker(ctx, src) },
+		})
+	}
+	if len(tasks) == 0 {
+		return nil, fmt.Errorf("нет активных IPTV-источников (плейлисты, Xtream и Stalker выключены или содержат заглушки)")
+	}
+	results := make([]fetchResult, len(tasks))
 	var wg sync.WaitGroup
-	for i, pl := range playlists {
-		i, pl := i, pl
+	for i, task := range tasks {
+		i, task := i, task
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			channels, err := s.fetchPlaylist(ctx, pl)
-			results[i] = fetchResult{playlist: pl, channels: channels, err: err}
+			channels, err := task.fetch(ctx)
+			results[i] = fetchResult{channels: channels, err: err}
 		}()
 	}
 	wg.Wait()
@@ -200,7 +269,7 @@ func (s *Service) fetchAll(ctx context.Context, playlists []manifest.IPTVPlaylis
 		}
 	}
 	if successes == 0 {
-		return nil, fmt.Errorf("ни один IPTV-плейлист не загрузился: %v", firstErr)
+		return nil, fmt.Errorf("ни один IPTV-источник не загрузился: %w", firstErr)
 	}
 	out := make([]Channel, 0, len(order))
 	for _, key := range order {
@@ -230,7 +299,7 @@ func (s *Service) fetchPlaylist(ctx context.Context, pl manifest.IPTVPlaylist) (
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "OmniCinema-Hub/1.0")
-	resp, err := s.clientFor(pl.URL).Do(req)
+	resp, err := s.httpClientFor(pl.URL).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("плейлист %s: %w", pl.ID, err)
 	}
@@ -298,13 +367,25 @@ func ParseM3U(r io.Reader, source string, priority int) ([]Channel, error) {
 				continue
 			}
 			url := line
-			if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") &&
+			lowerURL := strings.ToLower(url)
+			isACE := strings.HasPrefix(lowerURL, aceStreamPrefix)
+			if !isACE && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") &&
 				!strings.HasPrefix(url, "udp://") && !strings.HasPrefix(url, "rtp://") {
 				pending = nil
 				continue
 			}
+			var aceID string
+			if isACE {
+				parsedID, ok := acestreamIDFromURL(url)
+				if !ok {
+					pending = nil
+					continue
+				}
+				aceID = parsedID
+			}
 			ch := *pending
 			ch.ID = channelKey(ch)
+			ch.AceStreamID = aceID
 			ch.Streams = []Stream{{URL: url, Source: source, Priority: priority}}
 			channels = append(channels, ch)
 			pending = nil
@@ -377,6 +458,9 @@ func mergeInto(existing *Channel, other Channel) {
 	}
 	if existing.EPGID == "" {
 		existing.EPGID = other.EPGID
+	}
+	if existing.AceStreamID == "" {
+		existing.AceStreamID = other.AceStreamID
 	}
 	if existing.Catchup == nil && other.Catchup != nil {
 		copied := *other.Catchup

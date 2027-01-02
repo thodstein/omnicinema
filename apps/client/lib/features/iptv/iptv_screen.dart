@@ -13,6 +13,7 @@ import 'dvr_recorder.dart';
 import 'iptv_controller.dart';
 import 'iptv_models.dart';
 import 'iptv_multiview_screen.dart';
+import 'iptv_program_search_sheet.dart';
 import 'iptv_program_sheet.dart';
 import 'iptv_recordings_sheet.dart';
 
@@ -257,12 +258,55 @@ class _IptvScreenState extends State<IptvScreen> {
   }
 
   Future<void> _playLive(IptvChannel channel) async {
-    if (!channel.hasPlayableMirror) {
-      _snack('У канала нет воспроизводимых зеркал');
+    if (channel.hasPlayableMirror) {
+      unawaited(_c.markPlayed(channel.id));
+      await widget.onPlay(_c.buildPlaybackRequest(channel));
+      return;
+    }
+    if (channel.isAceStream) {
+      // No direct HTTP/UDP/RTP mirror — resolve through the Hub AceStream
+      // start endpoint.
+      await _playAceStream(channel);
+      return;
+    }
+    _snack('У канала нет воспроизводимых зеркал');
+  }
+
+  /// Plays a channel through the Hub AceStream engine (explicitly or as a
+  /// fallback when the channel has no direct mirrors). Failures show an honest
+  /// message and leave the channel available for another attempt.
+  Future<void> _playAceStream(IptvChannel channel) async {
+    if (_c.aceStreamStarting) return;
+    if (channel.aceStreamContentId.isEmpty) {
+      _showAceStreamUnavailable(IptvController.aceStreamFallbackMessage);
+      return;
+    }
+    final request = await _c.startAceStreamPlayback(channel);
+    if (!mounted) return;
+    if (request == null) {
+      _showAceStreamUnavailable(
+        _c.aceStreamError ?? IptvController.aceStreamFallbackMessage,
+      );
       return;
     }
     unawaited(_c.markPlayed(channel.id));
-    await widget.onPlay(_c.buildPlaybackRequest(channel));
+    await widget.onPlay(request);
+  }
+
+  void _showAceStreamUnavailable(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        key: const ValueKey('acestream-unavailable-snackbar'),
+        content: Text(
+          message,
+          key: const ValueKey('acestream-unavailable-message'),
+        ),
+      ),
+    );
   }
 
   Future<void> _playCatchup(IptvChannel channel, IptvProgram program) async {
@@ -305,16 +349,29 @@ class _IptvScreenState extends State<IptvScreen> {
     );
   }
 
-  Future<void> _onProgramTap(IptvChannel channel, IptvProgram program) async {
+  Future<void> _onProgramTap(
+    IptvChannel channel,
+    IptvProgram program, {
+    String playLabel = 'Смотреть',
+  }) async {
     final action = await showIptvProgramSheet(
       context,
       controller: _c,
       channel: channel,
       program: program,
       now: _readNow(),
+      playLabel: playLabel,
       onToggleReminder: () => _toggleReminder(channel, program),
     );
     if (!mounted || action == null) return;
+    await _handleProgramAction(channel, program, action);
+  }
+
+  Future<void> _handleProgramAction(
+    IptvChannel channel,
+    IptvProgram program,
+    IptvProgramSheetAction action,
+  ) async {
     switch (action) {
       case IptvProgramSheetAction.play:
         await _playProgramSmart(channel, program);
@@ -323,6 +380,17 @@ class _IptvScreenState extends State<IptvScreen> {
       case IptvProgramSheetAction.catchUp:
         await _playCatchup(channel, program);
     }
+  }
+
+  Future<void> _openProgramSearch() {
+    return showIptvProgramSearchSheet(
+      context,
+      controller: _c,
+      now: _readNow,
+      onToggleReminder: _toggleReminder,
+      onProgramAction: _handleProgramAction,
+      onPlayChannel: _playLive,
+    );
   }
 
   Future<void> _openMultiview() async {
@@ -489,6 +557,12 @@ class _IptvScreenState extends State<IptvScreen> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          IconButton(
+            key: const ValueKey('iptv-program-search-button'),
+            tooltip: 'Поиск по программам',
+            onPressed: () => unawaited(_openProgramSearch()),
+            icon: const Icon(Icons.manage_search_rounded),
+          ),
           if (_tvSupported)
             IconButton(
               key: const ValueKey('iptv-tv-publish-button'),
@@ -625,6 +699,21 @@ class _IptvScreenState extends State<IptvScreen> {
                                   ),
                                   onPressed: () =>
                                       unawaited(_openRemindersSheet()),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ActionChip(
+                                  key: const ValueKey(
+                                    'iptv-program-search-chip',
+                                  ),
+                                  avatar: const Icon(
+                                    Icons.manage_search_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Поиск по программам'),
+                                  onPressed: () =>
+                                      unawaited(_openProgramSearch()),
                                 ),
                               ),
                               Padding(
@@ -815,7 +904,7 @@ class _IptvScreenState extends State<IptvScreen> {
         );
       }
     }
-    final mirrors = channel.streams.length;
+    final mirrors = channel.playableMirrorCount;
     final favorite = _c.isFavorite(channel.id);
     final activeRecording = _recordings.any(
       (item) => item.isRecording && item.channelId == channel.id,
@@ -924,6 +1013,8 @@ class _IptvScreenState extends State<IptvScreen> {
                                     : 'Архив',
                                 highlight: true,
                               ),
+                            if (channel.isAceStream)
+                              _tag(context, 'AceStream', highlight: true),
                             if (activeRecording)
                               _tag(context, 'Идёт запись', highlight: true),
                             if (hasReminder)
@@ -944,6 +1035,20 @@ class _IptvScreenState extends State<IptvScreen> {
                                   MaterialTapTargetSize.padded,
                               onPressed: () => unawaited(_playLive(channel)),
                             ),
+                            if (channel.isAceStream)
+                              ActionChip(
+                                key: ValueKey('iptv-acestream-${channel.id}'),
+                                avatar: const Icon(
+                                  Icons.bolt_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text('AceStream'),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.padded,
+                                onPressed: () =>
+                                    unawaited(_playAceStream(channel)),
+                              ),
                           ],
                         ),
                         const SizedBox(height: 2),
